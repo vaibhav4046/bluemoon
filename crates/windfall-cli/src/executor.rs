@@ -1,0 +1,421 @@
+//! The executor: one command line in, one real-world effect out.
+//!
+//! It is the only place that touches the input backend or the UIA engine, and
+//! it is deliberately dumb about policy: the brain has already put the line
+//! through the safety gate by the time it gets here. What the executor adds
+//! is *mode discipline* - dry-run never injects, guide never acts, background
+//! prefers UIA, drive uses SendInput - and honest outcomes.
+
+use serde::Serialize;
+use windfall_core::dsl::Command;
+use windfall_core::types::{MouseButton, Rect};
+use windfall_core::Mode;
+use windfall_input::plan::{Held, InputOp};
+use windfall_uia::tree::{snap_to_element, UiaAction, UiaElement};
+
+/// The result of one command.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ExecOutcome {
+    /// It really happened.
+    Ran { detail: String },
+    /// Dry-run: this is what would have happened.
+    Planned { ops: Vec<String> },
+    /// The mode does not allow it.
+    Refused { reason: String },
+    /// It failed (app changed, no element, SendInput failed).
+    Failed { reason: String },
+}
+
+impl ExecOutcome {
+    pub fn ok(&self) -> bool {
+        matches!(self, ExecOutcome::Ran { .. } | ExecOutcome::Planned { .. })
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            ExecOutcome::Ran { detail } => format!("ok: {detail}"),
+            ExecOutcome::Planned { ops } => format!("dry-run: {}", ops.join("; ")),
+            ExecOutcome::Refused { reason } => format!("refused: {reason}"),
+            ExecOutcome::Failed { reason } => format!("error: {reason}"),
+        }
+    }
+}
+
+/// Everything the executor may use to act.
+pub struct Executor {
+    pub mode: Mode,
+    /// Top-level window the session is bound to (UIA + background).
+    pub hwnd: Option<isize>,
+    /// The element table of the last frame, for `#N` and snapping.
+    pub elements: Vec<UiaElement>,
+    #[cfg(windows)]
+    pub backend: Option<windfall_input::backend::DriveBackend>,
+    #[cfg(windows)]
+    pub uia: Option<windfall_uia::engine::UiaEngine>,
+}
+
+impl Executor {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            hwnd: None,
+            elements: Vec::new(),
+            #[cfg(windows)]
+            backend: if mode == Mode::Drive { Some(windfall_input::backend::DriveBackend::new(Default::default())) } else { None },
+            #[cfg(windows)]
+            uia: None,
+        }
+    }
+
+    /// Start the UIA engine if the platform allows it.
+    pub fn with_uia(mut self) -> Self {
+        #[cfg(windows)]
+        {
+            if let Ok(engine) = windfall_uia::engine::UiaEngine::spawn() {
+                self.uia = Some(engine);
+            }
+        }
+        self
+    }
+
+    /// Look up `#N` in the current table.
+    fn element(&self, n: u32) -> Option<&UiaElement> {
+        self.elements.iter().find(|e| e.id == n)
+    }
+
+    /// Execute (or simulate) one command.
+    pub fn execute(&mut self, cmd: &Command) -> ExecOutcome {
+        match self.mode {
+            Mode::DryRun => self.plan_only(cmd),
+            Mode::Guide => self.guide(cmd),
+            Mode::Background => self.background(cmd),
+            Mode::Drive => self.drive(cmd),
+        }
+    }
+
+    /// Dry-run: show the exact input ops, inject nothing.
+    fn plan_only(&mut self, cmd: &Command) -> ExecOutcome {
+        match plan_ops(cmd) {
+            Ok(ops) => ExecOutcome::Planned { ops: ops.iter().map(describe_op).collect() },
+            Err(_) => ExecOutcome::Planned { ops: vec![format!("{cmd:?}")] },
+        }
+    }
+
+    /// Guide: only showing commands run; anything that acts is refused.
+    fn guide(&mut self, cmd: &Command) -> ExecOutcome {
+        match cmd {
+            Command::Point { .. } | Command::Circle { .. } | Command::Arrow { .. } | Command::Highlight { .. } | Command::Clear => {
+                ExecOutcome::Planned { ops: vec![format!("overlay: {cmd:?}")] }
+            }
+            other => ExecOutcome::Refused { reason: format!("guide mode never acts ({})", kind_name(other)) },
+        }
+    }
+
+    /// Background: UI Automation first, pointer untouched.
+    #[cfg(windows)]
+    fn background(&mut self, cmd: &Command) -> ExecOutcome {
+        let Some(hwnd) = self.hwnd else {
+            return ExecOutcome::Refused { reason: "no target window for background mode".into() };
+        };
+        // Mode refusals first: they never depend on COM being available.
+        match cmd {
+            Command::Press { keys } => {
+                return ExecOutcome::Refused {
+                    reason: format!(
+                        "shortcut {} needs drive mode (background mode never sends global keys)",
+                        keys.join("+")
+                    ),
+                };
+            }
+            Command::Type { .. } => {
+                return ExecOutcome::Refused {
+                    reason: "typing needs a focused element: use type #N \"text\"".into(),
+                };
+            }
+            Command::Wait { ms } => {
+                std::thread::sleep(std::time::Duration::from_millis((*ms).min(10_000)));
+                return ExecOutcome::Ran { detail: format!("waited {ms} ms") };
+            }
+            Command::Open { target } => return open_target(target),
+            _ => {}
+        }
+        let Some(uia) = &self.uia else {
+            return ExecOutcome::Refused { reason: "UI Automation unavailable".into() };
+        };
+        match cmd {
+            Command::PressElement { element } => self.act_element(uia, hwnd, *element, UiaAction::Press, None),
+            Command::TypeInto { element, text } => self.act_element(uia, hwnd, *element, UiaAction::SetValue, Some(text)),
+            Command::Focus { element } => self.act_element(uia, hwnd, *element, UiaAction::Focus, None),
+            Command::Click { x, y, .. } => {
+                match snap_to_element(windfall_core::types::Point::new(*x, *y), &self.elements, 24.0) {
+                    Some(el) => {
+                        let n = el.id;
+                        self.act_element(uia, hwnd, n, UiaAction::Press, None)
+                    }
+                    None => ExecOutcome::Refused {
+                        reason: "no accessibility element at that point; background mode never moves the pointer".into(),
+                    },
+                }
+            }
+            other => ExecOutcome::Refused { reason: format!("{} is not available in background mode", kind_name(other)) },
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn background(&mut self, _cmd: &Command) -> ExecOutcome {
+        ExecOutcome::Refused { reason: "background mode is Windows-only".into() }
+    }
+
+    #[cfg(windows)]
+    fn act_element(
+        &self,
+        uia: &windfall_uia::engine::UiaEngine,
+        hwnd: isize,
+        n: u32,
+        action: UiaAction,
+        value: Option<&str>,
+    ) -> ExecOutcome {
+        let Some(el) = self.element(n) else {
+            return ExecOutcome::Failed { reason: format!("element #{n} is not in this frame's table") };
+        };
+        if el.is_password {
+            return ExecOutcome::Refused { reason: "password fields are never acted on by element".into() };
+        }
+        match uia.act(hwnd, el, action, value) {
+            Ok(()) => ExecOutcome::Ran { detail: format!("#{n} {action:?}") },
+            Err(e) => ExecOutcome::Failed { reason: e.to_string() },
+        }
+    }
+
+    /// Drive: real input through SendInput, with holds tracked.
+    #[cfg(windows)]
+    fn drive(&mut self, cmd: &Command) -> ExecOutcome {
+        match cmd {
+            // Element commands act on the element: click its centre, then do
+            // the rest (typing) as an ordinary command.
+            Command::PressElement { element } | Command::Focus { element } => self.drive_click_element(*element),
+            Command::TypeInto { element, text } => match self.drive_click_element(*element) {
+                ExecOutcome::Ran { .. } => self.drive_ops(&Command::Type { text: text.clone() }),
+                other => other,
+            },
+            Command::Open { target } => open_target(target),
+            other => self.drive_ops(other),
+        }
+    }
+
+    #[cfg(windows)]
+    fn drive_click_element(&mut self, n: u32) -> ExecOutcome {
+        match self.element(n) {
+            Some(el) => {
+                let c = el.rect.center();
+                self.drive_ops(&Command::Click { x: c.x, y: c.y, button: "left".into(), count: 1 })
+            }
+            None => ExecOutcome::Failed { reason: format!("element #{n} is not in this frame's table") },
+        }
+    }
+
+    #[cfg(windows)]
+    fn drive_ops(&mut self, cmd: &Command) -> ExecOutcome {
+        let Some(backend) = &self.backend else {
+            return ExecOutcome::Failed { reason: "input backend unavailable".into() };
+        };
+        match backend.plan_command(cmd) {
+            Ok(ops) => match backend.execute(&ops) {
+                Ok(()) => ExecOutcome::Ran { detail: format!("{} ops for {cmd:?}", ops.len()) },
+                Err(e) => {
+                    // Never leave a key or button held after a failure.
+                    let _ = backend.release_all();
+                    ExecOutcome::Failed { reason: e }
+                }
+            },
+            Err(e) => ExecOutcome::Failed { reason: e.to_string() },
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn drive(&mut self, _cmd: &Command) -> ExecOutcome {
+        ExecOutcome::Refused { reason: "drive mode is Windows-only".into() }
+    }
+}
+
+/// Plan ops for a command in isolation (dry-run display).
+pub fn plan_ops(cmd: &Command) -> Result<Vec<InputOp>, windfall_input::plan::PlanError> {
+    let mut held = Held::new();
+    let mut pointer = None;
+    windfall_input::plan::plan(cmd, &mut held, &mut pointer)
+}
+
+fn describe_op(op: &InputOp) -> String {
+    match op {
+        InputOp::Move { x, y } => format!("mouse_move {x:.0} {y:.0}"),
+        InputOp::MouseDown { button } => format!("mouse_down {}", button.as_str()),
+        InputOp::MouseUp { button } => format!("mouse_up {}", button.as_str()),
+        InputOp::Wheel { dx, dy } => format!("wheel {dx} {dy}"),
+        InputOp::KeyDown { key } => format!("key_down {key}"),
+        InputOp::KeyUp { key } => format!("key_up {key}"),
+        // Never print what the user types - only how much.
+        InputOp::Unicode(ch) => format!("unicode U+{:04X}", *ch as u32),
+        InputOp::Sleep { ms } => format!("sleep {ms}"),
+    }
+}
+
+fn kind_name(cmd: &Command) -> &'static str {
+    match cmd {
+        Command::Move { .. } => "move",
+        Command::Click { .. } => "click",
+        Command::Double { .. } => "double",
+        Command::Drag { .. } => "drag",
+        Command::Scroll { .. } => "scroll",
+        Command::HoldMouse { .. } => "hold mouse",
+        Command::ReleaseMouse => "release mouse",
+        Command::Type { .. } => "type",
+        Command::Press { .. } => "press",
+        Command::Hold { .. } => "hold",
+        Command::Release { .. } => "release",
+        Command::Wait { .. } => "wait",
+        Command::Inspect { .. } => "inspect",
+        Command::Say { .. } => "say",
+        Command::Done { .. } => "done",
+        Command::TaskAdd { .. } => "task add",
+        Command::TaskActivate { .. } => "task activate",
+        Command::TaskDone { .. } => "task done",
+        Command::Note { .. } => "note",
+        Command::PressElement { .. } => "press element",
+        Command::TypeInto { .. } => "type into element",
+        Command::Focus { .. } => "focus",
+        Command::Open { .. } => "open",
+        Command::Point { .. } => "point",
+        Command::Circle { .. } => "circle",
+        Command::Arrow { .. } => "arrow",
+        Command::Highlight { .. } => "highlight",
+        Command::Clear => "clear",
+    }
+}
+
+/// Open an app or folder by name through the shell.
+fn open_target(target: &str) -> ExecOutcome {
+    #[cfg(windows)]
+    {
+        match std::process::Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .spawn()
+        {
+            Ok(_) => ExecOutcome::Ran { detail: format!("opened {target:?}") },
+            Err(e) => ExecOutcome::Failed { reason: format!("open {target:?}: {e}") },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ExecOutcome::Refused { reason: format!("open is Windows-only here ({target:?})") }
+    }
+}
+
+/// Convenience for tests and benches: an executor bound to a fake element table.
+pub fn fake_executor(mode: Mode, elements: Vec<UiaElement>) -> Executor {
+    let mut ex = Executor::new(mode);
+    ex.elements = elements;
+    ex
+}
+
+/// Rect helper for tests.
+pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect::new(x, y, w, h)
+}
+
+/// Button helper for tests.
+pub fn button(s: &str) -> MouseButton {
+    s.parse().unwrap_or(MouseButton::Left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(id: u32, rect: Rect) -> UiaElement {
+        UiaElement {
+            id,
+            role: "Button".into(),
+            name: format!("Button {id}"),
+            automation_id: String::new(),
+            value: None,
+            rect,
+            enabled: true,
+            is_password: false,
+            patterns: vec!["invoke".into()],
+            runtime_id: vec![id as i32],
+            dialog: None,
+            ancestor: None,
+        }
+    }
+
+    #[test]
+    fn dry_run_plans_and_never_injects() {
+        let mut ex = fake_executor(Mode::DryRun, vec![]);
+        let out = ex.execute(&Command::Click { x: 10.0, y: 20.0, button: "left".into(), count: 1 });
+        match out {
+            ExecOutcome::Planned { ops } => {
+                assert!(ops.iter().any(|o| o.contains("mouse_move 10 20")));
+                assert!(ops.iter().any(|o| o.contains("mouse_down left")));
+            }
+            other => panic!("expected Planned, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dry_run_never_prints_typed_text() {
+        let mut ex = fake_executor(Mode::DryRun, vec![]);
+        let out = ex.execute(&Command::Type { text: "secret words".into() });
+        if let ExecOutcome::Planned { ops } = out {
+            let joined = ops.join(" ");
+            assert!(!joined.contains("secret"));
+            assert!(joined.contains("unicode"));
+        } else {
+            panic!("expected Planned");
+        }
+    }
+
+    #[test]
+    fn guide_refuses_acting_commands() {
+        let mut ex = fake_executor(Mode::Guide, vec![]);
+        assert!(matches!(
+            ex.execute(&Command::Click { x: 1.0, y: 2.0, button: "left".into(), count: 1 }),
+            ExecOutcome::Refused { .. }
+        ));
+        assert!(ex.execute(&Command::Circle { x: 1.0, y: 2.0, r: 30.0 }).ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_refuses_global_shortcuts() {
+        let mut ex = fake_executor(Mode::Background, vec![element(1, rect(10, 10, 100, 30))]);
+        ex.hwnd = Some(0);
+        ex.uia = None; // the refusal never needs COM
+        match ex.execute(&Command::Press { keys: vec!["ctrl".into(), "s".into()] }) {
+            ExecOutcome::Refused { reason } => assert!(reason.contains("drive mode")),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_click_without_element_is_refused() {
+        let mut ex = fake_executor(Mode::Background, vec![]);
+        ex.hwnd = Some(0);
+        ex.uia = windfall_uia::engine::UiaEngine::spawn().ok();
+        match ex.execute(&Command::Click { x: 5000.0, y: 5000.0, button: "left".into(), count: 1 }) {
+            ExecOutcome::Refused { reason } => assert!(
+                reason.contains("never moves the pointer") || reason.contains("UI Automation unavailable"),
+                "unexpected reason: {reason}"
+            ),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fake_executor_is_bindable() {
+        let ex = fake_executor(Mode::DryRun, vec![element(1, rect(0, 0, 10, 10))]);
+        assert_eq!(ex.elements.len(), 1);
+        assert_eq!(button("right"), MouseButton::Right);
+    }
+}

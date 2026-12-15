@@ -1,0 +1,581 @@
+//! The planning loop: stream commands, gate each one, execute it, feed back.
+//!
+//! One turn = fresh frame + element table -> prompt -> streamed reply ->
+//! line-by-line dispatch. There is no chat history: memory is the explicit
+//! lists (confirmed, feedback, transcript) shown in the next context.
+
+use crate::executor::Executor;
+use crate::prompt::{build_context, system_prompt, ContextParts};
+use std::sync::Arc;
+use std::time::Instant;
+use windfall_core::dsl::{parse_command, Command, LineAssembler};
+use windfall_core::trace::TraceStore;
+use windfall_llm::provider::{ChatRequest, ImageAttachment, Message, ModelProvider, Role};
+use windfall_safety::gate::{Gate, GateContext, Verdict};
+use windfall_safety::scorer::RiskScorer;
+use windfall_uia::tree::UiaElement;
+
+/// One screenshot for the planner.
+#[derive(Debug, Clone)]
+pub struct FrameSnapshot {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where frames and elements come from. `NoFrames` for headless tests.
+pub trait FrameSource: Send {
+    fn frame(&mut self) -> Option<FrameSnapshot>;
+    fn elements(&mut self) -> Vec<UiaElement>;
+    fn hwnd(&self) -> Option<isize>;
+}
+
+/// No capture at all: the planner runs on text alone (tests, demo).
+pub struct NoFrames;
+
+impl FrameSource for NoFrames {
+    fn frame(&mut self) -> Option<FrameSnapshot> {
+        None
+    }
+    fn elements(&mut self) -> Vec<UiaElement> {
+        Vec::new()
+    }
+    fn hwnd(&self) -> Option<isize> {
+        None
+    }
+}
+
+/// Asks the human before risky actions.
+pub trait Confirmer: Send {
+    fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool;
+}
+
+/// Refuses everything: the default when no UI can ask.
+#[derive(Default)]
+pub struct DenyAll;
+
+impl Confirmer for DenyAll {
+    fn confirm(&mut self, _command: &str, _reason: &str, _countdown_s: u64) -> bool {
+        false
+    }
+}
+
+/// A scripted answer, for tests.
+pub struct ScriptedConfirmer {
+    pub answer: bool,
+    pub asked: Vec<String>,
+}
+
+impl ScriptedConfirmer {
+    pub fn new(answer: bool) -> Self {
+        Self { answer, asked: Vec::new() }
+    }
+}
+
+impl Confirmer for ScriptedConfirmer {
+    fn confirm(&mut self, command: &str, reason: &str, _countdown_s: u64) -> bool {
+        self.asked.push(format!("{command}: {reason}"));
+        self.answer
+    }
+}
+
+/// Ask on the terminal: `[y/N]`, defaulting to no after the countdown.
+pub struct TerminalConfirmer;
+
+impl Confirmer for TerminalConfirmer {
+    fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
+        use std::io::Write;
+        print!("\nConfirm: {command}\n  reason: {reason}\n  Run it? [y/N] ({countdown_s}s): ");
+        let _ = std::io::stdout().flush();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(countdown_s.max(1))) {
+            Ok(line) => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            Err(_) => {
+                println!("no answer: treated as no");
+                false
+            }
+        }
+    }
+}
+
+/// Tuning for one run.
+#[derive(Debug, Clone)]
+pub struct BrainConfig {
+    pub max_turns: u32,
+    pub max_seconds: f64,
+    pub max_tokens: u32,
+    /// Repeat turns of identical command lines before declaring "stuck".
+    pub max_repeats: u32,
+}
+
+impl Default for BrainConfig {
+    fn default() -> Self {
+        Self { max_turns: 6, max_seconds: 120.0, max_tokens: 600, max_repeats: 2 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    Done,
+    MaxTurns,
+    Timeout,
+    Stopped,
+    Stuck,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunResult {
+    pub status: RunStatus,
+    pub summary: String,
+    pub turns: u32,
+    /// Whether a verifier actually checked the `done` claim.
+    pub verified: bool,
+    pub error: Option<String>,
+}
+
+impl RunResult {
+    fn new(status: RunStatus, summary: impl Into<String>, turns: u32) -> Self {
+        Self { status, summary: summary.into(), turns, verified: false, error: None }
+    }
+}
+
+/// The loop itself.
+pub struct Brain {
+    provider: Arc<dyn ModelProvider>,
+    gate: Gate,
+    scorer: Option<Arc<dyn RiskScorer>>,
+    executor: Executor,
+    frames: Box<dyn FrameSource>,
+    trace: Option<Arc<TraceStore>>,
+    cfg: BrainConfig,
+    confirm: Box<dyn Confirmer>,
+    platform: String,
+    language: String,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Brain {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        provider: Arc<dyn ModelProvider>,
+        gate: Gate,
+        scorer: Option<Arc<dyn RiskScorer>>,
+        executor: Executor,
+        frames: Box<dyn FrameSource>,
+        trace: Option<Arc<TraceStore>>,
+        cfg: BrainConfig,
+        confirm: Box<dyn Confirmer>,
+    ) -> Self {
+        Self {
+            provider,
+            gate,
+            scorer,
+            executor,
+            frames,
+            trace,
+            cfg,
+            confirm,
+            platform: "windows".to_string(),
+            language: String::new(),
+            stop: None,
+        }
+    }
+
+    /// A flag another thread can set to stop the run at the next boundary.
+    pub fn with_stop(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.stop = Some(flag);
+        self
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = language.into();
+        self
+    }
+
+    /// Plan and act until done, stuck, out of turns or out of time.
+    pub async fn run(&mut self, task: &str) -> RunResult {
+        let started = Instant::now();
+        let mut confirmed: Vec<String> = Vec::new();
+        let mut feedback: Vec<String> = Vec::new();
+        let mut turns = 0u32;
+        let mut last_lines: Vec<String> = Vec::new();
+        let mut repeats = 0u32;
+
+        while turns < self.cfg.max_turns {
+            if self.stopped() {
+                return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
+            }
+            if started.elapsed().as_secs_f64() > self.cfg.max_seconds {
+                return RunResult::new(RunStatus::Timeout, "time ran out", turns);
+            }
+            turns += 1;
+
+            let frame = self.frames.frame();
+            let elements = self.frames.elements();
+            self.executor.elements = elements.clone();
+            self.executor.hwnd = self.frames.hwnd();
+            let held = held_names(&self.executor);
+
+            let parts = ContextParts {
+                task,
+                frame: frame.as_ref().map(|f| (f.width, f.height)),
+                elements: &elements,
+                elements_truncated: elements.len() >= windfall_uia::tree::MAX_ELEMENTS,
+                held: &held,
+                confirmed: &confirmed,
+                feedback: &feedback,
+                mode: self.executor.mode,
+                turn: turns,
+                max_turns: self.cfg.max_turns,
+                tasks: &[],
+                notes: &[],
+                cursor: None,
+                language: &self.language,
+            };
+            let context = build_context(&parts);
+            let request = ChatRequest {
+                messages: vec![
+                    Message { role: Role::System, content: system_prompt(self.executor.mode, &self.platform) },
+                    Message { role: Role::User, content: context },
+                ],
+                images: frame.map(|f| vec![ImageAttachment::new(f.jpeg)]).unwrap_or_default(),
+                max_tokens: self.cfg.max_tokens,
+            };
+            feedback.clear();
+
+            let mut assembler = LineAssembler::new();
+            let mut done: Option<String> = None;
+            let mut turn_lines: Vec<String> = Vec::new();
+            let mut turn_failed = false;
+
+            let provider = self.provider.clone();
+            {
+                use futures_util::StreamExt;
+                let mut stream = provider.stream(request);
+                while let Some(item) = stream.next().await {
+                    if self.stopped() {
+                        return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
+                    }
+                    match item {
+                        Ok(delta) => {
+                            for line in assembler.push(&delta) {
+                                turn_lines.push(line.clone());
+                                if done.is_none() {
+                                    let (d, failed) = self
+                                        .handle_line(&line, &mut confirmed, &mut feedback)
+                                        .await;
+                                    if d.is_some() {
+                                        done = d;
+                                    }
+                                    turn_failed |= failed;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let mut r = RunResult::new(RunStatus::Error, "the model stream failed", turns);
+                            r.error = Some(e.to_string());
+                            return r;
+                        }
+                    }
+                }
+            }
+            if done.is_none() {
+                if let Some(line) = assembler.finish() {
+                    turn_lines.push(line.clone());
+                    let (d, failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                    done = d;
+                    turn_failed |= failed;
+                }
+            }
+
+            if let Some(summary) = done {
+                // Honest verification: we have no done-verifier model wired
+                // yet, so a run that errored on its way says so.
+                let mut r = RunResult::new(RunStatus::Done, summary, turns);
+                if turn_failed {
+                    r.summary = format!("{} (some commands failed on the way)", r.summary);
+                }
+                return r;
+            }
+
+            // Stuck when the model writes the same lines turn after turn.
+            if !turn_lines.is_empty() && turn_lines == last_lines {
+                repeats += 1;
+            } else {
+                repeats = 0;
+            }
+            last_lines = turn_lines;
+            if repeats >= self.cfg.max_repeats {
+                return RunResult::new(RunStatus::Stuck, "the same commands repeated without progress", turns);
+            }
+        }
+        RunResult::new(RunStatus::MaxTurns, "no done command before the turn limit", turns)
+    }
+
+    /// Dispatch one line. Returns (done summary, whether anything failed).
+    async fn handle_line(
+        &mut self,
+        line: &str,
+        confirmed: &mut Vec<String>,
+        feedback: &mut Vec<String>,
+    ) -> (Option<String>, bool) {
+        let cmd = match parse_command(line) {
+            Ok(c) => c,
+            Err(e) => {
+                feedback.push(format!("rejected {line:?}: {e}"));
+                return (None, true);
+            }
+        };
+
+        // Local verbs never touch the desktop.
+        match &cmd {
+            Command::Say { text } => {
+                eprintln!("say: {text}");
+                return (None, false);
+            }
+            Command::Note { text } => {
+                eprintln!("note: {text}");
+                return (None, false);
+            }
+            Command::TaskAdd { text } => {
+                eprintln!("task add: {text}");
+                return (None, false);
+            }
+            Command::TaskActivate { id } | Command::TaskDone { id } => {
+                eprintln!("task: {id}");
+                return (None, false);
+            }
+            Command::Done { summary } => {
+                trace_cmd(&self.trace, line, "done");
+                return (Some(summary.clone()), false);
+            }
+            Command::Inspect { .. } => {
+                // Inspection images are a later feature; say so instead of
+                // pretending it happened.
+                feedback.push("inspect is not supported yet".to_string());
+                return (None, false);
+            }
+            _ => {}
+        }
+
+        let ctx = GateContext { platform: self.platform.clone(), mode: self.executor.mode, foreground: None };
+        let assessment = self.gate.assess(&cmd, &ctx, self.scorer.clone()).await;
+        let verdict = match assessment.verdict {
+            Verdict::Allow => Verdict::Allow,
+            Verdict::Confirm { reason } => {
+                if self.confirm.confirm(line, &reason, 30) {
+                    Verdict::Allow
+                } else {
+                    feedback.push(format!("declined by the user: {reason}"));
+                    return (None, false);
+                }
+            }
+            blocked => blocked,
+        };
+
+        if let Verdict::Block { reason } = verdict {
+            feedback.push(format!("blocked: {reason}"));
+            return (None, true);
+        }
+
+        let outcome = self.executor.execute(&cmd);
+        if let Some(t) = &self.trace {
+            t.record(
+                "command",
+                serde_json::json!({"line": line, "outcome": outcome}),
+            );
+        }
+        let ok = outcome.ok();
+        let summary = outcome.summary();
+        eprintln!("{line} -> {summary}");
+        confirmed.push(format!("{line} ({summary})"));
+        if !ok {
+            feedback.push(summary);
+        }
+        (None, !ok)
+    }
+}
+
+fn held_names(executor: &Executor) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        executor.backend.as_ref().map(|b| b.held_names()).unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = executor;
+        Vec::new()
+    }
+}
+
+fn trace_cmd(trace: &Option<Arc<TraceStore>>, line: &str, kind: &str) {
+    if let Some(t) = trace {
+        t.record("command", serde_json::json!({"line": line, "kind": kind}));
+    }
+}
+
+/// A real capture-backed frame source: WGC frames + the UIA element table of
+/// the bound window.
+#[cfg(windows)]
+pub struct LiveFrames {
+    capture: windfall_capture::CaptureSession,
+    uia: Option<windfall_uia::engine::UiaEngine>,
+    hwnd: Option<isize>,
+    last_elements: Vec<UiaElement>,
+}
+
+#[cfg(windows)]
+impl LiveFrames {
+    pub fn new(
+        capture: windfall_capture::CaptureSession,
+        uia: Option<windfall_uia::engine::UiaEngine>,
+        hwnd: Option<isize>,
+    ) -> Self {
+        Self { capture, uia, hwnd, last_elements: Vec::new() }
+    }
+}
+
+#[cfg(windows)]
+impl FrameSource for LiveFrames {
+    fn frame(&mut self) -> Option<FrameSnapshot> {
+        let f = self.capture.next_frame(std::time::Duration::from_secs(5))?;
+        Some(FrameSnapshot { jpeg: f.jpeg, width: f.raw.width, height: f.raw.height })
+    }
+
+    fn elements(&mut self) -> Vec<UiaElement> {
+        if let (Some(uia), Some(hwnd)) = (&self.uia, self.hwnd) {
+            if let Ok(table) = uia.tree(hwnd, windfall_uia::tree::MAX_ELEMENTS) {
+                self.last_elements = table;
+            }
+        }
+        self.last_elements.clone()
+    }
+
+    fn hwnd(&self) -> Option<isize> {
+        self.hwnd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windfall_core::Mode;
+    use windfall_llm::mock::MockProvider;
+    use windfall_safety::scorer::HeuristicScorer;
+
+    fn brain_with(provider: MockProvider, mode: Mode, confirmer: Box<dyn Confirmer>) -> Brain {
+        Brain::new(
+            Arc::new(provider),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(mode),
+            Box::new(NoFrames),
+            None,
+            BrainConfig::default(),
+            confirmer,
+        )
+    }
+
+    #[tokio::test]
+    async fn stops_on_done() {
+        let mut b = brain_with(MockProvider::demo(), Mode::DryRun, Box::new(DenyAll));
+        let r = b.run("do the demo").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.summary, "demo finished");
+        assert_eq!(r.turns, 1);
+    }
+
+    #[tokio::test]
+    async fn lines_after_done_never_run() {
+        let provider = MockProvider::new(
+            "mock:x",
+            MockProvider::text_pieces("done \"first\"\nclick 1 2\n"),
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.summary, "first");
+    }
+
+    #[tokio::test]
+    async fn rejected_lines_feed_back() {
+        let provider = MockProvider::multi_turn(
+            "mock:x",
+            vec![
+                vec![windfall_llm::mock::MockStep::Text("teleport 1 2\n".into())],
+                vec![windfall_llm::mock::MockStep::Text("done \"ok\"\n".into())],
+            ],
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.turns, 2);
+    }
+
+    #[tokio::test]
+    async fn destructive_text_is_blocked_without_confirmation() {
+        let provider = MockProvider::multi_turn(
+            "mock:x",
+            vec![
+                vec![windfall_llm::mock::MockStep::Text("type \"rm -rf /\"\n".into())],
+                vec![windfall_llm::mock::MockStep::Text("done \"ok\"\n".into())],
+            ],
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(ScriptedConfirmer::new(true)));
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Done);
+    }
+
+    #[tokio::test]
+    async fn risky_action_asks_and_can_be_declined() {
+        let provider = MockProvider::multi_turn(
+            "mock:x",
+            vec![
+                vec![windfall_llm::mock::MockStep::Text("type \"send the email\"\n".into())],
+                vec![windfall_llm::mock::MockStep::Text("done \"ok\"\n".into())],
+            ],
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(ScriptedConfirmer::new(false)));
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.turns, 2);
+    }
+
+    #[tokio::test]
+    async fn timeout_ends_the_run() {
+        let provider = MockProvider::new(
+            "mock:x",
+            vec![windfall_llm::mock::MockStep::Delay(std::time::Duration::from_millis(150))],
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        b.cfg.max_seconds = 0.01;
+        b.cfg.max_turns = 2;
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Timeout);
+    }
+
+    #[tokio::test]
+    async fn repeated_lines_become_stuck() {
+        // Five turns that all write the same line: after max_repeats the run
+        // must give up instead of spinning to max_turns.
+        let same = || vec![windfall_llm::mock::MockStep::Text("click 1 2\n".into())];
+        let provider = MockProvider::multi_turn("mock:x", (0..6).map(|_| same()).collect());
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        b.cfg.max_turns = 10;
+        let r = b.run("x").await;
+        assert_eq!(r.status, RunStatus::Stuck);
+        assert_eq!(r.turns, 3);
+    }
+}

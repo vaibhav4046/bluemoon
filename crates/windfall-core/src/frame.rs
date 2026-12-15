@@ -1,0 +1,235 @@
+//! Frames: raw screen pixels, JPEG encoding for the wire, and the change gate
+//! that decides whether a frame is worth sending at all.
+
+use serde::{Deserialize, Serialize};
+
+/// One captured frame in memory: BGRA or RGB, tightly packed.
+#[derive(Debug, Clone)]
+pub struct RawFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Pixels, 4 bytes each (B, G, R, A) - the layout Windows capture gives.
+    pub bgra: Vec<u8>,
+}
+
+impl RawFrame {
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self { width, height, bgra }
+    }
+
+    /// Average luma of a `gw x gh` thumbnail grid; the cheap fingerprint the
+    /// change gate compares.
+    pub fn thumbnail_luma(&self, gw: u32, gh: u32) -> Vec<u8> {
+        let mut thumb = vec![0u8; (gw * gh) as usize];
+        if self.width == 0 || self.height == 0 || gw == 0 || gh == 0 {
+            return thumb;
+        }
+        // Sample the center of each grid cell instead of averaging: one pass,
+        // no allocation per cell, and still stable across tiny shifts.
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let sx = ((gx * self.width) / gw).min(self.width - 1);
+                let sy = ((gy * self.height) / gh).min(self.height - 1);
+                let idx = ((sy * self.width + sx) * 4) as usize;
+                let (b, g, r) = (self.bgra[idx], self.bgra[idx + 1], self.bgra[idx + 2]);
+                thumb[(gy * gw + gx) as usize] = ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8;
+            }
+        }
+        thumb
+    }
+}
+
+/// Fraction of cells whose luma moved more than `per_cell_delta` between two
+/// thumbnails (0.0..=1.0).
+pub fn change_ratio(a: &[u8], b: &[u8], per_cell_delta: u8) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 1.0;
+    }
+    let changed = a
+        .iter()
+        .zip(b)
+        .filter(|(x, y)| x.abs_diff(**y) > per_cell_delta)
+        .count();
+    changed as f64 / a.len() as f64
+}
+
+/// The change gate: keeps the last thumbnail and decides if a frame is new
+/// enough to send, with a heartbeat so a static screen still refreshes.
+#[derive(Debug)]
+pub struct ChangeGate {
+    last: Option<Vec<u8>>,
+    last_sent_ms: u64,
+    threshold: f64,
+    heartbeat_ms: u64,
+}
+
+impl ChangeGate {
+    pub fn new(threshold: f64, heartbeat_ms: u64) -> Self {
+        Self { last: None, last_sent_ms: 0, threshold, heartbeat_ms }
+    }
+
+    /// `thumb` is the current frame's thumbnail; `now_ms` a monotonic clock.
+    pub fn should_send(&mut self, thumb: &[u8], now_ms: u64) -> bool {
+        let changed = match &self.last {
+            None => true,
+            Some(prev) => change_ratio(prev, thumb, 4) >= self.threshold,
+        };
+        let heartbeat_due = now_ms.saturating_sub(self.last_sent_ms) >= self.heartbeat_ms;
+        if changed || heartbeat_due {
+            self.last = Some(thumb.to_vec());
+            self.last_sent_ms = now_ms;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Encode RGB(A) pixels as JPEG. `bgra` input; quality 1..=100.
+pub fn encode_jpeg_bgra(width: u32, height: u32, bgra: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("empty frame".into());
+    }
+    let expected = (width as usize) * (height as usize) * 4;
+    if bgra.len() < expected {
+        return Err(format!("frame has {} bytes, expected {expected}", bgra.len()));
+    }
+    // jpeg-encoder wants RGB per pixel; convert BGRA -> RGB in one pass.
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in bgra[..expected].chunks_exact(4) {
+        rgb.push(px[2]);
+        rgb.push(px[1]);
+        rgb.push(px[0]);
+    }
+    let mut out = Vec::new();
+    let encoder = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    encoder
+        .encode(&rgb, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// A frame ready for the wire.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncodedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub jpeg: Vec<u8>,
+    pub ts_ms: u64,
+    pub owner: Option<String>,
+    pub label: String,
+}
+
+impl EncodedFrame {
+    pub fn to_base64(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(&self.jpeg)
+    }
+}
+
+/// Nearest-neighbour downscale of BGRA pixels (fast; capture backends can
+/// substitute GPU scaling later).
+pub fn downscale_bgra(frame: &RawFrame, target_w: u32, target_h: u32) -> RawFrame {
+    if target_w == 0 || target_h == 0 || frame.width == 0 || frame.height == 0 {
+        return RawFrame::new(1, 1, vec![0, 0, 0, 0]);
+    }
+    let mut out = vec![0u8; (target_w as usize) * (target_h as usize) * 4];
+    for y in 0..target_h {
+        let sy = (y * frame.height / target_h).min(frame.height - 1);
+        for x in 0..target_w {
+            let sx = (x * frame.width / target_w).min(frame.width - 1);
+            let src = ((sy * frame.width + sx) * 4) as usize;
+            let dst = ((y * target_w + x) * 4) as usize;
+            out[dst..dst + 4].copy_from_slice(&frame.bgra[src..src + 4]);
+        }
+    }
+    RawFrame::new(target_w, target_h, out)
+}
+
+/// Paint solid black over rectangles - the privacy mask for excluded apps.
+pub fn mask_rects(frame: &mut RawFrame, rects: &[crate::types::Rect]) {
+    for r in rects {
+        let x0 = r.x.max(0) as u32;
+        let y0 = r.y.max(0) as u32;
+        let x1 = ((r.x + r.width).max(0) as u32).min(frame.width);
+        let y1 = ((r.y + r.height).max(0) as u32).min(frame.height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let idx = ((y * frame.width + x) * 4) as usize;
+                frame.bgra[idx..idx + 4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32, px: [u8; 4]) -> RawFrame {
+        RawFrame::new(w, h, px.iter().copied().cycle().take((w * h * 4) as usize).collect())
+    }
+
+    #[test]
+    fn thumbnail_is_grid_sized() {
+        let f = solid(64, 32, [10, 20, 30, 255]);
+        let t = f.thumbnail_luma(8, 4);
+        assert_eq!(t.len(), 32);
+    }
+
+    #[test]
+    fn identical_frames_have_zero_change() {
+        let a = solid(64, 32, [10, 20, 30, 255]).thumbnail_luma(8, 4);
+        let b = solid(64, 32, [10, 20, 30, 255]).thumbnail_luma(8, 4);
+        assert_eq!(change_ratio(&a, &b, 4), 0.0);
+    }
+
+    #[test]
+    fn black_vs_white_is_full_change() {
+        let a = solid(64, 32, [0, 0, 0, 255]).thumbnail_luma(8, 4);
+        let b = solid(64, 32, [255, 255, 255, 255]).thumbnail_luma(8, 4);
+        assert_eq!(change_ratio(&a, &b, 4), 1.0);
+    }
+
+    #[test]
+    fn gate_sends_on_change_and_heartbeat_only() {
+        let mut gate = ChangeGate::new(0.1, 1000);
+        let a = vec![10u8; 16];
+        let b = vec![200u8; 16];
+        assert!(gate.should_send(&a, 0)); // first frame always
+        assert!(!gate.should_send(&a, 100)); // unchanged, no heartbeat
+        assert!(gate.should_send(&a, 1100)); // heartbeat
+        assert!(gate.should_send(&b, 1200)); // changed
+    }
+
+    #[test]
+    fn jpeg_encodes_and_decodes_dimensions() {
+        let f = solid(16, 8, [40, 80, 120, 255]);
+        let jpeg = encode_jpeg_bgra(f.width, f.height, &f.bgra, 80).unwrap();
+        assert!(jpeg.len() > 4);
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]); // JPEG SOI
+    }
+
+    #[test]
+    fn jpeg_rejects_short_buffer() {
+        assert!(encode_jpeg_bgra(10, 10, &[0; 4], 80).is_err());
+    }
+
+    #[test]
+    fn downscale_halves_dimensions() {
+        let f = solid(64, 32, [1, 2, 3, 255]);
+        let d = downscale_bgra(&f, 32, 16);
+        assert_eq!((d.width, d.height), (32, 16));
+        assert_eq!(d.bgra.len(), 32 * 16 * 4);
+    }
+
+    #[test]
+    fn mask_paints_black() {
+        let mut f = solid(10, 10, [255, 255, 255, 255]);
+        mask_rects(&mut f, &[crate::types::Rect::new(2, 2, 3, 3)]);
+        let idx = ((2 * 10 + 2) * 4) as usize;
+        assert_eq!(&f.bgra[idx..idx + 3], &[0, 0, 0]);
+        let outside = 0usize;
+        assert_eq!(&f.bgra[outside..outside + 3], &[255, 255, 255]);
+    }
+}

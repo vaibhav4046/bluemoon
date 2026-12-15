@@ -1,0 +1,292 @@
+//! The capture session: a thread that grabs frames, masks excluded apps,
+//! gates on change and emits JPEG-ready frames on a channel.
+
+use crossbeam_channel::{bounded, Receiver, Sender};
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use thiserror::Error;
+use windfall_core::frame::{encode_jpeg_bgra, downscale_bgra, mask_rects, ChangeGate, RawFrame};
+use windfall_core::types::Rect;
+
+#[derive(Debug, Error)]
+pub enum CaptureError {
+    #[error("capture backend failed: {0}")]
+    Backend(String),
+    #[error("the capture thread is not running")]
+    Stopped,
+}
+
+/// What to capture and how to filter it.
+#[derive(Debug, Clone)]
+pub struct CaptureOptions {
+    /// Desktop region; `None` = the whole virtual desktop.
+    pub region: Option<Rect>,
+    /// Frames per second ceiling.
+    pub fps: f64,
+    /// Longest edge of outgoing frames.
+    pub max_edge: u32,
+    pub jpeg_quality: u8,
+    /// Fraction of the thumbnail that must change to send.
+    pub change_threshold: f64,
+    /// Send at least this often even when nothing changes.
+    pub heartbeat_ms: u64,
+    /// Exe names (lowercase, e.g. `1password.exe`) whose windows are masked.
+    pub exclude_apps: Vec<String>,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            region: None,
+            fps: 4.0,
+            max_edge: 1280,
+            jpeg_quality: 75,
+            change_threshold: 0.02,
+            heartbeat_ms: 2000,
+            exclude_apps: Vec::new(),
+        }
+    }
+}
+
+/// One frame on its way to the brain.
+#[derive(Debug, Clone)]
+pub struct CapturedFrame {
+    pub jpeg: Vec<u8>,
+    pub raw: RawFrame,
+    /// The desktop region this frame shows.
+    pub region: Rect,
+    /// Physical pixels per frame pixel (1.0 when not downscaled).
+    pub scale: f64,
+    pub ts_ms: u64,
+    /// Whether it passed the change gate (heartbeats count as changed).
+    pub changed: bool,
+}
+
+/// Owns the capture thread.
+pub struct CaptureSession {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<CapturedFrame>,
+    join: Option<std::thread::JoinHandle<()>>,
+    pub region: Rect,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl CaptureSession {
+    pub fn start(opts: CaptureOptions) -> Result<Self, CaptureError> {
+        windfall_core::coord::init_dpi_awareness();
+        let region = opts.region.unwrap_or_else(crate::display::virtual_desktop);
+        if region.is_empty() {
+            return Err(CaptureError::Backend("empty capture region".into()));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(Mutex::new(None));
+        let (tx, rx) = bounded::<CapturedFrame>(4);
+        let join = {
+            let stop = stop.clone();
+            let last_error = last_error.clone();
+            std::thread::Builder::new()
+                .name("windfall-capture".into())
+                .spawn(move || run_loop(opts, region, stop, tx, last_error))
+                .map_err(|e| CaptureError::Backend(e.to_string()))?
+        };
+        Ok(Self { stop, rx, join: Some(join), region, last_error })
+    }
+
+    /// Block until the next frame (or the timeout).
+    pub fn next_frame(&self, timeout: std::time::Duration) -> Option<CapturedFrame> {
+        self.rx.recv_timeout(timeout).ok()
+    }
+
+    pub fn try_next(&self) -> Option<CapturedFrame> {
+        self.rx.try_recv().ok()
+    }
+
+    /// The last backend error, if the thread is struggling.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for CaptureSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Crop `frame` to `region`, where `region` is in the frame's own desktop
+/// coordinates and `origin` is the desktop position of the frame's top-left.
+pub fn crop(frame: &RawFrame, origin: windfall_core::types::Point, region: Rect) -> RawFrame {
+    let x0 = ((region.x as f64 - origin.x).max(0.0)) as u32;
+    let y0 = ((region.y as f64 - origin.y).max(0.0)) as u32;
+    let x1 = (((region.x + region.width) as f64 - origin.x) as u32).min(frame.width);
+    let y1 = (((region.y + region.height) as f64 - origin.y) as u32).min(frame.height);
+    if x1 <= x0 || y1 <= y0 {
+        return RawFrame::new(1, 1, vec![0, 0, 0, 255]);
+    }
+    let w = x1 - x0;
+    let h = y1 - y0;
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in y0..y1 {
+        let start = ((y * frame.width + x0) * 4) as usize;
+        out.extend_from_slice(&frame.bgra[start..start + (w * 4) as usize]);
+    }
+    RawFrame::new(w, h, out)
+}
+
+/// Mask the windows of excluded apps, translated into `region` coordinates.
+fn mask_excluded(frame: &mut RawFrame, region: Rect, excludes: &[String]) {
+    if excludes.is_empty() {
+        return;
+    }
+    let rects: Vec<Rect> = windfall_core::winlist::list_windows()
+        .into_iter()
+        .filter(|w| excludes.iter().any(|x| w.exe.contains(x.as_str())))
+        .map(|w| Rect::new(w.rect.x - region.x, w.rect.y - region.y, w.rect.width, w.rect.height))
+        .collect();
+    mask_rects(frame, &rects);
+}
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn run_loop(
+    opts: CaptureOptions,
+    region: Rect,
+    stop: Arc<AtomicBool>,
+    tx: Sender<CapturedFrame>,
+    last_error: Arc<Mutex<Option<String>>>,
+) {
+    let frame_interval = std::time::Duration::from_secs_f64(1.0 / opts.fps.clamp(0.5, 60.0));
+    let mut gate = ChangeGate::new(opts.change_threshold, opts.heartbeat_ms);
+    let mut failures = 0u32;
+
+    // Try WGC first; fall back to GDI when unavailable (RDP, CI, old GPUs).
+    #[cfg(windows)]
+    let mut wgc = crate::wgc::WgcCapture::for_monitor(region).ok();
+    #[cfg(not(windows))]
+    let mut wgc: Option<()> = None;
+
+    while !stop.load(Ordering::SeqCst) {
+        let started = std::time::Instant::now();
+        let raw = match grab(&mut wgc, region) {
+            Ok(f) => {
+                failures = 0;
+                f
+            }
+            Err(e) => {
+                failures += 1;
+                *last_error.lock() = Some(e.clone());
+                if failures >= 5 {
+                    let _ = tx.send(CapturedFrame {
+                        jpeg: Vec::new(),
+                        raw: RawFrame::new(1, 1, vec![0, 0, 0, 255]),
+                        region,
+                        scale: 1.0,
+                        ts_ms: now_ms(),
+                        changed: false,
+                    });
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+        };
+
+        let mut raw = crop(&raw, windfall_core::types::Point::new(region.x as f64, region.y as f64), region);
+        mask_excluded(&mut raw, region, &opts.exclude_apps);
+
+        let thumb = raw.thumbnail_luma(64, 36);
+        let changed = gate.should_send(&thumb, now_ms());
+        if changed {
+            let (tw, th) = windfall_core::coord::fit_longest_edge(raw.width, raw.height, opts.max_edge);
+            let scaled = downscale_bgra(&raw, tw, th);
+            let scale = f64::from(raw.width) / f64::from(tw);
+            match encode_jpeg_bgra(scaled.width, scaled.height, &scaled.bgra, opts.jpeg_quality) {
+                Ok(jpeg) => {
+                    let frame = CapturedFrame { jpeg, raw: scaled, region, scale, ts_ms: now_ms(), changed: true };
+                    if tx.send(frame).is_err() {
+                        return; // consumer gone
+                    }
+                }
+                Err(e) => *last_error.lock() = Some(e),
+            }
+        }
+
+        let elapsed = started.elapsed();
+        if elapsed < frame_interval {
+            std::thread::sleep(frame_interval - elapsed);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn grab(wgc: &mut Option<crate::wgc::WgcCapture>, region: Rect) -> Result<RawFrame, String> {
+    if let Some(cap) = wgc {
+        match cap.grab() {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                // A dead WGC session never recovers by itself: drop to GDI.
+                *wgc = None;
+                return Err(format!("wgc: {e}"));
+            }
+        }
+    }
+    crate::gdi::grab(region).map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn grab(_wgc: &mut Option<()>, _region: Rect) -> Result<RawFrame, String> {
+    Err("screen capture is Windows-only".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32, px: [u8; 4]) -> RawFrame {
+        RawFrame::new(w, h, px.iter().copied().cycle().take((w * h * 4) as usize).collect())
+    }
+
+    #[test]
+    fn crop_extracts_the_region() {
+        let f = solid(100, 100, [9, 9, 9, 255]);
+        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(10, 20, 30, 40));
+        assert_eq!((c.width, c.height), (30, 40));
+        assert_eq!(c.bgra.len(), 30 * 40 * 4);
+    }
+
+    #[test]
+    fn crop_clamps_to_the_frame() {
+        let f = solid(50, 50, [9, 9, 9, 255]);
+        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(40, 40, 100, 100));
+        assert_eq!((c.width, c.height), (10, 10));
+    }
+
+    #[test]
+    fn crop_fully_outside_is_a_tiny_black_frame() {
+        let f = solid(50, 50, [9, 9, 9, 255]);
+        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(100, 100, 10, 10));
+        assert_eq!((c.width, c.height), (1, 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_captures_real_frames() {
+        let opts = CaptureOptions { region: Some(Rect::new(0, 0, 320, 200)), fps: 10.0, ..Default::default() };
+        let session = CaptureSession::start(opts).unwrap();
+        let f = session.next_frame(std::time::Duration::from_secs(5)).expect("a frame within 5 s");
+        assert!(!f.jpeg.is_empty());
+        assert_eq!((f.raw.width, f.raw.height), (320, 200));
+        assert!((1..=320).contains(&(f.raw.width)));
+    }
+}

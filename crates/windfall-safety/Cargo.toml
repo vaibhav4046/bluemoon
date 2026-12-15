@@ -1,0 +1,19 @@
+[package]
+name = "windfall-safety"
+description = "Deterministic two-tier safety gate: offline hard rules, model risk scoring, fail-closed confirmation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+windfall-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+regex = "1"
+
+[dev-dependencies]

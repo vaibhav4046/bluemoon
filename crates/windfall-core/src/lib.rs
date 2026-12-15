@@ -1,0 +1,16 @@
+//! Windfall core: shared types, the streaming action DSL, coordinate math,
+//! configuration, protocol events and the local trace store.
+//!
+//! This crate is OS-neutral: everything Windows-specific lives behind
+//! `cfg(windows)` or in the dedicated backend crates.
+
+pub mod config;
+pub mod coord;
+pub mod dsl;
+pub mod frame;
+pub mod protocol;
+pub mod trace;
+pub mod types;
+pub mod winlist;
+
+pub use types::Mode;

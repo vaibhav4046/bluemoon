@@ -1,0 +1,166 @@
+//! `windfall bench`: real measured timings on this machine, printed as a
+//! markdown table. No invented numbers: every row is measured here.
+
+use std::fmt::Write as _;
+use std::time::Instant;
+use windfall_core::dsl::{parse_command, LineAssembler};
+use windfall_core::Mode;
+use windfall_safety::gate::{Gate, GateContext};
+use windfall_core::config::SafetyConfig;
+
+/// One measured row.
+pub struct Row {
+    pub what: &'static str,
+    pub metric: String,
+}
+
+fn measure<F: FnMut()>(n: u32, mut f: F) -> f64 {
+    let start = Instant::now();
+    for _ in 0..n {
+        f();
+    }
+    start.elapsed().as_secs_f64() * 1000.0 / f64::from(n)
+}
+
+/// Run every benchmark. Each row is real work done now.
+pub fn run(n: u32) -> Vec<Row> {
+    let mut rows = Vec::new();
+
+    // DSL: assemble + parse a typical stream.
+    let script = "click 400 300\ntype \"hello world\"\npress ctrl+s\nscroll 10 20 0 -3\ndone \"ok\"\n";
+    let mut assembler = LineAssembler::new();
+    let mut lines = 0usize;
+    let ms = measure(n, || {
+        for line in assembler.push(script) {
+            if parse_command(&line).is_ok() {
+                lines += 1;
+            }
+        }
+    });
+    rows.push(Row { what: "DSL assemble + parse (5 lines)", metric: format!("{ms:.3} ms") });
+
+    // Safety Tier 1.
+    let gate = Gate::new(SafetyConfig::default());
+    let ctx = GateContext { platform: "windows".into(), mode: Mode::Drive, foreground: Some("notepad".into()) };
+    let commands = [
+        windfall_core::dsl::Command::Click { x: 10.0, y: 10.0, button: "left".into(), count: 1 },
+        windfall_core::dsl::Command::Type { text: "hello".into() },
+        windfall_core::dsl::Command::Press { keys: vec!["ctrl".into(), "s".into()] },
+    ];
+    let ms = measure(n, || {
+        for c in &commands {
+            let _ = gate.tier1(c, &ctx);
+        }
+    });
+    rows.push(Row { what: "Safety Tier-1 (3 commands)", metric: format!("{ms:.3} ms") });
+
+    // Risk heuristic.
+    use windfall_safety::scorer::{HeuristicScorer, RiskScorer};
+    let ms = measure(n, || {
+        let _ = HeuristicScorer.score(&commands[1], &ctx);
+    });
+    rows.push(Row { what: "Risk heuristic (1 command)", metric: format!("{ms:.3} ms") });
+
+    // JPEG encode of a 1280x720-ish frame.
+    let w = 1280u32;
+    let h = 720u32;
+    let pixels = vec![128u8; (w * h * 4) as usize];
+    let ms = measure(n, || {
+        let _ = windfall_core::frame::encode_jpeg_bgra(w, h, &pixels, 75).unwrap();
+    });
+    rows.push(Row { what: "JPEG encode 1280x720", metric: format!("{ms:.2} ms") });
+
+    // Change gate: thumbnail + ratio on a solid frame.
+    let frame = windfall_core::frame::RawFrame::new(w, h, pixels.clone());
+    let ms = measure(n, || {
+        let t = frame.thumbnail_luma(64, 36);
+        let _ = windfall_core::frame::change_ratio(&t, &t, 4);
+    });
+    rows.push(Row { what: "Change gate (thumb + diff)", metric: format!("{ms:.3} ms") });
+
+    // Input planning.
+    let mut held = windfall_input::plan::Held::new();
+    let mut pointer = None;
+    let click = windfall_core::dsl::Command::Click { x: 100.0, y: 200.0, button: "left".into(), count: 1 };
+    let ms = measure(n, || {
+        let _ = windfall_input::plan::plan(&click, &mut held, &mut pointer);
+    });
+    rows.push(Row { what: "Input plan (click)", metric: format!("{ms:.4} ms") });
+
+    // Real capture, if this machine allows it. Force every frame through the
+    // change gate (threshold 0, no heartbeat wait) so this measures capture
+    // speed, not how often the screen happens to change.
+    #[cfg(windows)]
+    {
+        let opts = windfall_capture::CaptureOptions {
+            fps: 60.0,
+            change_threshold: 0.0,
+            heartbeat_ms: 0,
+            ..Default::default()
+        };
+        if let Ok(session) = windfall_capture::CaptureSession::start(opts) {
+            let mut got = 0u32;
+            let start = Instant::now();
+            while got < n.min(20) && start.elapsed().as_secs_f64() < 5.0 {
+                if session.next_frame(std::time::Duration::from_secs(2)).is_some() {
+                    got += 1;
+                } else {
+                    break;
+                }
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            if got > 0 {
+                rows.push(Row {
+                    what: "Live capture (full screen)",
+                    metric: format!("{:.1} fps, {:.1} ms/frame", f64::from(got) / elapsed, elapsed * 1000.0 / f64::from(got)),
+                });
+            }
+        }
+    }
+
+    // Real UIA walk of the foreground window.
+    #[cfg(windows)]
+    {
+        if let Some(fg) = windfall_core::winlist::foreground() {
+            if let Ok(engine) = windfall_uia::engine::UiaEngine::spawn() {
+                let start = Instant::now();
+                if let Ok(table) = engine.tree(fg.hwnd, 150) {
+                    rows.push(Row {
+                        what: "UIA tree (foreground window)",
+                        metric: format!("{:.1} ms, {} elements", start.elapsed().as_secs_f64() * 1000.0, table.len()),
+                    });
+                }
+            }
+        }
+    }
+
+    rows
+}
+
+/// Render rows as a markdown table.
+pub fn render(rows: &[Row]) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "| What | Measured |");
+    let _ = writeln!(s, "|---|---|");
+    for r in rows {
+        let _ = writeln!(s, "| {} | {} |", r.what, r.metric);
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_produces_real_rows() {
+        let rows = run(3);
+        assert!(rows.len() >= 5);
+        let table = render(&rows);
+        assert!(table.contains("| What | Measured |"));
+        assert!(table.contains("Safety Tier-1"));
+        for r in &rows {
+            assert!(!r.metric.is_empty());
+        }
+    }
+}

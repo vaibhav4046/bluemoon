@@ -1,0 +1,162 @@
+//! A real Win32 fixture window: does UI Automation see it, press its button
+//! without moving the pointer, and never read the password field?
+//!
+//! This is the proof that background mode works against a real desktop app,
+//! not a fake.
+
+#![cfg(windows)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU, MSG,
+    PeekMessageW, PM_REMOVE, RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+};
+
+static CLICKED: AtomicBool = AtomicBool::new(false);
+const BUTTON_ID: usize = 1001;
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            if (wp.0 & 0xFFFF) == BUTTON_ID {
+                CLICKED.store(true, Ordering::SeqCst);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => LRESULT(0),
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn pump(ms: u64) {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let mut msg = MSG::default();
+    while std::time::Instant::now() < end {
+        // SAFETY: standard message pump.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn uia_presses_the_fixture_button_without_moving_the_cursor() {
+    // SAFETY: standard window setup; everything is destroyed at the end.
+    let main = unsafe {
+        let hinst = GetModuleHandleW(None).unwrap();
+        let class = w!("WindfallFixtureWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: windows::Win32::Foundation::HINSTANCE(hinst.0),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let main = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("Windfall fixture"),
+            WS_OVERLAPPEDWINDOW,
+            100,
+            100,
+            480,
+            320,
+            HWND::default(),
+            HMENU::default(),
+            windows::Win32::Foundation::HINSTANCE(hinst.0),
+            None,
+        )
+        .unwrap();
+        let button = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            w!("Click me"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            20,
+            20,
+            140,
+            32,
+            main,
+            HMENU(BUTTON_ID as *mut core::ffi::c_void),
+            windows::Win32::Foundation::HINSTANCE(hinst.0),
+            None,
+        )
+        .unwrap();
+        let password = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0020), // ES_PASSWORD
+            20,
+            70,
+            200,
+            28,
+            main,
+            HMENU::default(),
+            windows::Win32::Foundation::HINSTANCE(hinst.0),
+            None,
+        )
+        .unwrap();
+        let _ = SetWindowTextW(password, w!("hunter2-secret"));
+        let _ = ShowWindow(main, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+        let _ = ShowWindow(button, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+        main
+    };
+    pump(300);
+
+    // UIA runs on a worker thread: the fixture's own provider answers on THIS
+    // thread, so this thread must keep pumping while UIA waits.
+    let hwnd = main.0 as isize;
+    let worker = std::thread::spawn(move || {
+        use windfall_uia::engine::UiaEngine;
+        use windfall_uia::tree::UiaAction;
+        let engine = UiaEngine::spawn().expect("UIA engine on Windows");
+        let table = engine.tree(hwnd, 150).expect("tree of the fixture window");
+        assert!(!table.is_empty());
+        let button = table
+            .iter()
+            .find(|e| e.role == "Button" && e.name == "Click me")
+            .expect("button in the tree")
+            .clone();
+        // Patterns are probed at act time (the tree stays cheap), so the real
+        // assertion is the press below actually reaching the button handler.
+        // The password value never appears in anything the model would see.
+        for el in &table {
+            assert_ne!(el.value.as_deref(), Some("hunter2-secret"), "password leaked in {el:?}");
+            assert!(!el.value.as_deref().unwrap_or("").contains("hunter"), "password leaked in {el:?}");
+        }
+        let before = {
+            let mut p = windows::Win32::Foundation::POINT::default();
+            // SAFETY: writes into our POINT.
+            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y)).unwrap_or_default()
+        };
+        engine.act(hwnd, &button, UiaAction::Press, None).expect("press via UIA");
+        let after = {
+            let mut p = windows::Win32::Foundation::POINT::default();
+            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y)).unwrap_or_default()
+        };
+        assert_eq!(before, after, "background mode must not move the cursor");
+    });
+
+    while !worker.is_finished() {
+        pump(10);
+    }
+    worker.join().expect("UIA worker");
+    pump(100);
+    assert!(CLICKED.load(Ordering::SeqCst), "the button's WM_COMMAND must have run");
+
+    // SAFETY: our own window.
+    unsafe {
+        let _ = DestroyWindow(main);
+    }
+    pump(50);
+}

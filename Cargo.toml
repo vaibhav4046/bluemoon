@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/windfall-core",
+  "crates/windfall-safety",
+  "crates/windfall-capture",
+  "crates/windfall-uia",
+  "crates/windfall-input",
+  "crates/windfall-overlay",
+  "crates/windfall-voice",
+  "crates/windfall-llm",
+  "crates/windfall-mcp",
+  "crates/windfall-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/windfall/windfall"
+authors = ["Windfall contributors"]
+
+# The shipping profile: one small, fast binary.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace.dependencies]
+# Shared internal crates
+windfall-core = { path = "crates/windfall-core" }
+windfall-safety = { path = "crates/windfall-safety" }
+windfall-capture = { path = "crates/windfall-capture" }
+windfall-uia = { path = "crates/windfall-uia" }
+windfall-input = { path = "crates/windfall-input" }
+windfall-overlay = { path = "crates/windfall-overlay" }
+windfall-voice = { path = "crates/windfall-voice" }
+windfall-llm = { path = "crates/windfall-llm" }
+windfall-mcp = { path = "crates/windfall-mcp" }
+
+# External
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+bytes = "1"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors"] }
+clap = { version = "4", features = ["derive"] }
+jpeg-encoder = "0.6"
+cpal = "0.15"
+windows = "0.58"

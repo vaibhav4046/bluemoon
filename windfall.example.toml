@@ -1,0 +1,71 @@
+# Windfall configuration - every model role is bring-your-own-model.
+# Docs: README.md. Check this file with `windfall doctor`.
+
+[model]
+# The vision model that plans. Any `provider:model`:
+#   openrouter:anthropic/claude-sonnet-4.6   openai:gpt-4o
+#   anthropic:claude-sonnet-4-6              gemini:gemini-2.5-flash
+#   ollama:qwen2.5-vl                        lmstudio:qwen2.5-vl-7b
+#   llama-cpp:qwen2.5-vl-7b                  vllm:qwen2.5-vl
+planner = "ollama:qwen2.5-vl"
+# Fast bounded judgments: `local` needs no model at all.
+decider = "local"
+# Speech to text, or empty to disable voice.
+#   openai:gpt-4o-mini-transcribe   groq:whisper-large-v3
+#   whisper-local (a local OpenAI-compatible whisper server on 127.0.0.1)
+stt = ""
+# Realtime multimodal model for Live mode, or empty.
+live = ""
+# Tried in order when the planner fails.
+fallback_models = []
+# dual (planner + decider), single (one model for everything - best on a
+# 6 GB VRAM laptop), hybrid-local (local first, cloud on escalation).
+routing = "dual"
+timeout_s = 120
+max_tokens = 1024
+
+# Provider endpoints. Built-ins exist for openai, anthropic, gemini,
+# openrouter, groq, deepseek, xai, azure-openai, ollama, lmstudio, vllm,
+# llama-cpp and custom; anything here overrides them.
+[providers.openrouter]
+kind = "openai-compatible"
+base_url = "https://openrouter.ai/api/v1"
+key_env = "OPENROUTER_API_KEY"
+
+[providers.ollama]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:11434/v1"
+key_env = ""
+
+# A 6 GB VRAM local preset: one model does everything.
+# [model]
+# planner = "llama-cpp:qwen2.5-vl-7b"
+# decider = "local"
+# routing = "single"
+# max_tokens = 512
+
+[safety]
+confirm_risky = true
+block_destructive = true
+risk_timeout_ms = 1200
+
+[capture]
+max_edge = 1280
+jpeg_quality = 75
+change_threshold = 0.02
+heartbeat_ms = 2000
+# Never capture these apps' windows (exe names).
+exclude_apps = ["keepassxc.exe", "1password.exe", "bitwarden.exe"]
+
+[voice]
+input = "push-to-talk"
+push_to_talk = "ctrl+space"
+language = ""
+vad_threshold = 0.012
+
+[server]
+bind = "127.0.0.1:8765"
+token = ""
+
+[trace]
+dir = ""

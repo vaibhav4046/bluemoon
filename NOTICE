@@ -1,0 +1,43 @@
+Windfall
+Copyright (c) 2026 Windfall contributors
+
+Clean-room inspiration and architectural concepts
+--------------------------------------------------
+Windfall is a clean-room, Windows-native Rust implementation inspired by
+Freefall, an open-source voice-and-screen computer-use agent:
+
+  Freefall - https://github.com/walidboulanouar/freefall
+  Copyright Freefall contributors
+  Licensed under the MIT License.
+
+Windfall studies Freefall's documented architecture and public behavior
+(protocol shapes, command grammar, safety rules, execution modes, prompt
+ergonomics) and reimplements them idiomatically for Windows in Rust. No
+Freefall source code is copied verbatim; where a concept or interface
+contract is mirrored for compatibility, it is noted in the relevant module
+documentation. Freefall's MIT license text is reproduced below for
+attribution.
+
+Freefall MIT License
+--------------------
+MIT License
+
+Copyright (c) Freefall contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.venv/
+_scratch/
+_reference/
+*.pdb
+.DS_Store
+Thumbs.db
+runs/
+*.log
+.env
+PROGRESS.local.md
