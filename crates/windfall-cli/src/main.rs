@@ -35,8 +35,29 @@ enum Cmd {
     Bench(BenchArgs),
     /// Serve Windfall to other agents over MCP (stdio by default)
     Mcp(McpArgs),
+    /// Talk instead of typing: record one utterance, transcribe it, run it
+    Voice(VoiceArgs),
     /// Write a starter windfall.toml
     Init,
+}
+
+#[derive(clap::Args)]
+struct VoiceArgs {
+    /// dry-run (default), background, drive or guide
+    #[arg(long, default_value = "dry-run")]
+    mode: String,
+    /// provider:model for the planner
+    #[arg(long)]
+    provider: Option<String>,
+    /// Longest recording, in seconds
+    #[arg(long, default_value_t = 30)]
+    max_seconds: u64,
+    /// Bind to one app's windows (exe name)
+    #[arg(long)]
+    target_app: Option<String>,
+    /// Do not capture the screen while planning
+    #[arg(long)]
+    no_capture: bool,
 }
 
 #[derive(clap::Args)]
@@ -119,6 +140,7 @@ fn main() {
         Cmd::Doctor => Box::pin(async move { doctor(config) }),
         Cmd::Bench(args) => Box::pin(async move { bench(args) }),
         Cmd::Mcp(args) => Box::pin(mcp(args, config)),
+        Cmd::Voice(args) => Box::pin(voice(args, config)),
         Cmd::Init => Box::pin(async move { init(config) }),
     };
     let code = rt.block_on(fut);
@@ -306,6 +328,120 @@ fn doctor(config_path: Option<std::path::PathBuf>) -> i32 {
         0
     } else {
         1
+    }
+}
+
+/// Record one utterance, transcribe it, then run it like `windfall run`.
+async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    use windfall_voice::{EnergyVad, MicCapture, VadEvent};
+    let cfg = load_config(config_path.as_deref());
+    if cfg.model.stt.is_empty() {
+        eprintln!("no speech-to-text model configured: set model.stt in windfall.toml");
+        eprintln!("  e.g. stt = \"openai:gpt-4o-mini-transcribe\" or stt = \"whisper-local\" (a local whisper server)");
+        return 2;
+    }
+    let stt = match build_stt(&cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("stt {}: {e}", cfg.model.stt);
+            return 2;
+        }
+    };
+    let mic = match MicCapture::start() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("microphone: {e}");
+            return 2;
+        }
+    };
+    println!("listening... speak now (up to {} s)", args.max_seconds);
+    let rate = mic.rate();
+    let mut vad = EnergyVad::new(rate);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(args.max_seconds.max(1));
+    let mut utterance: Vec<i16> = Vec::new();
+    while std::time::Instant::now() < deadline {
+        let Some(chunk) = mic.next_chunk(std::time::Duration::from_millis(500)) else { continue };
+        match vad.push(&chunk) {
+            VadEvent::Start => {}
+            VadEvent::Speech(u) => utterance = u,
+            VadEvent::End(u) => {
+                utterance = u;
+                break;
+            }
+            VadEvent::Idle => {}
+        }
+    }
+    if utterance.is_empty() {
+        if let Some(u) = vad.flush() {
+            utterance = u;
+        }
+    }
+    if utterance.is_empty() {
+        eprintln!("heard nothing");
+        return 1;
+    }
+    println!("transcribing {} ms of audio...", utterance.len() * 1000 / rate.max(1) as usize);
+    let transcript = match stt.transcribe(&utterance, rate).await {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("stt failed: {e}");
+            return 1;
+        }
+    };
+    if transcript.trim().is_empty() {
+        eprintln!("empty transcript");
+        return 1;
+    }
+    println!("heard: {transcript:?}");
+    // The spoken request becomes an ordinary run.
+    run(
+        RunArgs {
+            task: transcript,
+            mode: args.mode,
+            provider: args.provider,
+            decider: None,
+            target_app: args.target_app,
+            exclude_app: Vec::new(),
+            max_turns: 6,
+            yes: false,
+            no_capture: args.no_capture,
+        },
+        config_path,
+    )
+    .await
+}
+
+/// Build the configured speech-to-text provider.
+fn build_stt(cfg: &WindfallConfig) -> Result<Box<dyn windfall_voice::SttProvider>, String> {
+    use windfall_voice::OpenAiCompatStt;
+    let spec = cfg.model.stt.trim();
+    if spec == "whisper-local" || spec.starts_with("whisper-local:") {
+        let base = std::env::var("WINDFALL_WHISPER_URL").unwrap_or_else(|_| "http://127.0.0.1:8178/v1".to_string());
+        return Ok(Box::new(
+            OpenAiCompatStt::local(base).with_language(none_if_empty(&cfg.voice.language)),
+        ));
+    }
+    let (provider_name, model) = spec.split_once(':').unwrap_or(("openai", spec));
+    let p = cfg.provider(provider_name);
+    if p.base_url.is_empty() {
+        return Err(format!("unknown provider {provider_name:?}"));
+    }
+    let key = if p.key_env.is_empty() {
+        None
+    } else {
+        Some(std::env::var(&p.key_env).map_err(|_| format!("set {}", p.key_env))?)
+    };
+    Ok(Box::new(
+        OpenAiCompatStt::new(format!("{provider_name}:{model}"), p.base_url, key, model, false)
+            .with_language(none_if_empty(&cfg.voice.language)),
+    ))
+}
+
+fn none_if_empty(s: &str) -> Option<String> {
+    if s.trim().is_empty() {
+        None
+    } else {
+        Some(s.trim().to_string())
     }
 }
 

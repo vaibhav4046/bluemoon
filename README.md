@@ -102,8 +102,23 @@ Four modes: **dry-run** (plans, clicks nothing), **background** (acts in the
 target app through UI Automation, pointer untouched), **drive** (real input,
 instant human takeover), **guide** (explains, points and draws, never acts).
 
-## Safety
+## Measured, not claimed
 
+`windfall bench` on this machine (Windows 11, release with LTO, x86_64):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.022 ms |
+| Safety Tier-1 (3 commands) | 2.6 ms |
+| JPEG encode 1280x720 | 10.1 ms |
+| Change gate (thumb + diff) | 0.007 ms |
+| Input plan (click) | 0.001 ms |
+| Live capture (full screen) | 14.8 fps, 67 ms/frame |
+| UIA tree (foreground window) | 998 ms, 150 elements |
+
+Full methodology: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Safety
 - The gate is non-bypassable: destructive shell commands are blocked,
   irreversible actions (send, delete, pay, credentials) need your yes, and a
   failed risk score fails closed.
