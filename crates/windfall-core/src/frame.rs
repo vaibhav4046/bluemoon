@@ -14,7 +14,11 @@ pub struct RawFrame {
 
 impl RawFrame {
     pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
-        Self { width, height, bgra }
+        Self {
+            width,
+            height,
+            bgra,
+        }
     }
 
     /// Average luma of a `gw x gh` thumbnail grid; the cheap fingerprint the
@@ -32,7 +36,8 @@ impl RawFrame {
                 let sy = ((gy * self.height) / gh).min(self.height - 1);
                 let idx = ((sy * self.width + sx) * 4) as usize;
                 let (b, g, r) = (self.bgra[idx], self.bgra[idx + 1], self.bgra[idx + 2]);
-                thumb[(gy * gw + gx) as usize] = ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8;
+                thumb[(gy * gw + gx) as usize] =
+                    ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8;
             }
         }
         thumb
@@ -65,7 +70,12 @@ pub struct ChangeGate {
 
 impl ChangeGate {
     pub fn new(threshold: f64, heartbeat_ms: u64) -> Self {
-        Self { last: None, last_sent_ms: 0, threshold, heartbeat_ms }
+        Self {
+            last: None,
+            last_sent_ms: 0,
+            threshold,
+            heartbeat_ms,
+        }
     }
 
     /// `thumb` is the current frame's thumbnail; `now_ms` a monotonic clock.
@@ -86,13 +96,21 @@ impl ChangeGate {
 }
 
 /// Encode RGB(A) pixels as JPEG. `bgra` input; quality 1..=100.
-pub fn encode_jpeg_bgra(width: u32, height: u32, bgra: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+pub fn encode_jpeg_bgra(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("empty frame".into());
     }
     let expected = (width as usize) * (height as usize) * 4;
     if bgra.len() < expected {
-        return Err(format!("frame has {} bytes, expected {expected}", bgra.len()));
+        return Err(format!(
+            "frame has {} bytes, expected {expected}",
+            bgra.len()
+        ));
     }
     // jpeg-encoder wants RGB per pixel; convert BGRA -> RGB in one pass.
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
@@ -104,7 +122,12 @@ pub fn encode_jpeg_bgra(width: u32, height: u32, bgra: &[u8], quality: u8) -> Re
     let mut out = Vec::new();
     let encoder = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
     encoder
-        .encode(&rgb, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+        .encode(
+            &rgb,
+            width as u16,
+            height as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
         .map_err(|e| e.to_string())?;
     Ok(out)
 }
@@ -167,7 +190,15 @@ mod tests {
     use super::*;
 
     fn solid(w: u32, h: u32, px: [u8; 4]) -> RawFrame {
-        RawFrame::new(w, h, px.iter().copied().cycle().take((w * h * 4) as usize).collect())
+        RawFrame::new(
+            w,
+            h,
+            px.iter()
+                .copied()
+                .cycle()
+                .take((w * h * 4) as usize)
+                .collect(),
+        )
     }
 
     #[test]

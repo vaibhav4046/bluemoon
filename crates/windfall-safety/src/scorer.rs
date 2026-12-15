@@ -5,9 +5,9 @@
 //! inflections of the risky vocabulary, so "postcard" or "payload" never
 //! match "post" or "pay".
 
-use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use thiserror::Error;
 use windfall_core::dsl::Command;
 
@@ -49,8 +49,10 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Softer verbs: a mid-level score.
 static MILD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b")
-        .expect("static regex")
+    Regex::new(
+        r"(?i)\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b",
+    )
+    .expect("static regex")
 });
 
 /// The offline fallback: word-based risk, same shape as a model answer.
@@ -74,7 +76,11 @@ impl RiskScorer for HeuristicScorer {
     fn score(&self, cmd: &Command, _ctx: &GateContext) -> Result<RiskAssessment, ScorerError> {
         let text = command_text(cmd);
         let (risk, reason) = Self::risk_of(&text);
-        Ok(RiskAssessment { risk, reason: reason.to_string(), requires_confirmation: risk >= 1.0 })
+        Ok(RiskAssessment {
+            risk,
+            reason: reason.to_string(),
+            requires_confirmation: risk >= 1.0,
+        })
     }
 }
 
@@ -95,12 +101,22 @@ mod tests {
     use windfall_core::Mode;
 
     fn ctx() -> GateContext {
-        GateContext { platform: "windows".into(), mode: Mode::Drive, foreground: None }
+        GateContext {
+            platform: "windows".into(),
+            mode: Mode::Drive,
+            foreground: None,
+        }
     }
 
     #[test]
     fn risky_words_score_top() {
-        for text in ["send the email", "delete these files", "pay now", "enter the password", "checkout"] {
+        for text in [
+            "send the email",
+            "delete these files",
+            "pay now",
+            "enter the password",
+            "checkout",
+        ] {
             let (risk, _) = HeuristicScorer::risk_of(text);
             assert_eq!(risk, 1.0, "{text}");
         }
@@ -108,7 +124,11 @@ mod tests {
 
     #[test]
     fn whole_words_only() {
-        for text in ["postcard from paris", "compost the notes", "payload delivered"] {
+        for text in [
+            "postcard from paris",
+            "compost the notes",
+            "payload delivered",
+        ] {
             let (risk, _) = HeuristicScorer::risk_of(text);
             assert!(risk < 0.6, "{text} scored {risk}");
         }
@@ -122,14 +142,31 @@ mod tests {
 
     #[test]
     fn ordinary_commands_are_safe() {
-        let a = HeuristicScorer.score(&Command::Click { x: 1.0, y: 2.0, button: "left".into(), count: 1 }, &ctx()).unwrap();
+        let a = HeuristicScorer
+            .score(
+                &Command::Click {
+                    x: 1.0,
+                    y: 2.0,
+                    button: "left".into(),
+                    count: 1,
+                },
+                &ctx(),
+            )
+            .unwrap();
         assert_eq!(a.risk, 0.0);
         assert!(!a.requires_confirmation);
     }
 
     #[test]
     fn typed_send_requires_confirmation() {
-        let a = HeuristicScorer.score(&Command::Type { text: "send it".into() }, &ctx()).unwrap();
+        let a = HeuristicScorer
+            .score(
+                &Command::Type {
+                    text: "send it".into(),
+                },
+                &ctx(),
+            )
+            .unwrap();
         assert!(a.requires_confirmation);
         assert_eq!(a.risk, 1.0);
     }

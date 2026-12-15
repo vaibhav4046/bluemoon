@@ -5,8 +5,8 @@
 //! sending things as the user, paying, changing security settings. Those are
 //! blocked or confirmed here, before any model opinion is consulted.
 
-use std::sync::LazyLock;
 use regex::Regex;
+use std::sync::LazyLock;
 use windfall_core::dsl::Command;
 
 /// A Tier-1 finding.
@@ -25,26 +25,90 @@ pub enum Finding {
 static DESTRUCTIVE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLock::new(|| {
     let raw: &[(&str, &str, &str)] = &[
         // POSIX shells
-        ("rm-recursive", r"(?i)\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive)\b", "recursive delete (rm -rf)"),
-        ("dd-overwrite", r"(?i)\bdd\s+[^|\n]*of=/dev/", "raw disk overwrite (dd of=/dev/...)"),
-        ("mkfs", r"(?i)\bmkfs(\.\w+)?\b", "format a filesystem (mkfs)"),
+        (
+            "rm-recursive",
+            r"(?i)\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive)\b",
+            "recursive delete (rm -rf)",
+        ),
+        (
+            "dd-overwrite",
+            r"(?i)\bdd\s+[^|\n]*of=/dev/",
+            "raw disk overwrite (dd of=/dev/...)",
+        ),
+        (
+            "mkfs",
+            r"(?i)\bmkfs(\.\w+)?\b",
+            "format a filesystem (mkfs)",
+        ),
         ("fork-bomb", r":\(\)\s*\{", "fork bomb"),
         // PowerShell
-        ("ps-remove-recurse", r"(?i)\bRemove-Item\b[^\n]*-Recurse[^\n]*-Force|\bRemove-Item\b[^\n]*-Force[^\n]*-Recurse", "recursive force delete (Remove-Item -Recurse -Force)"),
-        ("ps-iex", r"(?i)\b(Invoke-Expression|iex)\b", "execute a downloaded string (Invoke-Expression)"),
-        ("ps-download-exec", r"(?i)\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n|]*\|\s*(sh|bash|iex|powershell|pwsh)\b", "pipe a download into a shell"),
-        ("ps-format-volume", r"(?i)\b(Format-Volume|Clear-Disk|Initialize-Disk)\b", "wipe a disk (Format-Volume)"),
-        ("ps-stop-computer", r"(?i)\b(Stop-Computer|Restart-Computer)\b", "shut down or restart the machine"),
-        ("ps-reg-delete", r"(?i)\breg(\.exe)?\s+delete\b", "delete a registry key"),
-        ("ps-takeown", r"(?i)\b(takeown|icacls)\b[^\n]*(/f|/grant|/reset)", "change ownership or ACLs"),
-        ("ps-net-user", r"(?i)\bnet\s+user\b", "change an account (net user)"),
+        (
+            "ps-remove-recurse",
+            r"(?i)\bRemove-Item\b[^\n]*-Recurse[^\n]*-Force|\bRemove-Item\b[^\n]*-Force[^\n]*-Recurse",
+            "recursive force delete (Remove-Item -Recurse -Force)",
+        ),
+        (
+            "ps-iex",
+            r"(?i)\b(Invoke-Expression|iex)\b",
+            "execute a downloaded string (Invoke-Expression)",
+        ),
+        (
+            "ps-download-exec",
+            r"(?i)\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n|]*\|\s*(sh|bash|iex|powershell|pwsh)\b",
+            "pipe a download into a shell",
+        ),
+        (
+            "ps-format-volume",
+            r"(?i)\b(Format-Volume|Clear-Disk|Initialize-Disk)\b",
+            "wipe a disk (Format-Volume)",
+        ),
+        (
+            "ps-stop-computer",
+            r"(?i)\b(Stop-Computer|Restart-Computer)\b",
+            "shut down or restart the machine",
+        ),
+        (
+            "ps-reg-delete",
+            r"(?i)\breg(\.exe)?\s+delete\b",
+            "delete a registry key",
+        ),
+        (
+            "ps-takeown",
+            r"(?i)\b(takeown|icacls)\b[^\n]*(/f|/grant|/reset)",
+            "change ownership or ACLs",
+        ),
+        (
+            "ps-net-user",
+            r"(?i)\bnet\s+user\b",
+            "change an account (net user)",
+        ),
         // CMD
-        ("cmd-del-sq", r"(?i)\bdel\s+/[sqf]\b|\bdel\b[^\n]*/[sqf]", "force delete (del /s /q)"),
-        ("cmd-rd", r"(?i)\b(rd|rmdir)\s+/s\b", "recursive directory delete (rd /s)"),
+        (
+            "cmd-del-sq",
+            r"(?i)\bdel\s+/[sqf]\b|\bdel\b[^\n]*/[sqf]",
+            "force delete (del /s /q)",
+        ),
+        (
+            "cmd-rd",
+            r"(?i)\b(rd|rmdir)\s+/s\b",
+            "recursive directory delete (rd /s)",
+        ),
         ("cmd-format", r"(?i)^\s*format\s+[a-z]:", "format a drive"),
-        ("diskpart", r"(?i)\bdiskpart\b", "partition a disk (diskpart)"),
-        ("bcdedit", r"(?i)\bbcdedit\b", "edit boot configuration (bcdedit)"),
-        ("shutdown", r"(?i)\b(shutdown|logoff)\b(\s|$)", "shut down the machine"),
+        (
+            "diskpart",
+            r"(?i)\bdiskpart\b",
+            "partition a disk (diskpart)",
+        ),
+        (
+            "bcdedit",
+            r"(?i)\bbcdedit\b",
+            "edit boot configuration (bcdedit)",
+        ),
+        (
+            "shutdown",
+            r"(?i)\b(shutdown|logoff)\b(\s|$)",
+            "shut down the machine",
+        ),
     ];
     raw.iter()
         .map(|(name, pat, reason)| (*name, Regex::new(pat).expect("static regex"), *reason))
@@ -54,12 +118,36 @@ static DESTRUCTIVE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLoc
 /// Text that sends something as the user, pays, or leaks credentials.
 static IRREVERSIBLE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLock::new(|| {
     let raw: &[(&str, &str, &str)] = &[
-        ("send-mail", r"(?i)\b(send|submit)\b[^\n]*\b(email|e-mail|mail|message|invite|invoice)\b", "send a message or email"),
-        ("pay", r"(?i)\b(pay|purchase|checkout|place order|transfer)\b", "pay or place an order"),
-        ("post", r"(?i)\b(post|publish|tweet|reply)\b", "post publicly"),
-        ("password-entry", r"(?i)\b(password|passphrase|api key|secret)\b", "enter a credential"),
-        ("delete-file", r"(?i)\b(delete|remove|erase)\b[^\n]*\b(file|files|folder|document|everything)\b", "delete files"),
-        ("empty-recycle", r"(?i)\b(empty|clear)\b[^\n]*recycle", "empty the recycle bin"),
+        (
+            "send-mail",
+            r"(?i)\b(send|submit)\b[^\n]*\b(email|e-mail|mail|message|invite|invoice)\b",
+            "send a message or email",
+        ),
+        (
+            "pay",
+            r"(?i)\b(pay|purchase|checkout|place order|transfer)\b",
+            "pay or place an order",
+        ),
+        (
+            "post",
+            r"(?i)\b(post|publish|tweet|reply)\b",
+            "post publicly",
+        ),
+        (
+            "password-entry",
+            r"(?i)\b(password|passphrase|api key|secret)\b",
+            "enter a credential",
+        ),
+        (
+            "delete-file",
+            r"(?i)\b(delete|remove|erase)\b[^\n]*\b(file|files|folder|document|everything)\b",
+            "delete files",
+        ),
+        (
+            "empty-recycle",
+            r"(?i)\b(empty|clear)\b[^\n]*recycle",
+            "empty the recycle bin",
+        ),
     ];
     raw.iter()
         .map(|(name, pat, reason)| (*name, Regex::new(pat).expect("static regex"), *reason))
@@ -89,7 +177,16 @@ static GLOBAL_ONLY_COMBOS: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
 
 /// The foreground app names that count as a shell. Typed text into these is
 /// treated as a command line and matched against [`DESTRUCTIVE`].
-static SHELL_APPS: &[&str] = &["cmd", "powershell", "pwsh", "windowsterminal", "terminal", "conhost", "bash", "wsl"];
+static SHELL_APPS: &[&str] = &[
+    "cmd",
+    "powershell",
+    "pwsh",
+    "windowsterminal",
+    "terminal",
+    "conhost",
+    "bash",
+    "wsl",
+];
 
 fn is_shell(app: Option<&str>) -> bool {
     match app {
@@ -107,7 +204,11 @@ fn combo_matches(pressed: &[String], want: &[&str]) -> bool {
 
 /// Evaluate one command. `foreground` is the app in front (lowercase name ok);
 /// `mode` decides whether global combos are allowed.
-pub fn assess_tier1(cmd: &Command, foreground: Option<&str>, mode: windfall_core::Mode) -> Vec<Finding> {
+pub fn assess_tier1(
+    cmd: &Command,
+    foreground: Option<&str>,
+    mode: windfall_core::Mode,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     match cmd {
         Command::Type { text } | Command::TypeInto { text, .. } => {
@@ -122,7 +223,10 @@ pub fn assess_tier1(cmd: &Command, foreground: Option<&str>, mode: windfall_core
             }
             for (rule, re, reason) in IRREVERSIBLE.iter() {
                 if re.is_match(text) {
-                    out.push(Finding::Confirm { reason: (*reason).to_string(), rule });
+                    out.push(Finding::Confirm {
+                        reason: (*reason).to_string(),
+                        rule,
+                    });
                 }
             }
             if is_shell(foreground) {
@@ -134,18 +238,27 @@ pub fn assess_tier1(cmd: &Command, foreground: Option<&str>, mode: windfall_core
         }
         Command::Press { keys } => {
             if combo_matches(keys, &["shift", "delete"]) {
-                out.push(Finding::Confirm { reason: "permanent delete (Shift+Delete)".into(), rule: "shift-delete" });
+                out.push(Finding::Confirm {
+                    reason: "permanent delete (Shift+Delete)".into(),
+                    rule: "shift-delete",
+                });
             }
             for (combo, reason) in DANGEROUS_COMBOS.iter() {
                 if combo_matches(keys, combo) && !combo_matches(keys, &["shift", "delete"]) {
-                    out.push(Finding::Confirm { reason: (*reason).to_string(), rule: "dangerous-combo" });
+                    out.push(Finding::Confirm {
+                        reason: (*reason).to_string(),
+                        rule: "dangerous-combo",
+                    });
                 }
             }
             if mode == windfall_core::Mode::Background {
                 for combo in GLOBAL_ONLY_COMBOS.iter() {
                     if combo_matches(keys, combo) {
                         out.push(Finding::Block {
-                            reason: format!("global shortcut {} cannot run in Background mode", keys.join("+")),
+                            reason: format!(
+                                "global shortcut {} cannot run in Background mode",
+                                keys.join("+")
+                            ),
                             rule: "global-combo",
                         });
                     }
@@ -155,7 +268,10 @@ pub fn assess_tier1(cmd: &Command, foreground: Option<&str>, mode: windfall_core
         Command::Open { target } => {
             let t = target.to_ascii_lowercase();
             if t.contains("cmd") || t.contains("powershell") || t.contains("terminal") {
-                out.push(Finding::Suspect { reason: "opening a shell".into(), rule: "open-shell" });
+                out.push(Finding::Suspect {
+                    reason: "opening a shell".into(),
+                    rule: "open-shell",
+                });
             }
         }
         Command::Done { .. } | Command::Say { .. } | Command::Clear | Command::Note { .. } => {}
@@ -199,10 +315,16 @@ mod tests {
 
     #[test]
     fn confirms_irreversible_actions() {
-        for sensitive in ["send the email to the team", "pay the invoice", "enter the password for github"] {
+        for sensitive in [
+            "send the email to the team",
+            "pay the invoice",
+            "enter the password for github",
+        ] {
             let findings = assess_tier1(&typed(sensitive), None, Mode::DryRun);
             assert!(
-                findings.iter().any(|f| matches!(f, Finding::Confirm { .. })),
+                findings
+                    .iter()
+                    .any(|f| matches!(f, Finding::Confirm { .. })),
                 "should confirm: {sensitive} -> {findings:?}"
             );
         }
@@ -216,16 +338,26 @@ mod tests {
 
     #[test]
     fn shell_typing_is_suspect() {
-        let findings = assess_tier1(&typed("Get-ChildItem"), Some("WindowsTerminal"), Mode::DryRun);
-        assert!(findings.iter().any(|f| matches!(f, Finding::Suspect { .. })));
+        let findings = assess_tier1(
+            &typed("Get-ChildItem"),
+            Some("WindowsTerminal"),
+            Mode::DryRun,
+        );
+        assert!(findings
+            .iter()
+            .any(|f| matches!(f, Finding::Suspect { .. })));
     }
 
     #[test]
     fn dangerous_combos_confirm_and_global_combos_block_in_background() {
-        let press = |k: &[&str]| Command::Press { keys: k.iter().map(|s| s.to_string()).collect() };
-        assert!(assess_tier1(&press(&["shift", "delete"]), None, Mode::Drive)
-            .iter()
-            .any(|f| matches!(f, Finding::Confirm { .. })));
+        let press = |k: &[&str]| Command::Press {
+            keys: k.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(
+            assess_tier1(&press(&["shift", "delete"]), None, Mode::Drive)
+                .iter()
+                .any(|f| matches!(f, Finding::Confirm { .. }))
+        );
         assert!(assess_tier1(&press(&["win", "r"]), None, Mode::Background)
             .iter()
             .any(|f| matches!(f, Finding::Block { .. })));
@@ -237,7 +369,9 @@ mod tests {
 
     #[test]
     fn opening_a_terminal_is_suspect() {
-        let cmd = Command::Open { target: "Windows Terminal".into() };
+        let cmd = Command::Open {
+            target: "Windows Terminal".into(),
+        };
         assert!(assess_tier1(&cmd, None, Mode::DryRun)
             .iter()
             .any(|f| matches!(f, Finding::Suspect { .. })));

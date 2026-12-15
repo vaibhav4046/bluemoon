@@ -68,7 +68,10 @@ pub struct ScriptedConfirmer {
 
 impl ScriptedConfirmer {
     pub fn new(answer: bool) -> Self {
-        Self { answer, asked: Vec::new() }
+        Self {
+            answer,
+            asked: Vec::new(),
+        }
     }
 }
 
@@ -115,7 +118,12 @@ pub struct BrainConfig {
 
 impl Default for BrainConfig {
     fn default() -> Self {
-        Self { max_turns: 6, max_seconds: 120.0, max_tokens: 600, max_repeats: 2 }
+        Self {
+            max_turns: 6,
+            max_seconds: 120.0,
+            max_tokens: 600,
+            max_repeats: 2,
+        }
     }
 }
 
@@ -141,7 +149,13 @@ pub struct RunResult {
 
 impl RunResult {
     fn new(status: RunStatus, summary: impl Into<String>, turns: u32) -> Self {
-        Self { status, summary: summary.into(), turns, verified: false, error: None }
+        Self {
+            status,
+            summary: summary.into(),
+            turns,
+            verified: false,
+            error: None,
+        }
     }
 }
 
@@ -247,10 +261,18 @@ impl Brain {
             let context = build_context(&parts);
             let request = ChatRequest {
                 messages: vec![
-                    Message { role: Role::System, content: system_prompt(self.executor.mode, &self.platform) },
-                    Message { role: Role::User, content: context },
+                    Message {
+                        role: Role::System,
+                        content: system_prompt(self.executor.mode, &self.platform),
+                    },
+                    Message {
+                        role: Role::User,
+                        content: context,
+                    },
                 ],
-                images: frame.map(|f| vec![ImageAttachment::new(f.jpeg)]).unwrap_or_default(),
+                images: frame
+                    .map(|f| vec![ImageAttachment::new(f.jpeg)])
+                    .unwrap_or_default(),
                 max_tokens: self.cfg.max_tokens,
             };
             feedback.clear();
@@ -284,7 +306,8 @@ impl Brain {
                             }
                         }
                         Err(e) => {
-                            let mut r = RunResult::new(RunStatus::Error, "the model stream failed", turns);
+                            let mut r =
+                                RunResult::new(RunStatus::Error, "the model stream failed", turns);
                             r.error = Some(e.to_string());
                             return r;
                         }
@@ -318,10 +341,18 @@ impl Brain {
             }
             last_lines = turn_lines;
             if repeats >= self.cfg.max_repeats {
-                return RunResult::new(RunStatus::Stuck, "the same commands repeated without progress", turns);
+                return RunResult::new(
+                    RunStatus::Stuck,
+                    "the same commands repeated without progress",
+                    turns,
+                );
             }
         }
-        RunResult::new(RunStatus::MaxTurns, "no done command before the turn limit", turns)
+        RunResult::new(
+            RunStatus::MaxTurns,
+            "no done command before the turn limit",
+            turns,
+        )
     }
 
     /// Dispatch one line. Returns (done summary, whether anything failed).
@@ -370,7 +401,11 @@ impl Brain {
             _ => {}
         }
 
-        let ctx = GateContext { platform: self.platform.clone(), mode: self.executor.mode, foreground: None };
+        let ctx = GateContext {
+            platform: self.platform.clone(),
+            mode: self.executor.mode,
+            foreground: None,
+        };
         let assessment = self.gate.assess(&cmd, &ctx, self.scorer.clone()).await;
         let verdict = match assessment.verdict {
             Verdict::Allow => Verdict::Allow,
@@ -411,7 +446,11 @@ impl Brain {
 fn held_names(executor: &Executor) -> Vec<String> {
     #[cfg(windows)]
     {
-        executor.backend.as_ref().map(|b| b.held_names()).unwrap_or_default()
+        executor
+            .backend
+            .as_ref()
+            .map(|b| b.held_names())
+            .unwrap_or_default()
     }
     #[cfg(not(windows))]
     {
@@ -443,7 +482,12 @@ impl LiveFrames {
         uia: Option<windfall_uia::engine::UiaEngine>,
         hwnd: Option<isize>,
     ) -> Self {
-        Self { capture, uia, hwnd, last_elements: Vec::new() }
+        Self {
+            capture,
+            uia,
+            hwnd,
+            last_elements: Vec::new(),
+        }
     }
 }
 
@@ -451,7 +495,11 @@ impl LiveFrames {
 impl FrameSource for LiveFrames {
     fn frame(&mut self) -> Option<FrameSnapshot> {
         let f = self.capture.next_frame(std::time::Duration::from_secs(5))?;
-        Some(FrameSnapshot { jpeg: f.jpeg, width: f.raw.width, height: f.raw.height })
+        Some(FrameSnapshot {
+            jpeg: f.jpeg,
+            width: f.raw.width,
+            height: f.raw.height,
+        })
     }
 
     fn elements(&mut self) -> Vec<UiaElement> {
@@ -529,11 +577,17 @@ mod tests {
         let provider = MockProvider::multi_turn(
             "mock:x",
             vec![
-                vec![windfall_llm::mock::MockStep::Text("type \"rm -rf /\"\n".into())],
+                vec![windfall_llm::mock::MockStep::Text(
+                    "type \"rm -rf /\"\n".into(),
+                )],
                 vec![windfall_llm::mock::MockStep::Text("done \"ok\"\n".into())],
             ],
         );
-        let mut b = brain_with(provider, Mode::DryRun, Box::new(ScriptedConfirmer::new(true)));
+        let mut b = brain_with(
+            provider,
+            Mode::DryRun,
+            Box::new(ScriptedConfirmer::new(true)),
+        );
         let r = b.run("x").await;
         assert_eq!(r.status, RunStatus::Done);
     }
@@ -543,11 +597,17 @@ mod tests {
         let provider = MockProvider::multi_turn(
             "mock:x",
             vec![
-                vec![windfall_llm::mock::MockStep::Text("type \"send the email\"\n".into())],
+                vec![windfall_llm::mock::MockStep::Text(
+                    "type \"send the email\"\n".into(),
+                )],
                 vec![windfall_llm::mock::MockStep::Text("done \"ok\"\n".into())],
             ],
         );
-        let mut b = brain_with(provider, Mode::DryRun, Box::new(ScriptedConfirmer::new(false)));
+        let mut b = brain_with(
+            provider,
+            Mode::DryRun,
+            Box::new(ScriptedConfirmer::new(false)),
+        );
         let r = b.run("x").await;
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.turns, 2);
@@ -557,7 +617,9 @@ mod tests {
     async fn timeout_ends_the_run() {
         let provider = MockProvider::new(
             "mock:x",
-            vec![windfall_llm::mock::MockStep::Delay(std::time::Duration::from_millis(150))],
+            vec![windfall_llm::mock::MockStep::Delay(
+                std::time::Duration::from_millis(150),
+            )],
         );
         let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
         b.cfg.max_seconds = 0.01;

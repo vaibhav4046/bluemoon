@@ -106,7 +106,8 @@ fn main() {
     let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -133,7 +134,10 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             return 2;
         }
     };
-    let spec = args.provider.clone().unwrap_or_else(|| cfg.model.planner.clone());
+    let spec = args
+        .provider
+        .clone()
+        .unwrap_or_else(|| cfg.model.planner.clone());
     let provider = match windfall_llm::resolve(&spec, &cfg) {
         Ok(p) => p,
         Err(e) => {
@@ -178,13 +182,21 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     } else {
         windfall_core::coord::init_dpi_awareness();
         let opts = windfall_capture::CaptureOptions {
-            exclude_apps: args.exclude_app.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            exclude_apps: args
+                .exclude_app
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
             ..Default::default()
         };
         match windfall_capture::CaptureSession::start(opts) {
             Ok(session) => {
                 let uia = windfall_uia::engine::UiaEngine::spawn().ok();
-                Box::new(windfall_cli::brain::LiveFrames::new(session, uia, bound.as_ref().map(|w| w.hwnd)))
+                Box::new(windfall_cli::brain::LiveFrames::new(
+                    session,
+                    uia,
+                    bound.as_ref().map(|w| w.hwnd),
+                ))
             }
             Err(e) => {
                 eprintln!("capture failed: {e}");
@@ -203,7 +215,9 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
 
     let trace_dir = windfall_core::trace::TraceStore::default_dir();
     let session_id = format!("s_{}", uuid::Uuid::new_v4().simple());
-    let trace = windfall_core::trace::TraceStore::open(&trace_dir, &session_id).ok().map(Arc::new);
+    let trace = windfall_core::trace::TraceStore::open(&trace_dir, &session_id)
+        .ok()
+        .map(Arc::new);
     if let Some(t) = &trace {
         println!("trace: {}", t.path().display());
     }
@@ -215,12 +229,20 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         executor,
         frames,
         trace,
-        BrainConfig { max_turns: args.max_turns, ..Default::default() },
+        BrainConfig {
+            max_turns: args.max_turns,
+            ..Default::default()
+        },
         confirm,
     );
     println!("windfall run [{}] with {spec}", mode.as_str());
     let result = brain.run(&args.task).await;
-    println!("\n{}: {} ({} turn(s))", status_word(result.status), result.summary, result.turns);
+    println!(
+        "\n{}: {} ({} turn(s))",
+        status_word(result.status),
+        result.summary,
+        result.turns
+    );
     match result.status {
         RunStatus::Done => 0,
         RunStatus::Error => 1,
@@ -263,7 +285,12 @@ async fn demo() -> i32 {
     );
     println!("windfall demo: scripted model, dry run, nothing is touched\n");
     let result = brain.run("show me a dry run").await;
-    println!("\ndemo {}: {} ({} turn(s))", status_word(result.status), result.summary, result.turns);
+    println!(
+        "\ndemo {}: {} ({} turn(s))",
+        status_word(result.status),
+        result.summary,
+        result.turns
+    );
     if result.status == RunStatus::Done {
         0
     } else {
@@ -283,7 +310,11 @@ fn doctor(config_path: Option<std::path::PathBuf>) -> i32 {
 }
 
 fn bench(args: BenchArgs) -> i32 {
-    println!("windfall bench on {} - real measurements, n = {}\n", std::env::consts::OS, args.n);
+    println!(
+        "windfall bench on {} - real measurements, n = {}\n",
+        std::env::consts::OS,
+        args.n
+    );
     let rows = windfall_cli::bench::run(args.n.max(1));
     print!("{}", windfall_cli::bench::render(&rows));
     0
@@ -313,7 +344,9 @@ async fn mcp(args: McpArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             let token = args.token.unwrap_or_else(|| {
                 use rand::Rng;
                 let mut rng = rand::thread_rng();
-                (0..48).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
+                (0..48)
+                    .map(|_| rng.sample(rand::distributions::Alphanumeric) as char)
+                    .collect()
             });
             eprintln!("token: {token}");
             eprintln!("send: Authorization: Bearer <token> to http://{addr}/mcp");

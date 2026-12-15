@@ -107,7 +107,9 @@ pub struct UserMonitor {
 
 impl UserMonitor {
     pub fn new(deadzone_px: i32) -> Self {
-        Self { state: Arc::new(HookState::new(deadzone_px)) }
+        Self {
+            state: Arc::new(HookState::new(deadzone_px)),
+        }
     }
 
     /// Wrap an existing state (the hook thread owns the same Arc).

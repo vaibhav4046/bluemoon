@@ -19,14 +19,21 @@ pub async fn http_stream(
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx.send(Err(ProviderError::Transport(scrub(&e.to_string())))).await;
+            let _ = tx
+                .send(Err(ProviderError::Transport(scrub(&e.to_string()))))
+                .await;
             return;
         }
     };
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        let _ = tx.send(Err(ProviderError::Http { status, message: scrub(&body) })).await;
+        let _ = tx
+            .send(Err(ProviderError::Http {
+                status,
+                message: scrub(&body),
+            }))
+            .await;
         return;
     }
     let mut bytes = resp.bytes_stream();
@@ -36,7 +43,9 @@ pub async fn http_stream(
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
-                let _ = tx.send(Err(ProviderError::Transport(scrub(&e.to_string())))).await;
+                let _ = tx
+                    .send(Err(ProviderError::Transport(scrub(&e.to_string()))))
+                    .await;
                 return;
             }
         };

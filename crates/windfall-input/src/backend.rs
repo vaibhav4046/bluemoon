@@ -11,11 +11,12 @@ use windfall_core::types::MouseButton;
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEINPUT, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -39,11 +40,17 @@ pub struct DriveBackend {
 
 impl DriveBackend {
     pub fn new(profile: CursorProfile) -> Self {
-        Self { profile, held: Mutex::new(Held::new()) }
+        Self {
+            profile,
+            held: Mutex::new(Held::new()),
+        }
     }
 
     /// Plan one command against the CURRENT held state (the plan updates it).
-    pub fn plan_command(&self, cmd: &windfall_core::dsl::Command) -> Result<Vec<InputOp>, crate::plan::PlanError> {
+    pub fn plan_command(
+        &self,
+        cmd: &windfall_core::dsl::Command,
+    ) -> Result<Vec<InputOp>, crate::plan::PlanError> {
         let mut held = self.held.lock();
         let mut pointer = current_pointer();
         crate::plan::plan(cmd, &mut held, &mut pointer)
@@ -115,7 +122,11 @@ impl DriveBackend {
             let ay = normalize_absolute(py, vd.origin.y, vd.height);
             send_mouse_raw(ax, ay)?;
             if steps > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(if steps > 8 { 6 } else { 10 }));
+                std::thread::sleep(std::time::Duration::from_millis(if steps > 8 {
+                    6
+                } else {
+                    10
+                }));
             }
         }
         Ok(())

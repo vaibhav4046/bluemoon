@@ -37,7 +37,11 @@ impl Overlay {
             .spawn(move || window_thread(ink_thread, hwnd_thread, ready_tx))
             .map_err(|e| e.to_string())?;
         match ready_rx.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok(Ok(())) => Ok(Self { hwnd, ink, join: Some(join) }),
+            Ok(Ok(())) => Ok(Self {
+                hwnd,
+                ink,
+                join: Some(join),
+            }),
             Ok(Err(e)) => {
                 let _ = join.join();
                 Err(e)
@@ -118,24 +122,28 @@ mod win {
     use std::cell::RefCell;
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-        D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, ID2D1Factory, ID2D1HwndRenderTarget,
-        ID2D1RenderTarget,
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F as D2D1_POINT_2F,
+        D2D_RECT_F as D2D1_RECT_F,
     };
-    use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F as D2D1_POINT_2F, D2D_RECT_F as D2D1_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ELLIPSE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+        D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    };
     use windows::Win32::Graphics::DirectWrite::{
-        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     };
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW, PostQuitMessage,
-        RegisterClassW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
-        CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
-        WM_CLOSE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW,
+        PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+        ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, LWA_COLORKEY, MSG,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY, WM_PAINT, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_POPUP,
     };
 
     struct RenderState {
@@ -166,7 +174,8 @@ mod win {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(wndproc),
                 hInstance: windows::Win32::Foundation::HINSTANCE(hinstance.0),
-                hCursor: LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_ARROW).unwrap_or_default(),
+                hCursor: LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_ARROW)
+                    .unwrap_or_default(),
                 lpszClassName: class_name,
                 ..Default::default()
             };
@@ -174,7 +183,11 @@ mod win {
 
             let vd = windfall_core::coord::VirtualDesktop::current();
             let hwnd = match CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
                 class_name,
                 w!("Windfall overlay"),
                 WS_POPUP,
@@ -230,14 +243,16 @@ mod win {
                 },
                 presentOptions: Default::default(),
             };
-            let target: ID2D1HwndRenderTarget = match factory.CreateHwndRenderTarget(&rt_props, &hwnd_props) {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = ready.send(Err(format!("CreateHwndRenderTarget: {e}")));
-                    return;
-                }
-            };
-            let dwrite: Option<IDWriteFactory> = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok();
+            let target: ID2D1HwndRenderTarget =
+                match factory.CreateHwndRenderTarget(&rt_props, &hwnd_props) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let _ = ready.send(Err(format!("CreateHwndRenderTarget: {e}")));
+                        return;
+                    }
+                };
+            let dwrite: Option<IDWriteFactory> =
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok();
             let format = dwrite.as_ref().and_then(|f| {
                 f.CreateTextFormat(
                     &HSTRING::from("Segoe UI"),
@@ -272,7 +287,12 @@ mod win {
         static INK: RefCell<Option<Arc<PlMutex<Vec<InkItem>>>>> = const { RefCell::new(None) };
     }
 
-    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         match msg {
             WM_PAINT => {
                 let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
@@ -310,17 +330,33 @@ mod win {
 
     fn render() {
         STATE.with(|s| {
-            let Ok(state_ref) = s.try_borrow() else { return };
-            let Some(state) = state_ref.as_ref() else { return };
-            let items: Vec<InkItem> = INK.with(|i| i.borrow().as_ref().map(|m| m.lock().clone()).unwrap_or_default());
+            let Ok(state_ref) = s.try_borrow() else {
+                return;
+            };
+            let Some(state) = state_ref.as_ref() else {
+                return;
+            };
+            let items: Vec<InkItem> = INK.with(|i| {
+                i.borrow()
+                    .as_ref()
+                    .map(|m| m.lock().clone())
+                    .unwrap_or_default()
+            });
             // SAFETY: D2D calls on this thread with the target alive.
             // Drawing methods live on the base render target; the
             // HWND target only adds resize/present.
             use windows::core::Interface;
-            let Ok(rt) = state.target.cast::<ID2D1RenderTarget>() else { return };
+            let Ok(rt) = state.target.cast::<ID2D1RenderTarget>() else {
+                return;
+            };
             unsafe {
                 rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+                rt.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }));
                 for item in &items {
                     draw_item(&rt, state, item);
                 }
@@ -336,7 +372,10 @@ mod win {
                 if let Ok(brush) = rt.CreateSolidColorBrush(&color(c, 1.0) as *const _, None) {
                     rt.DrawEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D1_POINT_2F { x: *x as f32, y: *y as f32 },
+                            point: D2D1_POINT_2F {
+                                x: *x as f32,
+                                y: *y as f32,
+                            },
                             radiusX: *r as f32,
                             radiusY: *r as f32,
                         },
@@ -346,10 +385,22 @@ mod win {
                     );
                 }
             }
-            InkItem::Arrow { x1, y1, x2, y2, color: c } => {
+            InkItem::Arrow {
+                x1,
+                y1,
+                x2,
+                y2,
+                color: c,
+            } => {
                 if let Ok(brush) = rt.CreateSolidColorBrush(&color(c, 1.0) as *const _, None) {
-                    let p1 = D2D1_POINT_2F { x: *x1 as f32, y: *y1 as f32 };
-                    let p2 = D2D1_POINT_2F { x: *x2 as f32, y: *y2 as f32 };
+                    let p1 = D2D1_POINT_2F {
+                        x: *x1 as f32,
+                        y: *y1 as f32,
+                    };
+                    let p2 = D2D1_POINT_2F {
+                        x: *x2 as f32,
+                        y: *y2 as f32,
+                    };
                     rt.DrawLine(p1, p2, &brush, stroke, None);
                     // Arrowhead: two short lines back from the tip.
                     let dx = p2.x - p1.x;
@@ -363,7 +414,10 @@ mod win {
                         let hy = ux * s + uy * c2;
                         rt.DrawLine(
                             p2,
-                            D2D1_POINT_2F { x: p2.x + hx * head, y: p2.y + hy * head },
+                            D2D1_POINT_2F {
+                                x: p2.x + hx * head,
+                                y: p2.y + hy * head,
+                            },
                             &brush,
                             stroke,
                             None,
@@ -386,8 +440,16 @@ mod win {
                     );
                 }
             }
-            InkItem::Label { x, y, text, color: c } => {
-                if let (Some(format), Ok(brush)) = (&state.format, rt.CreateSolidColorBrush(&color(c, 1.0) as *const _, None)) {
+            InkItem::Label {
+                x,
+                y,
+                text,
+                color: c,
+            } => {
+                if let (Some(format), Ok(brush)) = (
+                    &state.format,
+                    rt.CreateSolidColorBrush(&color(c, 1.0) as *const _, None),
+                ) {
                     let rect = D2D1_RECT_F {
                         left: *x as f32,
                         top: *y as f32,

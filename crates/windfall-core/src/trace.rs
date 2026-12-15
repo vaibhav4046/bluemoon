@@ -15,7 +15,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Patterns that look like credentials. Anything matching is replaced by
 /// `[redacted]` before it can be written.
 static SECRET_PREFIXES: &[&str] = &[
-    "sk-", "sk_", "sk-ant-", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "AIza", "gsk_", "hf_",
+    "sk-",
+    "sk_",
+    "sk-ant-",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+    "AIza",
+    "gsk_",
+    "hf_",
 ];
 
 /// Redact obvious credentials from free text.
@@ -24,7 +35,8 @@ pub fn redact(text: &str) -> String {
     for word in text.split_inclusive(' ') {
         let trimmed = word.trim_end();
         // See through JSON/PowerShell-style quoting around the token.
-        let core = trimmed.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let core =
+            trimmed.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
         let looks_secret = SECRET_PREFIXES.iter().any(|p| core.starts_with(p))
             || (core.len() >= 32 && core.chars().all(|c| c.is_ascii_alphanumeric()));
         if looks_secret {
@@ -40,7 +52,10 @@ pub fn redact(text: &str) -> String {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// One JSONL file per session.
@@ -59,7 +74,11 @@ impl TraceStore {
             std::fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self { path, file: Mutex::new(file), session: session.to_string() })
+        Ok(Self {
+            path,
+            file: Mutex::new(file),
+            session: session.to_string(),
+        })
     }
 
     /// Default trace directory: `WINDFALL_TRACE_DIR`, else the user data dir.
@@ -67,7 +86,10 @@ impl TraceStore {
         if let Some(d) = std::env::var_os("WINDFALL_TRACE_DIR") {
             return PathBuf::from(d);
         }
-        dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("windfall").join("runs")
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("windfall")
+            .join("runs")
     }
 
     pub fn path(&self) -> &Path {
@@ -108,7 +130,11 @@ fn redact_value(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(redact(s)),
         Value::Array(a) => Value::Array(a.iter().map(redact_value).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), redact_value(v))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), redact_value(v)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -134,7 +160,10 @@ mod tests {
     fn writes_jsonl_records_with_redaction() {
         let dir = tempfile::tempdir().unwrap();
         let store = TraceStore::open(dir.path(), "s_test").unwrap();
-        store.record("command", serde_json::json!({"line": "type \"sk-secret123\"", "ok": true}));
+        store.record(
+            "command",
+            serde_json::json!({"line": "type \"sk-secret123\"", "ok": true}),
+        );
         store.timing("click", 1.0, 2.0, 3.0);
         let text = std::fs::read_to_string(dir.path().join("s_test").join("trace.jsonl")).unwrap();
         let lines: Vec<&str> = text.lines().collect();

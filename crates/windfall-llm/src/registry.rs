@@ -21,7 +21,9 @@ fn key_for(cfg: &WindfallConfig, provider: &str) -> Result<Option<String>, Provi
 
 /// Build the provider named by `spec` (`provider:model`).
 pub fn resolve(spec: &str, cfg: &WindfallConfig) -> Result<Box<dyn ModelProvider>, ProviderError> {
-    let m: ModelRef = spec.parse().map_err(|e: String| ProviderError::Protocol(e))?;
+    let m: ModelRef = spec
+        .parse()
+        .map_err(|e: String| ProviderError::Protocol(e))?;
     if m.provider == "mock" || m.provider == "fake" {
         return Ok(Box::new(MockProvider::demo()));
     }
@@ -29,13 +31,31 @@ pub fn resolve(spec: &str, cfg: &WindfallConfig) -> Result<Box<dyn ModelProvider
     let name = format!("{}:{}", m.provider, m.model);
     let timeout_s = cfg.model.timeout_s;
     match p.kind.as_str() {
-        "anthropic" => Ok(Box::new(Anthropic::new(name, p.base_url, key_for(cfg, &m.provider)?, timeout_s))),
-        "gemini" => Ok(Box::new(Gemini::new(name, p.base_url, key_for(cfg, &m.provider)?, timeout_s))),
+        "anthropic" => Ok(Box::new(Anthropic::new(
+            name,
+            p.base_url,
+            key_for(cfg, &m.provider)?,
+            timeout_s,
+        ))),
+        "gemini" => Ok(Box::new(Gemini::new(
+            name,
+            p.base_url,
+            key_for(cfg, &m.provider)?,
+            timeout_s,
+        ))),
         "openai" | "openai-compatible" => {
             let headers = p.headers.into_iter().collect();
-            Ok(Box::new(OpenAiCompat::new(name, p.base_url, key_for(cfg, &m.provider)?, headers, timeout_s)))
+            Ok(Box::new(OpenAiCompat::new(
+                name,
+                p.base_url,
+                key_for(cfg, &m.provider)?,
+                headers,
+                timeout_s,
+            )))
         }
-        other => Err(ProviderError::Protocol(format!("unsupported provider kind {other:?}"))),
+        other => Err(ProviderError::Protocol(format!(
+            "unsupported provider kind {other:?}"
+        ))),
     }
 }
 
@@ -63,7 +83,10 @@ mod tests {
         std::env::remove_var("OPENAI_API_KEY");
         match resolve("openai:gpt-4o", &cfg) {
             Err(ProviderError::KeyMissing(name)) => assert_eq!(name, "OPENAI_API_KEY"),
-            other => panic!("expected KeyMissing, got {:?}", other.map(|p| p.name().to_string())),
+            other => panic!(
+                "expected KeyMissing, got {:?}",
+                other.map(|p| p.name().to_string())
+            ),
         }
     }
 

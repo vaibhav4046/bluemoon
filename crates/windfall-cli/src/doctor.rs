@@ -19,7 +19,11 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
         name: "OS",
         ok: cfg!(windows),
         detail: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        fix: if cfg!(windows) { None } else { Some("Windfall's desktop backends are Windows-only.".into()) },
+        fix: if cfg!(windows) {
+            None
+        } else {
+            Some("Windfall's desktop backends are Windows-only.".into())
+        },
     });
 
     // Displays.
@@ -38,7 +42,9 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
     // Screen capture, for real: one WGC frame.
     #[cfg(windows)]
     {
-        let region = windfall_capture::display::pick_display(0).map(|d| d.rect).unwrap_or_default();
+        let region = windfall_capture::display::pick_display(0)
+            .map(|d| d.rect)
+            .unwrap_or_default();
         match windfall_capture::wgc::WgcCapture::for_monitor(region) {
             Ok(mut cap) => match cap.grab() {
                 Ok(f) => out.push(Check {
@@ -51,14 +57,19 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
                     name: "Screen capture",
                     ok: false,
                     detail: format!("WGC started but no frame: {e}"),
-                    fix: Some("Update your GPU driver, or check that the screen is not locked.".into()),
+                    fix: Some(
+                        "Update your GPU driver, or check that the screen is not locked.".into(),
+                    ),
                 }),
             },
             Err(e) => out.push(Check {
                 name: "Screen capture",
                 ok: false,
                 detail: format!("WGC unavailable: {e}"),
-                fix: Some("Windfall falls back to GDI, which still works; WGC needs Windows 10 1903+.".into()),
+                fix: Some(
+                    "Windfall falls back to GDI, which still works; WGC needs Windows 10 1903+."
+                        .into(),
+                ),
             }),
         }
     }
@@ -67,12 +78,20 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
     #[cfg(windows)]
     {
         match windfall_uia::engine::UiaEngine::spawn() {
-            Ok(_) => out.push(Check { name: "UI Automation", ok: true, detail: "COM engine started".into(), fix: None }),
+            Ok(_) => out.push(Check {
+                name: "UI Automation",
+                ok: true,
+                detail: "COM engine started".into(),
+                fix: None,
+            }),
             Err(e) => out.push(Check {
                 name: "UI Automation",
                 ok: false,
                 detail: e.to_string(),
-                fix: Some("This is a Windows core feature; a reboot usually fixes COM registration.".into()),
+                fix: Some(
+                    "This is a Windows core feature; a reboot usually fixes COM registration."
+                        .into(),
+                ),
             }),
         }
     }
@@ -84,13 +103,20 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
         match windfall_input::hooks::HookThread::install(state) {
             Ok(hooks) => {
                 drop(hooks);
-                out.push(Check { name: "Input hooks", ok: true, detail: "keyboard + mouse hooks installed".into(), fix: None });
+                out.push(Check {
+                    name: "Input hooks",
+                    ok: true,
+                    detail: "keyboard + mouse hooks installed".into(),
+                    fix: None,
+                });
             }
             Err(e) => out.push(Check {
                 name: "Input hooks",
                 ok: false,
                 detail: e,
-                fix: Some("Esc-twice stop and takeover need these; try restarting the session.".into()),
+                fix: Some(
+                    "Esc-twice stop and takeover need these; try restarting the session.".into(),
+                ),
             }),
         }
     }
@@ -120,7 +146,12 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
     ];
     for (name, spec) in roles {
         if spec.is_empty() {
-            out.push(Check { name, ok: true, detail: "not configured".into(), fix: None });
+            out.push(Check {
+                name,
+                ok: true,
+                detail: "not configured".into(),
+                fix: None,
+            });
             continue;
         }
         match windfall_llm::resolve(spec, cfg) {
@@ -166,8 +197,18 @@ mod tests {
     #[test]
     fn render_lists_fixes() {
         let checks = vec![
-            Check { name: "A", ok: true, detail: "fine".into(), fix: None },
-            Check { name: "B", ok: false, detail: "broken".into(), fix: Some("do x".into()) },
+            Check {
+                name: "A",
+                ok: true,
+                detail: "fine".into(),
+                fix: None,
+            },
+            Check {
+                name: "B",
+                ok: false,
+                detail: "broken".into(),
+                fix: Some("do x".into()),
+            },
         ];
         let text = render(&checks);
         assert!(text.contains("[ok  ] A"));
@@ -177,7 +218,12 @@ mod tests {
 
     #[test]
     fn render_says_when_all_ok() {
-        let checks = vec![Check { name: "A", ok: true, detail: "fine".into(), fix: None }];
+        let checks = vec![Check {
+            name: "A",
+            ok: true,
+            detail: "fine".into(),
+            fix: None,
+        }];
         assert!(render(&checks).contains("Everything checks out"));
     }
 }

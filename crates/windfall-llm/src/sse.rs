@@ -74,7 +74,8 @@ impl SseBuffer {
                         out.push(ev);
                     }
                 } else if let Some(rest) = line.strip_prefix("data:") {
-                    self.data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                    self.data
+                        .push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
                 } else if let Some(rest) = line.strip_prefix("event:") {
                     self.event = Some(rest.strip_prefix(' ').unwrap_or(rest).to_string());
                 }
@@ -91,7 +92,8 @@ impl SseBuffer {
         if !self.line_buf.is_empty() {
             let line = std::mem::take(&mut self.line_buf);
             if let Some(rest) = line.strip_prefix("data:") {
-                self.data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                self.data
+                    .push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
             }
         }
         self.dispatch()
@@ -134,10 +136,19 @@ mod tests {
         let mut sse = SseBuffer::new();
         assert!(sse.push("data: par").is_empty());
         let evs = sse.push("t one\r\n\r\ndata: two\n\n");
-        assert_eq!(evs, vec![
-            SseEvent { event: None, data: "part one".into() },
-            SseEvent { event: None, data: "two".into() },
-        ]);
+        assert_eq!(
+            evs,
+            vec![
+                SseEvent {
+                    event: None,
+                    data: "part one".into()
+                },
+                SseEvent {
+                    event: None,
+                    data: "two".into()
+                },
+            ]
+        );
     }
 
     #[test]

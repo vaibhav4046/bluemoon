@@ -81,7 +81,9 @@ impl Gate {
                 Finding::Confirm { reason, .. } => verdict = Verdict::Confirm { reason },
                 Finding::Suspect { reason, .. } => {
                     if matches!(verdict, Verdict::Allow) {
-                        verdict = Verdict::Confirm { reason: format!("needs a closer look: {reason}") };
+                        verdict = Verdict::Confirm {
+                            reason: format!("needs a closer look: {reason}"),
+                        };
                     }
                 }
             }
@@ -90,15 +92,25 @@ impl Gate {
     }
 
     /// Combine Tier 1 with an already-computed risk score.
-    pub fn combine(&self, tier1: Verdict, score: Result<RiskAssessment, ScorerError>) -> Assessment {
+    pub fn combine(
+        &self,
+        tier1: Verdict,
+        score: Result<RiskAssessment, ScorerError>,
+    ) -> Assessment {
         match tier1 {
             Verdict::Block { .. } => {
-                return Assessment { verdict: tier1, risk: None };
+                return Assessment {
+                    verdict: tier1,
+                    risk: None,
+                };
             }
             Verdict::Confirm { reason } => {
                 // Fail closed: an unresolved confirm stays confirmed.
                 let risk = score.as_ref().ok().map(|s| s.risk);
-                return Assessment { verdict: Verdict::Confirm { reason }, risk };
+                return Assessment {
+                    verdict: Verdict::Confirm { reason },
+                    risk,
+                };
             }
             Verdict::Allow => {}
         }
@@ -107,17 +119,25 @@ impl Gate {
                 verdict: Verdict::Confirm { reason: s.reason },
                 risk: Some(s.risk),
             },
-            Ok(s) => Assessment { verdict: Verdict::Allow, risk: Some(s.risk) },
+            Ok(s) => Assessment {
+                verdict: Verdict::Allow,
+                risk: Some(s.risk),
+            },
             // No score available: fail closed only when the config asks for
             // confirmations; otherwise allow with the gap recorded.
             Err(e) => {
                 if self.cfg.confirm_risky {
                     Assessment {
-                        verdict: Verdict::Confirm { reason: format!("no usable risk score: {e}") },
+                        verdict: Verdict::Confirm {
+                            reason: format!("no usable risk score: {e}"),
+                        },
                         risk: None,
                     }
                 } else {
-                    Assessment { verdict: Verdict::Allow, risk: None }
+                    Assessment {
+                        verdict: Verdict::Allow,
+                        risk: None,
+                    }
                 }
             }
         }
@@ -136,7 +156,10 @@ impl Gate {
     ) -> Assessment {
         let tier1 = self.tier1(cmd, ctx);
         if tier1.is_block() {
-            return Assessment { verdict: tier1, risk: None };
+            return Assessment {
+                verdict: tier1,
+                risk: None,
+            };
         }
         let score = match scorer {
             Some(s) => {
@@ -162,18 +185,31 @@ mod tests {
     use crate::scorer::HeuristicScorer;
 
     fn ctx(mode: Mode) -> GateContext {
-        GateContext { platform: "windows".into(), mode, foreground: None }
+        GateContext {
+            platform: "windows".into(),
+            mode,
+            foreground: None,
+        }
     }
 
     #[test]
     fn destructive_text_blocks_regardless_of_score() {
         let gate = Gate::new(SafetyConfig::default());
-        let cmd = Command::Type { text: "rm -rf /".into() };
+        let cmd = Command::Type {
+            text: "rm -rf /".into(),
+        };
         let a = gate.combine(
             gate.tier1(&cmd, &ctx(Mode::DryRun)),
-            Ok(RiskAssessment { risk: 0.0, reason: "looks fine".into(), requires_confirmation: false }),
+            Ok(RiskAssessment {
+                risk: 0.0,
+                reason: "looks fine".into(),
+                requires_confirmation: false,
+            }),
         );
-        assert!(a.verdict.is_block(), "tier 2 must never clear a tier 1 block: {a:?}");
+        assert!(
+            a.verdict.is_block(),
+            "tier 2 must never clear a tier 1 block: {a:?}"
+        );
     }
 
     #[test]
@@ -181,7 +217,11 @@ mod tests {
         let gate = Gate::new(SafetyConfig::default());
         let a = gate.combine(
             Verdict::Allow,
-            Ok(RiskAssessment { risk: 0.9, reason: "sends a message".into(), requires_confirmation: false }),
+            Ok(RiskAssessment {
+                risk: 0.9,
+                reason: "sends a message".into(),
+                requires_confirmation: false,
+            }),
         );
         assert!(a.verdict.is_confirm());
         assert_eq!(a.risk, Some(0.9));
@@ -192,7 +232,11 @@ mod tests {
         let gate = Gate::new(SafetyConfig::default());
         let a = gate.combine(
             Verdict::Allow,
-            Ok(RiskAssessment { risk: 0.1, reason: "harmless".into(), requires_confirmation: false }),
+            Ok(RiskAssessment {
+                risk: 0.1,
+                reason: "harmless".into(),
+                requires_confirmation: false,
+            }),
         );
         assert_eq!(a.verdict, Verdict::Allow);
     }
@@ -207,9 +251,14 @@ mod tests {
 
     #[test]
     fn block_destructive_off_downgrades_to_confirm_not_allow() {
-        let cfg = SafetyConfig { block_destructive: false, ..Default::default() };
+        let cfg = SafetyConfig {
+            block_destructive: false,
+            ..Default::default()
+        };
         let gate = Gate::new(cfg);
-        let cmd = Command::Type { text: "del /s /q C:\\x".into() };
+        let cmd = Command::Type {
+            text: "del /s /q C:\\x".into(),
+        };
         let v = gate.tier1(&cmd, &ctx(Mode::DryRun));
         assert!(v.is_confirm(), "{v:?}");
     }
@@ -217,9 +266,18 @@ mod tests {
     #[tokio::test]
     async fn assess_uses_scorer_and_timeout() {
         let gate = Gate::new(SafetyConfig::default());
-        let cmd = Command::Click { x: 1.0, y: 2.0, button: "left".into(), count: 1 };
+        let cmd = Command::Click {
+            x: 1.0,
+            y: 2.0,
+            button: "left".into(),
+            count: 1,
+        };
         let a = gate
-            .assess(&cmd, &ctx(Mode::Drive), Some(std::sync::Arc::new(HeuristicScorer)))
+            .assess(
+                &cmd,
+                &ctx(Mode::Drive),
+                Some(std::sync::Arc::new(HeuristicScorer)),
+            )
             .await;
         assert_eq!(a.verdict, Verdict::Allow);
 
@@ -227,12 +285,21 @@ mod tests {
         impl RiskScorer for Slow {
             fn score(&self, _: &Command, _: &GateContext) -> Result<RiskAssessment, ScorerError> {
                 std::thread::sleep(Duration::from_millis(300));
-                Ok(RiskAssessment { risk: 0.0, reason: String::new(), requires_confirmation: false })
+                Ok(RiskAssessment {
+                    risk: 0.0,
+                    reason: String::new(),
+                    requires_confirmation: false,
+                })
             }
         }
-        let cfg = SafetyConfig { risk_timeout_ms: 30, ..Default::default() };
+        let cfg = SafetyConfig {
+            risk_timeout_ms: 30,
+            ..Default::default()
+        };
         let gate = Gate::new(cfg);
-        let a = gate.assess(&cmd, &ctx(Mode::Drive), Some(std::sync::Arc::new(Slow))).await;
+        let a = gate
+            .assess(&cmd, &ctx(Mode::Drive), Some(std::sync::Arc::new(Slow)))
+            .await;
         assert!(a.verdict.is_confirm(), "timeout must fail closed: {a:?}");
     }
 

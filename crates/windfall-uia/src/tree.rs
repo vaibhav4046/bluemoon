@@ -198,17 +198,23 @@ pub enum ActPlan {
     SetValue,
     Focus,
     /// No pattern fits: the caller falls back to the drive mode or reports it.
-    Impossible { reason: &'static str },
+    Impossible {
+        reason: &'static str,
+    },
 }
 
 /// Decide how to act on an element using the patterns it exposes.
 pub fn plan_act(e: &UiaElement, action: UiaAction) -> ActPlan {
     let has = |p: &str| e.patterns.iter().any(|x| x == p);
     if e.is_password {
-        return ActPlan::Impossible { reason: "password field: never acted on by element" };
+        return ActPlan::Impossible {
+            reason: "password field: never acted on by element",
+        };
     }
     if !e.enabled {
-        return ActPlan::Impossible { reason: "element is disabled" };
+        return ActPlan::Impossible {
+            reason: "element is disabled",
+        };
     }
     match action {
         UiaAction::SetValue => {
@@ -232,7 +238,9 @@ pub fn plan_act(e: &UiaElement, action: UiaAction) -> ActPlan {
                 // Focus + Return is how a plain edit field is "pressed".
                 ActPlan::Focus
             } else {
-                ActPlan::Impossible { reason: "no actionable pattern" }
+                ActPlan::Impossible {
+                    reason: "no actionable pattern",
+                }
             }
         }
     }
@@ -285,7 +293,9 @@ mod tests {
 
     #[test]
     fn prune_caps_the_table() {
-        let many: Vec<RawElement> = (0..300).map(|i| raw("Button", &format!("B{i}"), i, i)).collect();
+        let many: Vec<RawElement> = (0..300)
+            .map(|i| raw("Button", &format!("B{i}"), i, i))
+            .collect();
         assert_eq!(prune(many, MAX_ELEMENTS).len(), MAX_ELEMENTS);
     }
 
@@ -338,17 +348,26 @@ mod tests {
         e.patterns = vec!["focus".into()];
         assert_eq!(plan_act(&e, UiaAction::Press), ActPlan::Focus);
         e.patterns = vec![];
-        assert!(matches!(plan_act(&e, UiaAction::Press), ActPlan::Impossible { .. }));
+        assert!(matches!(
+            plan_act(&e, UiaAction::Press),
+            ActPlan::Impossible { .. }
+        ));
     }
 
     #[test]
     fn plan_act_refuses_password_and_disabled() {
         let mut e = prune(vec![raw("Edit", "Password", 0, 0)], 10).remove(0);
         e.is_password = true;
-        assert!(matches!(plan_act(&e, UiaAction::Press), ActPlan::Impossible { .. }));
+        assert!(matches!(
+            plan_act(&e, UiaAction::Press),
+            ActPlan::Impossible { .. }
+        ));
         e.is_password = false;
         e.enabled = false;
-        assert!(matches!(plan_act(&e, UiaAction::Press), ActPlan::Impossible { .. }));
+        assert!(matches!(
+            plan_act(&e, UiaAction::Press),
+            ActPlan::Impossible { .. }
+        ));
     }
 
     #[test]

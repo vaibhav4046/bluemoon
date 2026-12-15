@@ -35,7 +35,11 @@ impl PointI {
 
 impl VirtualDesktop {
     pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self { origin: PointI::new(x, y), width, height }
+        Self {
+            origin: PointI::new(x, y),
+            width,
+            height,
+        }
     }
 
     pub fn rect(&self) -> Rect {
@@ -48,7 +52,8 @@ impl VirtualDesktop {
         #[cfg(windows)]
         {
             use windows::Win32::UI::WindowsAndMessaging::{
-                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN,
             };
             // SAFETY: GetSystemMetrics is thread-safe and takes no pointers.
             unsafe {
@@ -77,11 +82,14 @@ impl VirtualDesktop {
 pub fn init_dpi_awareness() {
     #[cfg(windows)]
     {
-        use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
         use windows::Win32::Foundation::E_ACCESSDENIED;
+        use windows::Win32::UI::HiDpi::{
+            SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
         // SAFETY: no pointers involved; failure just means a previous call
         // (or a manifest) already set a mode, which is fine.
-        let r = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let r =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if let Err(e) = r {
             if e.code() != E_ACCESSDENIED {
                 tracing::warn!("per-monitor DPI awareness v2 not set: {e}");
@@ -134,8 +142,14 @@ pub fn desktop_to_frame(p: Point, captured: Rect, scale: f64) -> Point {
 /// points outside the screen).
 pub fn clamp_to_desktop(p: Point, desktop: VirtualDesktop) -> Point {
     Point::new(
-        p.x.clamp(f64::from(desktop.origin.x), f64::from(desktop.origin.x + desktop.width - 1)),
-        p.y.clamp(f64::from(desktop.origin.y), f64::from(desktop.origin.y + desktop.height - 1)),
+        p.x.clamp(
+            f64::from(desktop.origin.x),
+            f64::from(desktop.origin.x + desktop.width - 1),
+        ),
+        p.y.clamp(
+            f64::from(desktop.origin.y),
+            f64::from(desktop.origin.y + desktop.height - 1),
+        ),
     )
 }
 
@@ -147,7 +161,10 @@ pub fn fit_longest_edge(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
         return (w.max(1), h.max(1));
     }
     let scale = f64::from(max_edge) / f64::from(longest);
-    (((f64::from(w) * scale).round() as u32).max(1), ((f64::from(h) * scale).round() as u32).max(1))
+    (
+        ((f64::from(w) * scale).round() as u32).max(1),
+        ((f64::from(h) * scale).round() as u32).max(1),
+    )
 }
 
 #[cfg(test)]
@@ -184,7 +201,10 @@ mod tests {
     #[test]
     fn clamp_keeps_points_on_screen() {
         let d = VirtualDesktop::new(-1920, -200, 3840, 1280);
-        assert_eq!(clamp_to_desktop(Point::new(-5000.0, 5000.0), d), Point::new(-1920.0, 1079.0));
+        assert_eq!(
+            clamp_to_desktop(Point::new(-5000.0, 5000.0), d),
+            Point::new(-1920.0, 1079.0)
+        );
     }
 
     #[test]

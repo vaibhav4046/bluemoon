@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
-use windfall_core::frame::{encode_jpeg_bgra, downscale_bgra, mask_rects, ChangeGate, RawFrame};
+use windfall_core::frame::{downscale_bgra, encode_jpeg_bgra, mask_rects, ChangeGate, RawFrame};
 use windfall_core::types::Rect;
 
 #[derive(Debug, Error)]
@@ -90,7 +90,13 @@ impl CaptureSession {
                 .spawn(move || run_loop(opts, region, stop, tx, last_error))
                 .map_err(|e| CaptureError::Backend(e.to_string()))?
         };
-        Ok(Self { stop, rx, join: Some(join), region, last_error })
+        Ok(Self {
+            stop,
+            rx,
+            join: Some(join),
+            region,
+            last_error,
+        })
     }
 
     /// Block until the next frame (or the timeout).
@@ -149,14 +155,24 @@ fn mask_excluded(frame: &mut RawFrame, region: Rect, excludes: &[String]) {
     let rects: Vec<Rect> = windfall_core::winlist::list_windows()
         .into_iter()
         .filter(|w| excludes.iter().any(|x| w.exe.contains(x.as_str())))
-        .map(|w| Rect::new(w.rect.x - region.x, w.rect.y - region.y, w.rect.width, w.rect.height))
+        .map(|w| {
+            Rect::new(
+                w.rect.x - region.x,
+                w.rect.y - region.y,
+                w.rect.width,
+                w.rect.height,
+            )
+        })
         .collect();
     mask_rects(frame, &rects);
 }
 
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 fn run_loop(
@@ -202,18 +218,30 @@ fn run_loop(
             }
         };
 
-        let mut raw = crop(&raw, windfall_core::types::Point::new(region.x as f64, region.y as f64), region);
+        let mut raw = crop(
+            &raw,
+            windfall_core::types::Point::new(region.x as f64, region.y as f64),
+            region,
+        );
         mask_excluded(&mut raw, region, &opts.exclude_apps);
 
         let thumb = raw.thumbnail_luma(64, 36);
         let changed = gate.should_send(&thumb, now_ms());
         if changed {
-            let (tw, th) = windfall_core::coord::fit_longest_edge(raw.width, raw.height, opts.max_edge);
+            let (tw, th) =
+                windfall_core::coord::fit_longest_edge(raw.width, raw.height, opts.max_edge);
             let scaled = downscale_bgra(&raw, tw, th);
             let scale = f64::from(raw.width) / f64::from(tw);
             match encode_jpeg_bgra(scaled.width, scaled.height, &scaled.bgra, opts.jpeg_quality) {
                 Ok(jpeg) => {
-                    let frame = CapturedFrame { jpeg, raw: scaled, region, scale, ts_ms: now_ms(), changed: true };
+                    let frame = CapturedFrame {
+                        jpeg,
+                        raw: scaled,
+                        region,
+                        scale,
+                        ts_ms: now_ms(),
+                        changed: true,
+                    };
                     if tx.send(frame).is_err() {
                         return; // consumer gone
                     }
@@ -254,13 +282,25 @@ mod tests {
     use super::*;
 
     fn solid(w: u32, h: u32, px: [u8; 4]) -> RawFrame {
-        RawFrame::new(w, h, px.iter().copied().cycle().take((w * h * 4) as usize).collect())
+        RawFrame::new(
+            w,
+            h,
+            px.iter()
+                .copied()
+                .cycle()
+                .take((w * h * 4) as usize)
+                .collect(),
+        )
     }
 
     #[test]
     fn crop_extracts_the_region() {
         let f = solid(100, 100, [9, 9, 9, 255]);
-        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(10, 20, 30, 40));
+        let c = crop(
+            &f,
+            windfall_core::types::Point::new(0.0, 0.0),
+            Rect::new(10, 20, 30, 40),
+        );
         assert_eq!((c.width, c.height), (30, 40));
         assert_eq!(c.bgra.len(), 30 * 40 * 4);
     }
@@ -268,23 +308,37 @@ mod tests {
     #[test]
     fn crop_clamps_to_the_frame() {
         let f = solid(50, 50, [9, 9, 9, 255]);
-        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(40, 40, 100, 100));
+        let c = crop(
+            &f,
+            windfall_core::types::Point::new(0.0, 0.0),
+            Rect::new(40, 40, 100, 100),
+        );
         assert_eq!((c.width, c.height), (10, 10));
     }
 
     #[test]
     fn crop_fully_outside_is_a_tiny_black_frame() {
         let f = solid(50, 50, [9, 9, 9, 255]);
-        let c = crop(&f, windfall_core::types::Point::new(0.0, 0.0), Rect::new(100, 100, 10, 10));
+        let c = crop(
+            &f,
+            windfall_core::types::Point::new(0.0, 0.0),
+            Rect::new(100, 100, 10, 10),
+        );
         assert_eq!((c.width, c.height), (1, 1));
     }
 
     #[cfg(windows)]
     #[test]
     fn session_captures_real_frames() {
-        let opts = CaptureOptions { region: Some(Rect::new(0, 0, 320, 200)), fps: 10.0, ..Default::default() };
+        let opts = CaptureOptions {
+            region: Some(Rect::new(0, 0, 320, 200)),
+            fps: 10.0,
+            ..Default::default()
+        };
         let session = CaptureSession::start(opts).unwrap();
-        let f = session.next_frame(std::time::Duration::from_secs(5)).expect("a frame within 5 s");
+        let f = session
+            .next_frame(std::time::Duration::from_secs(5))
+            .expect("a frame within 5 s");
         assert!(!f.jpeg.is_empty());
         assert_eq!((f.raw.width, f.raw.height), (320, 200));
         assert!((1..=320).contains(&(f.raw.width)));

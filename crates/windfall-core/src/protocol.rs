@@ -77,7 +77,13 @@ pub struct Envelope {
 
 impl Envelope {
     pub fn new(kind: impl Into<String>, data: Value) -> Self {
-        Self { kind: kind.into(), id: None, session: None, ts: 0.0, data }
+        Self {
+            kind: kind.into(),
+            id: None,
+            session: None,
+            ts: 0.0,
+            data,
+        }
     }
 
     pub fn from_typed<T: Serialize>(kind: &str, data: &T) -> Result<Self, serde_json::Error> {
@@ -460,7 +466,11 @@ mod tests {
             seq: Some(3),
             frame_seq: Some(3),
             mode: Some(Mode::DryRun),
-            target: Some(Target { x: 10.0, y: 20.0, display: None }),
+            target: Some(Target {
+                x: 10.0,
+                y: 20.0,
+                display: None,
+            }),
             element: None,
             ax_only: false,
         };
@@ -474,7 +484,10 @@ mod tests {
     #[test]
     fn brain_event_parse_known_and_other() {
         let env = Envelope::from_typed("say", &Say { text: "ok".into() }).unwrap();
-        assert_eq!(BrainEvent::parse(&env).unwrap(), BrainEvent::Say(Say { text: "ok".into() }));
+        assert_eq!(
+            BrainEvent::parse(&env).unwrap(),
+            BrainEvent::Say(Say { text: "ok".into() })
+        );
 
         let env = Envelope::new("live.state", serde_json::json!({"on": true}));
         match BrainEvent::parse(&env).unwrap() {

@@ -16,19 +16,41 @@ pub const MAX_ITEMS: usize = 24;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InkItem {
-    Circle { x: f64, y: f64, r: f64, color: String },
-    Arrow { x1: f64, y1: f64, x2: f64, y2: f64, color: String },
-    Highlight { rect: Rect, color: String },
-    Label { x: f64, y: f64, text: String, color: String },
+    Circle {
+        x: f64,
+        y: f64,
+        r: f64,
+        color: String,
+    },
+    Arrow {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        color: String,
+    },
+    Highlight {
+        rect: Rect,
+        color: String,
+    },
+    Label {
+        x: f64,
+        y: f64,
+        text: String,
+        color: String,
+    },
 }
 
 impl InkItem {
     /// Turn one DSL command into ink, if it is an ink command.
     pub fn from_command(cmd: &Command) -> Option<InkItem> {
         match cmd {
-            Command::Circle { x, y, r } => {
-                Some(InkItem::Circle { x: *x, y: *y, r: *r, color: "#4285ff".into() })
-            }
+            Command::Circle { x, y, r } => Some(InkItem::Circle {
+                x: *x,
+                y: *y,
+                r: *r,
+                color: "#4285ff".into(),
+            }),
             Command::Arrow { x1, y1, x2, y2 } => Some(InkItem::Arrow {
                 x1: *x1,
                 y1: *y1,
@@ -99,25 +121,50 @@ mod tests {
     #[test]
     fn ink_commands_map() {
         assert!(matches!(
-            InkItem::from_command(&Command::Circle { x: 1.0, y: 2.0, r: 3.0 }),
+            InkItem::from_command(&Command::Circle {
+                x: 1.0,
+                y: 2.0,
+                r: 3.0
+            }),
             Some(InkItem::Circle { .. })
         ));
         assert!(matches!(
-            InkItem::from_command(&Command::Arrow { x1: 0.0, y1: 0.0, x2: 5.0, y2: 5.0 }),
+            InkItem::from_command(&Command::Arrow {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 5.0,
+                y2: 5.0
+            }),
             Some(InkItem::Arrow { .. })
         ));
         assert!(matches!(
-            InkItem::from_command(&Command::Highlight { x: 0, y: 0, w: 5, h: 5 }),
+            InkItem::from_command(&Command::Highlight {
+                x: 0,
+                y: 0,
+                w: 5,
+                h: 5
+            }),
             Some(InkItem::Highlight { .. })
         ));
-        assert!(InkItem::from_command(&Command::Click { x: 1.0, y: 1.0, button: "left".into(), count: 1 }).is_none());
+        assert!(InkItem::from_command(&Command::Click {
+            x: 1.0,
+            y: 1.0,
+            button: "left".into(),
+            count: 1
+        })
+        .is_none());
     }
 
     #[test]
     fn board_caps_at_max() {
         let mut b = InkBoard::new();
         for i in 0..(MAX_ITEMS + 5) {
-            b.push(InkItem::Circle { x: i as f64, y: 0.0, r: 5.0, color: "#fff".into() });
+            b.push(InkItem::Circle {
+                x: i as f64,
+                y: 0.0,
+                r: 5.0,
+                color: "#fff".into(),
+            });
         }
         assert_eq!(b.items().len(), MAX_ITEMS);
         // Oldest were dropped: the first kept one is the 5th.
@@ -130,7 +177,11 @@ mod tests {
     #[test]
     fn clear_empties() {
         let mut b = InkBoard::new();
-        assert!(b.apply(&Command::Circle { x: 0.0, y: 0.0, r: 1.0 }));
+        assert!(b.apply(&Command::Circle {
+            x: 0.0,
+            y: 0.0,
+            r: 1.0
+        }));
         assert!(b.apply(&Command::Clear));
         assert!(b.is_empty());
         // Clear on empty changes nothing.

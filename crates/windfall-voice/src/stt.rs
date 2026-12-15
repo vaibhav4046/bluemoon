@@ -141,13 +141,22 @@ impl SttProvider for OpenAiCompatStt {
             if let Some(key) = &self.key {
                 req = req.bearer_auth(key);
             }
-            let resp = req.send().await.map_err(|e| SttError::Transport(e.to_string()))?;
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| SttError::Transport(e.to_string()))?;
             if !resp.status().is_success() {
                 let status = resp.status().as_u16();
                 let message = resp.text().await.unwrap_or_default();
-                return Err(SttError::Http { status, message: windfall_llm::redact::scrub(&message) });
+                return Err(SttError::Http {
+                    status,
+                    message: windfall_llm::redact::scrub(&message),
+                });
             }
-            let v: Value = resp.json().await.map_err(|e| SttError::BadResponse(e.to_string()))?;
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SttError::BadResponse(e.to_string()))?;
             let text = v["text"].as_str().unwrap_or_default();
             Ok(clean_transcript(text))
         })
@@ -186,21 +195,34 @@ mod tests {
     fn local_refuses_remote_hosts() {
         let stt = OpenAiCompatStt::local("http://192.168.1.10:8178/v1");
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt.block_on(stt.transcribe(&[0i16; 160], 16_000)).unwrap_err();
+        let err = rt
+            .block_on(stt.transcribe(&[0i16; 160], 16_000))
+            .unwrap_err();
         assert!(matches!(err, SttError::NotLoopback(_)));
     }
 
     #[test]
     fn transcript_cleaning() {
-        assert_eq!(clean_transcript("open  the [BLANK_AUDIO] file"), "open the file");
-        assert_eq!(clean_transcript("(laughs) hello *sighs* there ♪"), "hello there");
+        assert_eq!(
+            clean_transcript("open  the [BLANK_AUDIO] file"),
+            "open the file"
+        );
+        assert_eq!(
+            clean_transcript("(laughs) hello *sighs* there ♪"),
+            "hello there"
+        );
         assert_eq!(clean_transcript("  spaced   out  "), "spaced out");
     }
 
     #[tokio::test]
     async fn mock_stt_returns_its_script() {
-        let stt = MockStt { text: "scroll down".into() };
-        assert_eq!(stt.transcribe(&[0; 100], 16_000).await.unwrap(), "scroll down");
+        let stt = MockStt {
+            text: "scroll down".into(),
+        };
+        assert_eq!(
+            stt.transcribe(&[0; 100], 16_000).await.unwrap(),
+            "scroll down"
+        );
     }
 
     #[test]

@@ -33,7 +33,12 @@ mod imp {
     /// The primary-monitor flag of MONITORINFO.dwFlags.
     const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
 
-    unsafe extern "system" fn enum_monitor(hmonitor: HMONITOR, _hdc: HDC, _rect: *mut RECT, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn enum_monitor(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
         let out = &mut *(lparam.0 as *mut Vec<DisplayGeometry>);
         if let Some(d) = monitor_info(hmonitor) {
             out.push(d);
@@ -59,9 +64,19 @@ mod imp {
             .unwrap_or(0);
         Some(DisplayGeometry {
             id,
-            rect: Rect::new(m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right - m.rcMonitor.left, m.rcMonitor.bottom - m.rcMonitor.top),
+            rect: Rect::new(
+                m.rcMonitor.left,
+                m.rcMonitor.top,
+                m.rcMonitor.right - m.rcMonitor.left,
+                m.rcMonitor.bottom - m.rcMonitor.top,
+            ),
             is_main: m.dwFlags & MONITORINFOF_PRIMARY != 0,
-            work: Rect::new(m.rcWork.left, m.rcWork.top, m.rcWork.right - m.rcWork.left, m.rcWork.bottom - m.rcWork.top),
+            work: Rect::new(
+                m.rcWork.left,
+                m.rcWork.top,
+                m.rcWork.right - m.rcWork.left,
+                m.rcWork.bottom - m.rcWork.top,
+            ),
             scale: 1.0,
             name,
         })
@@ -86,7 +101,10 @@ mod imp {
         let mut p = windows::Win32::Foundation::POINT::default();
         // SAFETY: writes into our stack POINT.
         unsafe { GetCursorPos(&mut p).ok()? };
-        Some(windfall_core::types::Point::new(f64::from(p.x), f64::from(p.y)))
+        Some(windfall_core::types::Point::new(
+            f64::from(p.x),
+            f64::from(p.y),
+        ))
     }
 
     /// Keep MONITORINFO referenced so the import stays meaningful if the
@@ -185,7 +203,8 @@ mod tests {
                 d.rect
             );
             assert!(
-                vd.x + vd.width >= d.rect.x + d.rect.width && vd.y + vd.height >= d.rect.y + d.rect.height,
+                vd.x + vd.width >= d.rect.x + d.rect.width
+                    && vd.y + vd.height >= d.rect.y + d.rect.height,
                 "union {vd:?} does not cover {:?} (all: {all:?})",
                 d.rect
             );

@@ -11,8 +11,8 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU, MSG,
-    PeekMessageW, PM_REMOVE, RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
+    RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage, HMENU, MSG, PM_REMOVE,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
     WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
@@ -131,18 +131,33 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
         // assertion is the press below actually reaching the button handler.
         // The password value never appears in anything the model would see.
         for el in &table {
-            assert_ne!(el.value.as_deref(), Some("hunter2-secret"), "password leaked in {el:?}");
-            assert!(!el.value.as_deref().unwrap_or("").contains("hunter"), "password leaked in {el:?}");
+            assert_ne!(
+                el.value.as_deref(),
+                Some("hunter2-secret"),
+                "password leaked in {el:?}"
+            );
+            assert!(
+                !el.value.as_deref().unwrap_or("").contains("hunter"),
+                "password leaked in {el:?}"
+            );
         }
         let before = {
             let mut p = windows::Win32::Foundation::POINT::default();
             // SAFETY: writes into our POINT.
-            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y)).unwrap_or_default()
+            unsafe { GetCursorPos(&mut p) }
+                .ok()
+                .map(|_| (p.x, p.y))
+                .unwrap_or_default()
         };
-        engine.act(hwnd, &button, UiaAction::Press, None).expect("press via UIA");
+        engine
+            .act(hwnd, &button, UiaAction::Press, None)
+            .expect("press via UIA");
         let after = {
             let mut p = windows::Win32::Foundation::POINT::default();
-            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y)).unwrap_or_default()
+            unsafe { GetCursorPos(&mut p) }
+                .ok()
+                .map(|_| (p.x, p.y))
+                .unwrap_or_default()
         };
         assert_eq!(before, after, "background mode must not move the cursor");
     });
@@ -152,7 +167,10 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
     }
     worker.join().expect("UIA worker");
     pump(100);
-    assert!(CLICKED.load(Ordering::SeqCst), "the button's WM_COMMAND must have run");
+    assert!(
+        CLICKED.load(Ordering::SeqCst),
+        "the button's WM_COMMAND must have run"
+    );
 
     // SAFETY: our own window.
     unsafe {

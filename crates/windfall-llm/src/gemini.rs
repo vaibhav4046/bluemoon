@@ -26,11 +26,16 @@ pub fn generate_body(req: &ChatRequest) -> Value {
         .collect();
     if !req.images.is_empty() {
         if let Some(last_user) = contents.iter_mut().rev().find(|c| c["role"] == "user") {
-            let text = last_user["parts"][0]["text"].as_str().unwrap_or_default().to_string();
+            let text = last_user["parts"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let mut parts: Vec<Value> = req
                 .images
                 .iter()
-                .map(|img| json!({"inline_data": {"mime_type": "image/jpeg", "data": img.base64()}}))
+                .map(
+                    |img| json!({"inline_data": {"mime_type": "image/jpeg", "data": img.base64()}}),
+                )
                 .collect();
             parts.push(json!({"text": text}));
             last_user["parts"] = Value::Array(parts);
@@ -77,7 +82,12 @@ pub struct Gemini {
 }
 
 impl Gemini {
-    pub fn new(name: impl Into<String>, base_url: impl Into<String>, key: Option<String>, timeout_s: u64) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        key: Option<String>,
+        timeout_s: u64,
+    ) -> Self {
         Self {
             name: name.into(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -95,7 +105,11 @@ impl ModelProvider for Gemini {
 
     fn stream<'a>(&'a self, request: ChatRequest) -> ItemStream<'a, Result<String, ProviderError>> {
         let (tx, rx) = mpsc::channel::<Result<String, ProviderError>>(64);
-        let model = self.name.split_once(':').map(|(_, m)| m.to_string()).unwrap_or_default();
+        let model = self
+            .name
+            .split_once(':')
+            .map(|(_, m)| m.to_string())
+            .unwrap_or_default();
         let url = format!(
             "{}/models/{}:streamGenerateContent?alt=sse",
             self.base_url, model
@@ -114,7 +128,9 @@ impl ModelProvider for Gemini {
             }
             crate::http::http_stream(req, tx, delta).await;
         });
-        Box::pin(stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+        Box::pin(stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }))
     }
 }
 
@@ -127,9 +143,18 @@ mod tests {
     fn body_maps_roles_and_system() {
         let req = ChatRequest {
             messages: vec![
-                Message { role: Role::System, content: "sys".into() },
-                Message { role: Role::User, content: "hi".into() },
-                Message { role: Role::Assistant, content: "hello".into() },
+                Message {
+                    role: Role::System,
+                    content: "sys".into(),
+                },
+                Message {
+                    role: Role::User,
+                    content: "hi".into(),
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: "hello".into(),
+                },
             ],
             images: vec![],
             max_tokens: 50,
@@ -144,12 +169,18 @@ mod tests {
     #[test]
     fn images_are_inline_data() {
         let req = ChatRequest {
-            messages: vec![Message { role: Role::User, content: "see".into() }],
+            messages: vec![Message {
+                role: Role::User,
+                content: "see".into(),
+            }],
             images: vec![ImageAttachment::new(vec![1, 2, 3])],
             max_tokens: 0,
         };
         let body = generate_body(&req);
-        assert_eq!(body["contents"][0]["parts"][0]["inline_data"]["mime_type"], "image/jpeg");
+        assert_eq!(
+            body["contents"][0]["parts"][0]["inline_data"]["mime_type"],
+            "image/jpeg"
+        );
         assert!(body["generationConfig"].get("maxOutputTokens").is_none());
     }
 

@@ -69,7 +69,8 @@ impl UiaEngine {
         self.tx
             .send(UiaRequest::Tree { hwnd, max, reply })
             .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| UiaError::NoAnswer)?
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| UiaError::NoAnswer)?
     }
 
     /// Act on one element from the last table. Fails with StaleTarget if
@@ -91,7 +92,8 @@ impl UiaEngine {
                 reply,
             })
             .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| UiaError::NoAnswer)?
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| UiaError::NoAnswer)?
     }
 }
 
@@ -116,7 +118,13 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
                     UiaRequest::Tree { hwnd, max, reply } => {
                         let _ = reply.send(automation.tree(hwnd, max));
                     }
-                    UiaRequest::Act { hwnd, target, action, value, reply } => {
+                    UiaRequest::Act {
+                        hwnd,
+                        target,
+                        action,
+                        value,
+                        reply,
+                    } => {
                         let _ = reply.send(automation.act(hwnd, &target, action, value.as_deref()));
                     }
                 }
@@ -141,22 +149,22 @@ mod win {
 
     use windows::core::BSTR;
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::SAFEARRAY;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-        IUIAutomationElementArray, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
-        AutomationElementMode_Full, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
-        UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
-        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-        UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_SelectionItemPatternId,
-        UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
-    };
     use windows::Win32::System::Ole::{
         SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
         SafeArrayUnaccessData,
     };
-    use windows::Win32::System::Com::SAFEARRAY;
+    use windows::Win32::UI::Accessibility::{
+        AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
+        IUIAutomationElement, IUIAutomationElementArray, IUIAutomationExpandCollapsePattern,
+        IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+        IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
+        UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+        UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    };
 
     pub struct Automation {
         uia: IUIAutomation,
@@ -176,7 +184,9 @@ mod win {
             };
             let cache = unsafe { uia.CreateCacheRequest().map_err(com_err)? };
             unsafe {
-                cache.SetAutomationElementMode(AutomationElementMode_Full).map_err(com_err)?;
+                cache
+                    .SetAutomationElementMode(AutomationElementMode_Full)
+                    .map_err(com_err)?;
                 cache.SetTreeScope(TreeScope_Subtree).map_err(com_err)?;
                 for p in [
                     UIA_NamePropertyId,
@@ -204,13 +214,21 @@ mod win {
             // controls and landmarks), not every raw node: far fewer elements
             // cross the process boundary.
             let condition = unsafe { uia.ControlViewCondition().map_err(com_err)? };
-            Ok(Self { uia, cache, condition })
+            Ok(Self {
+                uia,
+                cache,
+                condition,
+            })
         }
 
         fn root(&self, hwnd: isize) -> Result<IUIAutomationElement, UiaError> {
             let hwnd = HWND(hwnd as *mut core::ffi::c_void);
             // SAFETY: hwnd is a live window handle supplied by the caller.
-            unsafe { self.uia.ElementFromHandleBuildCache(hwnd, &self.cache).map_err(com_err) }
+            unsafe {
+                self.uia
+                    .ElementFromHandleBuildCache(hwnd, &self.cache)
+                    .map_err(com_err)
+            }
         }
 
         fn walk(&self, root: &IUIAutomationElement) -> Result<Vec<IUIAutomationElement>, UiaError> {
@@ -231,16 +249,31 @@ mod win {
 
         /// Cached properties only: one bulk read, no per-element round trips.
         fn cheap(&self, el: &IUIAutomationElement) -> RawElement {
-            let get_str = |f: &dyn Fn() -> windows::core::Result<BSTR>| f().map(|b| b.to_string()).unwrap_or_default();
+            let get_str = |f: &dyn Fn() -> windows::core::Result<BSTR>| {
+                f().map(|b| b.to_string()).unwrap_or_default()
+            };
             let name = get_str(&|| unsafe { el.CachedName() });
             let automation_id = get_str(&|| unsafe { el.CachedAutomationId() });
             let control_type = unsafe { el.CachedControlType() }.unwrap_or_default();
             let rect = unsafe { el.CachedBoundingRectangle() }
-                .map(|r| windfall_core::types::Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+                .map(|r| {
+                    windfall_core::types::Rect::new(
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                    )
+                })
                 .unwrap_or_default();
-            let enabled = unsafe { el.CachedIsEnabled() }.map(|b| b.as_bool()).unwrap_or(false);
-            let is_password = unsafe { el.CachedIsPassword() }.map(|b| b.as_bool()).unwrap_or(false);
-            let offscreen = unsafe { el.CachedIsOffscreen() }.map(|b| b.as_bool()).unwrap_or(true);
+            let enabled = unsafe { el.CachedIsEnabled() }
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            let is_password = unsafe { el.CachedIsPassword() }
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            let offscreen = unsafe { el.CachedIsOffscreen() }
+                .map(|b| b.as_bool())
+                .unwrap_or(true);
             RawElement {
                 role: control_type_name(control_type),
                 name,
@@ -260,7 +293,9 @@ mod win {
         /// The value of a plain (never password) field, from the cached
         /// value pattern.
         fn value_of(&self, el: &IUIAutomationElement) -> Option<String> {
-            let vp = unsafe { el.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok()?;
+            let vp =
+                unsafe { el.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                    .ok()?;
             unsafe { vp.CurrentValue() }.ok().map(|b| b.to_string())
         }
 
@@ -268,19 +303,37 @@ mod win {
         /// cached - only ever called for the single element being acted on).
         fn patterns_of(&self, el: &IUIAutomationElement) -> Vec<String> {
             let mut patterns = Vec::new();
-            if unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }.is_ok() {
+            if unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
+                .is_ok()
+            {
                 patterns.push("invoke".to_string());
             }
-            if unsafe { el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }.is_ok() {
+            if unsafe { el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }
+                .is_ok()
+            {
                 patterns.push("toggle".to_string());
             }
-            if unsafe { el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) }.is_ok() {
+            if unsafe {
+                el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+            }
+            .is_ok()
+            {
                 patterns.push("selection".to_string());
             }
-            if unsafe { el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) }.is_ok() {
+            if unsafe {
+                el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
+            }
+            .is_ok()
+            {
                 patterns.push("expand".to_string());
             }
-            if unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.is_ok() {
+            if unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                .is_ok()
+            {
                 patterns.push("value".to_string());
             }
             patterns
@@ -294,7 +347,9 @@ mod win {
                 .iter()
                 .enumerate()
                 .map(|(i, el)| (i, self.cheap(el)))
-                .filter(|(_, e)| !e.offscreen && !e.rect.is_empty() && crate::tree::is_actionable(&e.role))
+                .filter(|(_, e)| {
+                    !e.offscreen && !e.rect.is_empty() && crate::tree::is_actionable(&e.role)
+                })
                 .collect();
             candidates.sort_by_key(|(_, e)| (e.rect.y, e.rect.x));
             candidates.truncate(max.min(crate::tree::MAX_ELEMENTS));
@@ -305,7 +360,9 @@ mod win {
                 if !raw.is_password {
                     raw.value = self.value_of(el);
                 }
-                raw.runtime_id = unsafe { el.GetRuntimeId() }.map(|sa| unsafe { runtime_id_vec(sa) }).unwrap_or_default();
+                raw.runtime_id = unsafe { el.GetRuntimeId() }
+                    .map(|sa| unsafe { runtime_id_vec(sa) })
+                    .unwrap_or_default();
                 raws.push(raw);
             }
             Ok(crate::tree::number(raws))
@@ -332,7 +389,9 @@ mod win {
                 {
                     continue;
                 }
-                let rid = unsafe { el.GetRuntimeId() }.map(|sa| unsafe { runtime_id_vec(sa) }).unwrap_or_default();
+                let rid = unsafe { el.GetRuntimeId() }
+                    .map(|sa| unsafe { runtime_id_vec(sa) })
+                    .unwrap_or_default();
                 if rid == target.runtime_id {
                     found = Some(el.clone());
                     break;
@@ -359,20 +418,25 @@ mod win {
                 },
                 ActPlan::Select => unsafe {
                     target_el
-                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
                         .map_err(com_err)?
                         .Select()
                         .map_err(com_err)
                 },
                 ActPlan::Expand => unsafe {
                     target_el
-                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                            UIA_ExpandCollapsePatternId,
+                        )
                         .map_err(com_err)?
                         .Expand()
                         .map_err(com_err)
                 },
                 ActPlan::SetValue => {
-                    let text = value.ok_or_else(|| UiaError::Unsupported("no value given".into()))?;
+                    let text =
+                        value.ok_or_else(|| UiaError::Unsupported("no value given".into()))?;
                     unsafe {
                         target_el
                             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)

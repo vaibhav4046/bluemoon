@@ -20,8 +20,9 @@ mod imp {
     /// Grab one region of the desktop as BGRA pixels.
     pub fn grab(region: Rect) -> Result<RawFrame, GdiError> {
         use windows::Win32::Graphics::Gdi::{
-            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-            ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+            DIB_RGB_COLORS, SRCCOPY,
         };
         if region.is_empty() {
             return Err(GdiError::Blit);
@@ -37,7 +38,18 @@ mod imp {
             let mem = CreateCompatibleDC(screen);
             let bmp = CreateCompatibleBitmap(screen, w, h);
             let old = SelectObject(mem, bmp);
-            let ok = BitBlt(mem, 0, 0, w, h, screen, region.x, region.y, SRCCOPY | CAPTUREBLT).is_ok();
+            let ok = BitBlt(
+                mem,
+                0,
+                0,
+                w,
+                h,
+                screen,
+                region.x,
+                region.y,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .is_ok();
 
             let mut bi = BITMAPINFO::default();
             bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;

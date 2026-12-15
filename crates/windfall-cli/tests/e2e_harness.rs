@@ -11,20 +11,27 @@ use windfall_safety::gate::Gate;
 use windfall_safety::scorer::HeuristicScorer;
 
 /// Serve one SSE completion on 127.0.0.1 and return the base URL.
-async fn mock_llm_server(reply_lines: &'static [&'static str], requests: Arc<std::sync::atomic::AtomicUsize>) -> String {
+async fn mock_llm_server(
+    reply_lines: &'static [&'static str],
+    requests: Arc<std::sync::atomic::AtomicUsize>,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
             let requests = requests.clone();
             tokio::spawn(async move {
                 // Read the request head (we do not need the body contents).
                 let mut buf = vec![0u8; 64 * 1024];
                 let mut head = Vec::new();
                 loop {
-                    let Ok(n) = socket.read(&mut buf).await else { return };
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
                     if n == 0 {
                         return;
                     }
@@ -42,7 +49,8 @@ async fn mock_llm_server(reply_lines: &'static [&'static str], requests: Arc<std
                 };
                 let mut body = String::new();
                 for line in lines {
-                    let delta = serde_json::json!({"choices":[{"delta":{"content": format!("{line}\n")}}]});
+                    let delta =
+                        serde_json::json!({"choices":[{"delta":{"content": format!("{line}\n")}}]});
                     body.push_str(&format!("data: {delta}\n\n"));
                 }
                 body.push_str("data: [DONE]\n\n");
@@ -99,7 +107,13 @@ async fn http_errors_are_reported_not_swallowed() {
         );
         let _ = socket.write_all(response.as_bytes()).await;
     });
-    let provider = OpenAiCompat::new("mock-http:model-x", format!("http://{addr}/v1"), None, Vec::new(), 30);
+    let provider = OpenAiCompat::new(
+        "mock-http:model-x",
+        format!("http://{addr}/v1"),
+        None,
+        Vec::new(),
+        30,
+    );
     let mut brain = Brain::new(
         Arc::new(provider),
         Gate::new(Default::default()),

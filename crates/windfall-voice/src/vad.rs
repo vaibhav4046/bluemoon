@@ -91,7 +91,8 @@ impl EnergyVad {
             } else {
                 self.silence_ms += chunk_ms;
             }
-            let too_long = self.utterance.len() as f64 / f64::from(self.rate) >= self.max_utterance_s;
+            let too_long =
+                self.utterance.len() as f64 / f64::from(self.rate) >= self.max_utterance_s;
             if self.silence_ms >= self.hangover_ms || too_long {
                 self.in_speech = false;
                 self.voiced_ms = 0.0;

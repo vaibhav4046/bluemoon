@@ -27,7 +27,10 @@ pub fn messages_body(model: &str, req: &ChatRequest, stream: bool) -> Value {
     let mut messages = messages;
     if !req.images.is_empty() {
         if let Some(last_user) = messages.iter_mut().rev().find(|m| m["role"] == "user") {
-            let text = last_user["content"].as_str().unwrap_or_default().to_string();
+            let text = last_user["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let mut parts: Vec<Value> = req
                 .images
                 .iter()
@@ -74,7 +77,12 @@ pub struct Anthropic {
 }
 
 impl Anthropic {
-    pub fn new(name: impl Into<String>, base_url: impl Into<String>, key: Option<String>, timeout_s: u64) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        key: Option<String>,
+        timeout_s: u64,
+    ) -> Self {
         Self {
             name: name.into(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -92,7 +100,11 @@ impl ModelProvider for Anthropic {
 
     fn stream<'a>(&'a self, request: ChatRequest) -> ItemStream<'a, Result<String, ProviderError>> {
         let (tx, rx) = mpsc::channel::<Result<String, ProviderError>>(64);
-        let model = self.name.split_once(':').map(|(_, m)| m.to_string()).unwrap_or_default();
+        let model = self
+            .name
+            .split_once(':')
+            .map(|(_, m)| m.to_string())
+            .unwrap_or_default();
         let url = format!("{}/messages", self.base_url);
         let key = self.key.clone();
         let client = self.client.clone();
@@ -109,7 +121,9 @@ impl ModelProvider for Anthropic {
             }
             crate::http::http_stream(req, tx, delta).await;
         });
-        Box::pin(stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+        Box::pin(stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }))
     }
 }
 
@@ -122,8 +136,14 @@ mod tests {
     fn system_is_hoisted() {
         let req = ChatRequest {
             messages: vec![
-                Message { role: Role::System, content: "sys one".into() },
-                Message { role: Role::User, content: "hi".into() },
+                Message {
+                    role: Role::System,
+                    content: "sys one".into(),
+                },
+                Message {
+                    role: Role::User,
+                    content: "hi".into(),
+                },
             ],
             images: vec![],
             max_tokens: 100,
@@ -137,7 +157,10 @@ mod tests {
     #[test]
     fn images_precede_text_in_last_user_turn() {
         let req = ChatRequest {
-            messages: vec![Message { role: Role::User, content: "what is this".into() }],
+            messages: vec![Message {
+                role: Role::User,
+                content: "what is this".into(),
+            }],
             images: vec![ImageAttachment::new(vec![1])],
             max_tokens: 10,
         };

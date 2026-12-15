@@ -92,40 +92,116 @@ fn clean_line(raw: &str) -> String {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     // ---- pointer ----
-    Move { x: f64, y: f64 },
-    Click { x: f64, y: f64, button: String, count: u32 },
-    Double { x: f64, y: f64 },
-    Drag { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Scroll { x: f64, y: f64, dx: i32, dy: i32 },
-    HoldMouse { button: String },
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Click {
+        x: f64,
+        y: f64,
+        button: String,
+        count: u32,
+    },
+    Double {
+        x: f64,
+        y: f64,
+    },
+    Drag {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        dx: i32,
+        dy: i32,
+    },
+    HoldMouse {
+        button: String,
+    },
     ReleaseMouse,
     // ---- keyboard ----
-    Type { text: String },
-    Press { keys: Vec<String> },
-    Hold { key: String },
-    Release { key: String },
-    Wait { ms: u64 },
+    Type {
+        text: String,
+    },
+    Press {
+        keys: Vec<String>,
+    },
+    Hold {
+        key: String,
+    },
+    Release {
+        key: String,
+    },
+    Wait {
+        ms: u64,
+    },
     // ---- observation / control ----
-    Inspect { x: i32, y: i32, w: i32, h: i32 },
-    Say { text: String },
-    Done { summary: String },
+    Inspect {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+    Say {
+        text: String,
+    },
+    Done {
+        summary: String,
+    },
     // ---- tasks ----
-    TaskAdd { text: String },
-    TaskActivate { id: String },
-    TaskDone { id: String },
-    Note { text: String },
+    TaskAdd {
+        text: String,
+    },
+    TaskActivate {
+        id: String,
+    },
+    TaskDone {
+        id: String,
+    },
+    Note {
+        text: String,
+    },
     // ---- accessibility elements (#N) ----
-    PressElement { element: u32 },
-    TypeInto { element: u32, text: String },
-    Focus { element: u32 },
+    PressElement {
+        element: u32,
+    },
+    TypeInto {
+        element: u32,
+        text: String,
+    },
+    Focus {
+        element: u32,
+    },
     // ---- apps / windows ----
-    Open { target: String },
+    Open {
+        target: String,
+    },
     // ---- pointer lane / guide ----
-    Point { target: PointTarget, label: Option<String> },
+    Point {
+        target: PointTarget,
+        label: Option<String>,
+    },
     // ---- ink on the overlay ----
-    Circle { x: f64, y: f64, r: f64 },
-    Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Highlight { x: i32, y: i32, w: i32, h: i32 },
+    Circle {
+        x: f64,
+        y: f64,
+        r: f64,
+    },
+    Arrow {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    Highlight {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
     Clear,
 }
 
@@ -226,7 +302,10 @@ fn tokenize(line: &str) -> Result<Vec<Token>, DslError> {
                 text.push(c);
                 chars.next();
             }
-            tokens.push(Token { text, quoted: false });
+            tokens.push(Token {
+                text,
+                quoted: false,
+            });
         }
     }
     Ok(tokens)
@@ -241,7 +320,12 @@ fn rest(tokens: &[Token]) -> String {
         .join(" ")
 }
 
-fn need<'a>(tokens: &'a [Token], n: usize, cmd: &'static str, expected: &'static str) -> Result<&'a [Token], DslError> {
+fn need<'a>(
+    tokens: &'a [Token],
+    n: usize,
+    cmd: &'static str,
+    expected: &'static str,
+) -> Result<&'a [Token], DslError> {
     if tokens.len() < n {
         Err(DslError::Args { cmd, expected })
     } else {
@@ -251,7 +335,10 @@ fn need<'a>(tokens: &'a [Token], n: usize, cmd: &'static str, expected: &'static
 
 fn element_ref(tok: &Token) -> Option<Result<u32, DslError>> {
     let rest = tok.text.strip_prefix('#')?;
-    Some(rest.parse::<u32>().map_err(|_| DslError::BadElement(tok.text.clone())))
+    Some(
+        rest.parse::<u32>()
+            .map_err(|_| DslError::BadElement(tok.text.clone())),
+    )
 }
 
 /// Destructure an element reference at a call site: `Some(Ok(n))` is an
@@ -277,7 +364,10 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
     let cmd: Command = match name.as_str() {
         "move" => {
             need(args, 2, "move", "X Y")?;
-            Command::Move { x: args[0].number("move")?, y: args[1].number("move")? }
+            Command::Move {
+                x: args[0].number("move")?,
+                y: args[1].number("move")?,
+            }
         }
         "click" => {
             need(args, 2, "click", "X Y [left|right|middle] [xN]")?;
@@ -289,7 +379,8 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
                 match t.text.to_ascii_lowercase().as_str() {
                     "left" | "right" | "middle" => button = t.text.to_ascii_lowercase(),
                     other => {
-                        if let Some(n) = other.strip_prefix('x').and_then(|n| n.parse::<u32>().ok()) {
+                        if let Some(n) = other.strip_prefix('x').and_then(|n| n.parse::<u32>().ok())
+                        {
                             count = n;
                         } else if let Ok(n) = other.parse::<u32>() {
                             count = n;
@@ -303,11 +394,19 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
                 }
                 i += 1;
             }
-            Command::Click { x: args[0].number("click")?, y: args[1].number("click")?, button, count }
+            Command::Click {
+                x: args[0].number("click")?,
+                y: args[1].number("click")?,
+                button,
+                count,
+            }
         }
         "double" => {
             need(args, 2, "double", "X Y")?;
-            Command::Double { x: args[0].number("double")?, y: args[1].number("double")? }
+            Command::Double {
+                x: args[0].number("double")?,
+                y: args[1].number("double")?,
+            }
         }
         "drag" => {
             need(args, 4, "drag", "X1 Y1 X2 Y2")?;
@@ -332,7 +431,10 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             if let Some(element) = element_arg!(&args[0]) {
                 let text = rest(&args[1..]);
                 if text.is_empty() {
-                    return Err(DslError::Args { cmd: "type", expected: "#N \"text\"" });
+                    return Err(DslError::Args {
+                        cmd: "type",
+                        expected: "#N \"text\"",
+                    });
                 }
                 Command::TypeInto { element, text }
             } else {
@@ -344,7 +446,9 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             if let Some(element) = element_arg!(&args[0]) {
                 Command::PressElement { element }
             } else {
-                Command::Press { keys: split_keys(&args[0].text) }
+                Command::Press {
+                    keys: split_keys(&args[0].text),
+                }
             }
         }
         "hold" => {
@@ -356,22 +460,32 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
                     .unwrap_or_else(|| "left".to_string());
                 Command::HoldMouse { button }
             } else {
-                Command::Hold { key: args[0].text.to_ascii_lowercase() }
+                Command::Hold {
+                    key: args[0].text.to_ascii_lowercase(),
+                }
             }
         }
         "release" => {
-            if args.first().is_some_and(|t| t.text.eq_ignore_ascii_case("mouse")) {
+            if args
+                .first()
+                .is_some_and(|t| t.text.eq_ignore_ascii_case("mouse"))
+            {
                 Command::ReleaseMouse
             } else {
                 need(args, 1, "release", "KEY")?;
-                Command::Release { key: args[0].text.to_ascii_lowercase() }
+                Command::Release {
+                    key: args[0].text.to_ascii_lowercase(),
+                }
             }
         }
         "wait" => {
             need(args, 1, "wait", "MS")?;
             let ms = args[0].int("wait")?;
             if ms < 0 {
-                return Err(DslError::BadArg { cmd: "wait", what: "negative milliseconds".into() });
+                return Err(DslError::BadArg {
+                    cmd: "wait",
+                    what: "negative milliseconds".into(),
+                });
             }
             Command::Wait { ms: ms as u64 }
         }
@@ -388,14 +502,25 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             need(args, 1, "say", "\"text\"")?;
             Command::Say { text: rest(args) }
         }
-        "done" => Command::Done { summary: rest(args) },
+        "done" => Command::Done {
+            summary: rest(args),
+        },
         "task" => {
             need(args, 2, "task", "add \"...\" | activate ID | done ID")?;
             match args[0].text.to_ascii_lowercase().as_str() {
-                "add" => Command::TaskAdd { text: rest(&args[1..]) },
-                "activate" | "switch" => Command::TaskActivate { id: args[1].text.clone() },
-                "done" | "complete" => Command::TaskDone { id: args[1].text.clone() },
-                other => Err(DslError::BadArg { cmd: "task", what: format!("unknown subcommand {other:?}") })?,
+                "add" => Command::TaskAdd {
+                    text: rest(&args[1..]),
+                },
+                "activate" | "switch" => Command::TaskActivate {
+                    id: args[1].text.clone(),
+                },
+                "done" | "complete" => Command::TaskDone {
+                    id: args[1].text.clone(),
+                },
+                other => Err(DslError::BadArg {
+                    cmd: "task",
+                    what: format!("unknown subcommand {other:?}"),
+                })?,
             }
         }
         "note" => {
@@ -414,22 +539,43 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             Command::Open { target: rest(args) }
         }
         "point" => {
-            need(args, 1, "point", "X Y [\"label\"] | #N [\"label\"] | \"description\"")?;
+            need(
+                args,
+                1,
+                "point",
+                "X Y [\"label\"] | #N [\"label\"] | \"description\"",
+            )?;
             let first = &args[0];
             if first.quoted && args.len() == 1 {
-                Command::Point { target: PointTarget::Described(first.text.clone()), label: None }
+                Command::Point {
+                    target: PointTarget::Described(first.text.clone()),
+                    label: None,
+                }
             } else if let Some(element) = element_arg!(first) {
                 let label = label_tail(&args[1..]);
-                Command::Point { target: PointTarget::Element(element), label }
+                Command::Point {
+                    target: PointTarget::Element(element),
+                    label,
+                }
             } else {
                 need(args, 2, "point", "X Y [\"label\"]")?;
                 let label = label_tail(&args[2..]);
-                Command::Point { target: PointTarget::Coords { x: args[0].number("point")?, y: args[1].number("point")? }, label }
+                Command::Point {
+                    target: PointTarget::Coords {
+                        x: args[0].number("point")?,
+                        y: args[1].number("point")?,
+                    },
+                    label,
+                }
             }
         }
         "circle" => {
             need(args, 3, "circle", "X Y R")?;
-            Command::Circle { x: args[0].number("circle")?, y: args[1].number("circle")?, r: args[2].number("circle")? }
+            Command::Circle {
+                x: args[0].number("circle")?,
+                y: args[1].number("circle")?,
+                r: args[2].number("circle")?,
+            }
         }
         "arrow" => {
             need(args, 4, "arrow", "X1 Y1 X2 Y2")?;
@@ -495,86 +641,223 @@ mod tests {
 
     #[test]
     fn parses_pointer_commands() {
-        assert_eq!(parse_command("move 10 20"), Ok(Command::Move { x: 10.0, y: 20.0 }));
+        assert_eq!(
+            parse_command("move 10 20"),
+            Ok(Command::Move { x: 10.0, y: 20.0 })
+        );
         assert_eq!(
             parse_command("click 5 6 right x2"),
-            Ok(Command::Click { x: 5.0, y: 6.0, button: "right".into(), count: 2 })
+            Ok(Command::Click {
+                x: 5.0,
+                y: 6.0,
+                button: "right".into(),
+                count: 2
+            })
         );
         assert_eq!(
             parse_command("drag 1 2 3 4"),
-            Ok(Command::Drag { x1: 1.0, y1: 2.0, x2: 3.0, y2: 4.0 })
+            Ok(Command::Drag {
+                x1: 1.0,
+                y1: 2.0,
+                x2: 3.0,
+                y2: 4.0
+            })
         );
         assert_eq!(
             parse_command("scroll 100 200 0 -5"),
-            Ok(Command::Scroll { x: 100.0, y: 200.0, dx: 0, dy: -5 })
+            Ok(Command::Scroll {
+                x: 100.0,
+                y: 200.0,
+                dx: 0,
+                dy: -5
+            })
         );
-        assert_eq!(parse_command("hold mouse right"), Ok(Command::HoldMouse { button: "right".into() }));
+        assert_eq!(
+            parse_command("hold mouse right"),
+            Ok(Command::HoldMouse {
+                button: "right".into()
+            })
+        );
         assert_eq!(parse_command("release mouse"), Ok(Command::ReleaseMouse));
     }
 
     #[test]
     fn parses_keyboard_commands() {
-        assert_eq!(parse_command("type hello world"), Ok(Command::Type { text: "hello world".into() }));
-        assert_eq!(parse_command("type \"a \\\"quoted\\\" word\""), Ok(Command::Type { text: "a \"quoted\" word".into() }));
-        assert_eq!(parse_command("press ctrl+shift+s"), Ok(Command::Press { keys: vec!["ctrl".into(), "shift".into(), "s".into()] }));
-        assert_eq!(parse_command("hold shift"), Ok(Command::Hold { key: "shift".into() }));
-        assert_eq!(parse_command("release shift"), Ok(Command::Release { key: "shift".into() }));
+        assert_eq!(
+            parse_command("type hello world"),
+            Ok(Command::Type {
+                text: "hello world".into()
+            })
+        );
+        assert_eq!(
+            parse_command("type \"a \\\"quoted\\\" word\""),
+            Ok(Command::Type {
+                text: "a \"quoted\" word".into()
+            })
+        );
+        assert_eq!(
+            parse_command("press ctrl+shift+s"),
+            Ok(Command::Press {
+                keys: vec!["ctrl".into(), "shift".into(), "s".into()]
+            })
+        );
+        assert_eq!(
+            parse_command("hold shift"),
+            Ok(Command::Hold {
+                key: "shift".into()
+            })
+        );
+        assert_eq!(
+            parse_command("release shift"),
+            Ok(Command::Release {
+                key: "shift".into()
+            })
+        );
         assert_eq!(parse_command("wait 250"), Ok(Command::Wait { ms: 250 }));
     }
 
     #[test]
     fn parses_element_commands() {
-        assert_eq!(parse_command("press #14"), Ok(Command::PressElement { element: 14 }));
-        assert_eq!(parse_command("type #3 \"hi there\""), Ok(Command::TypeInto { element: 3, text: "hi there".into() }));
+        assert_eq!(
+            parse_command("press #14"),
+            Ok(Command::PressElement { element: 14 })
+        );
+        assert_eq!(
+            parse_command("type #3 \"hi there\""),
+            Ok(Command::TypeInto {
+                element: 3,
+                text: "hi there".into()
+            })
+        );
         assert_eq!(parse_command("focus #2"), Ok(Command::Focus { element: 2 }));
-        assert!(matches!(parse_command("press #x"), Err(DslError::BadElement(_))));
+        assert!(matches!(
+            parse_command("press #x"),
+            Err(DslError::BadElement(_))
+        ));
     }
 
     #[test]
     fn parses_session_commands() {
-        assert_eq!(parse_command("say \"on it\""), Ok(Command::Say { text: "on it".into() }));
-        assert_eq!(parse_command("done \"all finished\""), Ok(Command::Done { summary: "all finished".into() }));
-        assert_eq!(parse_command("task add \"book a table\""), Ok(Command::TaskAdd { text: "book a table".into() }));
-        assert_eq!(parse_command("note remember this"), Ok(Command::Note { text: "remember this".into() }));
-        assert_eq!(parse_command("open \"Google Chrome\""), Ok(Command::Open { target: "Google Chrome".into() }));
+        assert_eq!(
+            parse_command("say \"on it\""),
+            Ok(Command::Say {
+                text: "on it".into()
+            })
+        );
+        assert_eq!(
+            parse_command("done \"all finished\""),
+            Ok(Command::Done {
+                summary: "all finished".into()
+            })
+        );
+        assert_eq!(
+            parse_command("task add \"book a table\""),
+            Ok(Command::TaskAdd {
+                text: "book a table".into()
+            })
+        );
+        assert_eq!(
+            parse_command("note remember this"),
+            Ok(Command::Note {
+                text: "remember this".into()
+            })
+        );
+        assert_eq!(
+            parse_command("open \"Google Chrome\""),
+            Ok(Command::Open {
+                target: "Google Chrome".into()
+            })
+        );
     }
 
     #[test]
     fn parses_point_variants() {
         assert_eq!(
             parse_command("point 10 20 \"Save\""),
-            Ok(Command::Point { target: PointTarget::Coords { x: 10.0, y: 20.0 }, label: Some("Save".into()) })
+            Ok(Command::Point {
+                target: PointTarget::Coords { x: 10.0, y: 20.0 },
+                label: Some("Save".into())
+            })
         );
         assert_eq!(
             parse_command("point #7"),
-            Ok(Command::Point { target: PointTarget::Element(7), label: None })
+            Ok(Command::Point {
+                target: PointTarget::Element(7),
+                label: None
+            })
         );
         assert_eq!(
             parse_command("point \"the Apply button\""),
-            Ok(Command::Point { target: PointTarget::Described("the Apply button".into()), label: None })
+            Ok(Command::Point {
+                target: PointTarget::Described("the Apply button".into()),
+                label: None
+            })
         );
     }
 
     #[test]
     fn parses_ink_commands() {
-        assert_eq!(parse_command("circle 5 6 30"), Ok(Command::Circle { x: 5.0, y: 6.0, r: 30.0 }));
-        assert_eq!(parse_command("arrow 1 2 3 4"), Ok(Command::Arrow { x1: 1.0, y1: 2.0, x2: 3.0, y2: 4.0 }));
-        assert_eq!(parse_command("highlight 1 2 30 40"), Ok(Command::Highlight { x: 1, y: 2, w: 30, h: 40 }));
+        assert_eq!(
+            parse_command("circle 5 6 30"),
+            Ok(Command::Circle {
+                x: 5.0,
+                y: 6.0,
+                r: 30.0
+            })
+        );
+        assert_eq!(
+            parse_command("arrow 1 2 3 4"),
+            Ok(Command::Arrow {
+                x1: 1.0,
+                y1: 2.0,
+                x2: 3.0,
+                y2: 4.0
+            })
+        );
+        assert_eq!(
+            parse_command("highlight 1 2 30 40"),
+            Ok(Command::Highlight {
+                x: 1,
+                y: 2,
+                w: 30,
+                h: 40
+            })
+        );
         assert_eq!(parse_command("clear"), Ok(Command::Clear));
     }
 
     #[test]
     fn rejects_bad_lines() {
         assert_eq!(parse_command(""), Err(DslError::Empty));
-        assert_eq!(parse_command("teleport 1 2"), Err(DslError::UnknownCommand("teleport".into())));
-        assert!(matches!(parse_command("click 1"), Err(DslError::Args { .. })));
-        assert!(matches!(parse_command("click a b"), Err(DslError::BadArg { .. })));
-        assert_eq!(parse_command("type \"unterminated"), Err(DslError::UnterminatedQuote));
+        assert_eq!(
+            parse_command("teleport 1 2"),
+            Err(DslError::UnknownCommand("teleport".into()))
+        );
+        assert!(matches!(
+            parse_command("click 1"),
+            Err(DslError::Args { .. })
+        ));
+        assert!(matches!(
+            parse_command("click a b"),
+            Err(DslError::BadArg { .. })
+        ));
+        assert_eq!(
+            parse_command("type \"unterminated"),
+            Err(DslError::UnterminatedQuote)
+        );
     }
 
     #[test]
     fn element_ref_never_mistakes_a_key_for_an_element() {
-        assert_eq!(parse_command("press #5"), Ok(Command::PressElement { element: 5 }));
-        assert_eq!(parse_command("press f5"), Ok(Command::Press { keys: vec!["f5".into()] }));
+        assert_eq!(
+            parse_command("press #5"),
+            Ok(Command::PressElement { element: 5 })
+        );
+        assert_eq!(
+            parse_command("press f5"),
+            Ok(Command::Press {
+                keys: vec!["f5".into()]
+            })
+        );
     }
 }

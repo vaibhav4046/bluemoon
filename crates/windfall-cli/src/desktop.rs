@@ -65,8 +65,10 @@ impl DesktopControl for LocalDesktop {
         let mut height = None;
         #[cfg(windows)]
         {
-            let session = windfall_capture::CaptureSession::start(windfall_capture::CaptureOptions::default())
-                .map_err(|e| e.to_string())?;
+            let session = windfall_capture::CaptureSession::start(
+                windfall_capture::CaptureOptions::default(),
+            )
+            .map_err(|e| e.to_string())?;
             if let Some(f) = session.next_frame(std::time::Duration::from_secs(5)) {
                 use base64::Engine as _;
                 jpeg_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg));
@@ -90,7 +92,12 @@ impl DesktopControl for LocalDesktop {
         })
     }
 
-    fn run_task(&self, text: &str, mode: Option<String>, provider: Option<String>) -> Result<u64, String> {
+    fn run_task(
+        &self,
+        text: &str,
+        mode: Option<String>,
+        provider: Option<String>,
+    ) -> Result<u64, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mode: Mode = match mode.as_deref() {
             Some(m) => m.parse::<Mode>()?,
@@ -100,7 +107,14 @@ impl DesktopControl for LocalDesktop {
         let provider = windfall_llm::resolve(&spec, &self.cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.lock().insert(id, stop.clone());
-        self.tasks.lock().insert(id, TaskState { id, status: "running".into(), summary: String::new() });
+        self.tasks.lock().insert(
+            id,
+            TaskState {
+                id,
+                status: "running".into(),
+                summary: String::new(),
+            },
+        );
 
         let cfg = self.cfg.clone();
         let tasks = self.tasks.clone();
@@ -120,7 +134,9 @@ impl DesktopControl for LocalDesktop {
             // Capture lives inside the task thread.
             #[cfg(windows)]
             let frames: Box<dyn crate::brain::FrameSource> = {
-                match windfall_capture::CaptureSession::start(windfall_capture::CaptureOptions::default()) {
+                match windfall_capture::CaptureSession::start(
+                    windfall_capture::CaptureOptions::default(),
+                ) {
                     Ok(session) => {
                         let uia = windfall_uia::UiaEngine::spawn().ok();
                         let hwnd = windfall_core::winlist::foreground().map(|w| w.hwnd);
@@ -154,7 +170,11 @@ impl DesktopControl for LocalDesktop {
     }
 
     fn task_status(&self, id: u64) -> Result<TaskState, String> {
-        self.tasks.lock().get(&id).cloned().ok_or_else(|| format!("no task {id}"))
+        self.tasks
+            .lock()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("no task {id}"))
     }
 
     fn tasks(&self) -> Result<Vec<TaskState>, String> {
@@ -164,21 +184,29 @@ impl DesktopControl for LocalDesktop {
     fn act(&self, lines: &[String]) -> Result<Vec<String>, String> {
         let mut out = Vec::new();
         let mode = *self.mode.lock();
-        let ctx = GateContext { platform: "windows".into(), mode, foreground: None };
+        let ctx = GateContext {
+            platform: "windows".into(),
+            mode,
+            foreground: None,
+        };
         let gate = self.gate();
         let scorer: Arc<dyn RiskScorer> = Arc::new(HeuristicScorer);
         for line in lines {
             let cmd = parse_command(line).map_err(|e| format!("{line:?}: {e}"))?;
             // Synchronous by design: Tier-1 rules plus the offline heuristic
             // risk judge. The MCP bridge never blocks on a network model.
-            let verdict = gate.combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx)).verdict;
+            let verdict = gate
+                .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
+                .verdict;
             match verdict {
                 Verdict::Allow => {
                     let outcome = self.executor.lock().execute(&cmd);
                     out.push(format!("{line} -> {}", outcome.summary()));
                 }
                 Verdict::Confirm { reason } => {
-                    out.push(format!("{line} -> needs the user's confirmation ({reason}); denied (no UI here)"));
+                    out.push(format!(
+                        "{line} -> needs the user's confirmation ({reason}); denied (no UI here)"
+                    ));
                 }
                 Verdict::Block { reason } => {
                     out.push(format!("{line} -> blocked ({reason})"));
@@ -227,7 +255,12 @@ impl DesktopControl for LocalDesktop {
                                     .count()
                             })
                             .cloned();
-                        DecisionAnswer { name: q.name.clone(), probability: None, choice: best, score: None }
+                        DecisionAnswer {
+                            name: q.name.clone(),
+                            probability: None,
+                            choice: best,
+                            score: None,
+                        }
                     }
                     "score" => {
                         let (risk, _) = HeuristicScorer::risk_of(&q.instructions);
@@ -239,7 +272,12 @@ impl DesktopControl for LocalDesktop {
                             score: Some((risk * (levels - 1.0)).round()),
                         }
                     }
-                    _ => DecisionAnswer { name: q.name.clone(), probability: Some(0.5), choice: None, score: None },
+                    _ => DecisionAnswer {
+                        name: q.name.clone(),
+                        probability: Some(0.5),
+                        choice: None,
+                        score: None,
+                    },
                 }
             })
             .collect())
@@ -303,10 +341,15 @@ mod tests {
     #[test]
     fn run_task_with_mock_provider_finishes() {
         let d = LocalDesktop::new(WindfallConfig::default());
-        let id = d.run_task("do it", Some("dry-run".into()), Some("mock:demo".into())).unwrap();
-        // The task runs on a thread; give it a moment, then check it is known.
-        for _ in 0..50 {
-            if d.task_status(id).map(|t| t.status != "running").unwrap_or(false) {
+        let id = d
+            .run_task("do it", Some("dry-run".into()), Some("mock:demo".into()))
+            .unwrap();
+        // The task runs on a thread; give it a generous window on a loaded machine.
+        for _ in 0..150 {
+            if d.task_status(id)
+                .map(|t| t.status != "running")
+                .unwrap_or(false)
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));

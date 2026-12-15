@@ -21,7 +21,10 @@ struct AppState {
 }
 
 fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     let Some(given) = value.strip_prefix("Bearer ") else {
@@ -38,7 +41,12 @@ async fn handle_post(State(s): State<AppState>, headers: HeaderMap, body: String
     }
     match s.mcp.handle_message(&body) {
         Some(resp) => match serde_json::to_string(&resp) {
-            Ok(text) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], text).into_response(),
+            Ok(text) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                text,
+            )
+                .into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         },
         // Notifications have no body to return.
@@ -62,7 +70,9 @@ pub async fn serve(mcp: Arc<Mcp>, addr: SocketAddr, token: String) -> Result<(),
         .await
         .map_err(|e| McpError::Io(format!("bind {addr}: {e}")))?;
     tracing::info!("MCP over HTTP on http://{addr}/mcp");
-    axum::serve(listener, app).await.map_err(|e| McpError::Io(e.to_string()))
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| McpError::Io(e.to_string()))
 }
 
 #[cfg(test)]
@@ -85,7 +95,9 @@ mod tests {
     #[tokio::test]
     async fn refuses_non_loopback() {
         let mcp = Arc::new(Mcp::new(Arc::new(FakeDesktop::default())));
-        let err = serve(mcp, "0.0.0.0:0".parse().unwrap(), "t".into()).await.unwrap_err();
+        let err = serve(mcp, "0.0.0.0:0".parse().unwrap(), "t".into())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("non-loopback"));
     }
 }

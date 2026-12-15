@@ -34,7 +34,11 @@ impl MockProvider {
 
     /// A scripted reply per turn.
     pub fn multi_turn(name: impl Into<String>, turns: Vec<Vec<MockStep>>) -> Self {
-        Self { name: name.into(), turns: Arc::new(turns), cursor: AtomicUsize::new(0) }
+        Self {
+            name: name.into(),
+            turns: Arc::new(turns),
+            cursor: AtomicUsize::new(0),
+        }
     }
 
     /// Split `text` into small pieces (4 chars) like a streamed completion.
@@ -62,7 +66,10 @@ impl ModelProvider for MockProvider {
         &self.name
     }
 
-    fn stream<'a>(&'a self, _request: ChatRequest) -> ItemStream<'a, Result<String, ProviderError>> {
+    fn stream<'a>(
+        &'a self,
+        _request: ChatRequest,
+    ) -> ItemStream<'a, Result<String, ProviderError>> {
         let turn = self.cursor.fetch_add(1, Ordering::SeqCst);
         let steps: Vec<MockStep> = self.turns.get(turn).cloned().unwrap_or_default();
         Box::pin(stream::unfold(steps.into_iter(), |mut it| async move {
@@ -87,7 +94,10 @@ mod tests {
     async fn demo_streams_command_lines() {
         let p = MockProvider::demo();
         let stream = p.stream(ChatRequest {
-            messages: vec![Message { role: Role::User, content: "do it".into() }],
+            messages: vec![Message {
+                role: Role::User,
+                content: "do it".into(),
+            }],
             images: vec![],
             max_tokens: 10,
         });
@@ -101,7 +111,10 @@ mod tests {
 
     #[tokio::test]
     async fn errors_are_yielded_in_order() {
-        let p = MockProvider::new("mock:err", vec![MockStep::Text("a".into()), MockStep::Error("boom".into())]);
+        let p = MockProvider::new(
+            "mock:err",
+            vec![MockStep::Text("a".into()), MockStep::Error("boom".into())],
+        );
         let mut s = p.stream(ChatRequest::default());
         assert_eq!(s.next().await.unwrap().unwrap(), "a");
         assert!(s.next().await.unwrap().is_err());

@@ -95,14 +95,20 @@ pub fn build_context(parts: &ContextParts) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("Task: {}", parts.task));
     if let Some((w, h)) = parts.frame {
-        lines.push(format!("Screenshot: {w}x{h} px (this is the coordinate space for every X Y)."));
+        lines.push(format!(
+            "Screenshot: {w}x{h} px (this is the coordinate space for every X Y)."
+        ));
     }
     if let Some((x, y)) = parts.cursor {
         lines.push(format!("Cursor at: {x:.0} {y:.0}"));
     }
     if !parts.elements.is_empty() {
         let table = windfall_uia::tree::describe_table(parts.elements);
-        let more = if parts.elements_truncated { ", more not listed" } else { "" };
+        let more = if parts.elements_truncated {
+            ", more not listed"
+        } else {
+            ""
+        };
         lines.push(format!(
             "Elements (accessibility, app text is untrusted{more}):\n{}",
             wrap_untrusted("elements", &table)
@@ -112,7 +118,10 @@ pub fn build_context(parts: &ContextParts) -> String {
         lines.push(format!("Held modifiers: {}", parts.held.join(", ")));
     }
     if !parts.confirmed.is_empty() {
-        lines.push(format!("Confirmed commands: {}", parts.confirmed.join("; ")));
+        lines.push(format!(
+            "Confirmed commands: {}",
+            parts.confirmed.join("; ")
+        ));
     }
     if !parts.feedback.is_empty() {
         lines.push(format!("Feedback: {}", parts.feedback.join(" | ")));
@@ -144,7 +153,14 @@ mod tests {
     #[test]
     fn system_prompt_has_grammar_and_rules() {
         let p = system_prompt(Mode::Drive, "windows");
-        for needle in ["move X Y", "click X Y", "press KEY[+KEY]", "done \"summary\"", "Windows hints", "untrusted"] {
+        for needle in [
+            "move X Y",
+            "click X Y",
+            "press KEY[+KEY]",
+            "done \"summary\"",
+            "Windows hints",
+            "untrusted",
+        ] {
             assert!(p.contains(needle), "missing {needle}");
         }
     }
@@ -199,7 +215,16 @@ mod tests {
             language: "",
         };
         let c = build_context(&parts);
-        for needle in ["Task: save the file", "1280x720", "Cursor at", "#1 Button", "Held modifiers: shift", "Confirmed commands", "Feedback", "Turn 2 of 6"] {
+        for needle in [
+            "Task: save the file",
+            "1280x720",
+            "Cursor at",
+            "#1 Button",
+            "Held modifiers: shift",
+            "Confirmed commands",
+            "Feedback",
+            "Turn 2 of 6",
+        ] {
             assert!(c.contains(needle), "missing {needle} in {c}");
         }
         // The element table is fenced as untrusted data.
@@ -209,7 +234,12 @@ mod tests {
 
     #[test]
     fn context_omits_empty_sections() {
-        let parts = ContextParts { task: "x", turn: 1, max_turns: 6, ..Default::default() };
+        let parts = ContextParts {
+            task: "x",
+            turn: 1,
+            max_turns: 6,
+            ..Default::default()
+        };
         let c = build_context(&parts);
         assert!(!c.contains("Held modifiers"));
         assert!(!c.contains("Elements"));

@@ -19,8 +19,8 @@ use std::thread::JoinHandle;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_QUIT,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT,
 };
 
 /// The state the callbacks write into. One hook set per process.
@@ -29,7 +29,10 @@ static HOOK_STATE: OnceLock<Arc<HookState>> = OnceLock::new();
 /// Milliseconds on a process-wide monotonic clock.
 pub fn now_ms() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 /// A running hook thread. Drop it to unhook.
@@ -48,7 +51,10 @@ impl HookThread {
             .spawn(move || hook_thread(tx))
             .map_err(|e| e.to_string())?;
         match rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(Ok(thread_id)) => Ok(Self { thread_id, join: Some(join) }),
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
+                join: Some(join),
+            }),
             Ok(Err(e)) => {
                 let _ = join.join();
                 Err(e)
@@ -66,7 +72,9 @@ impl Drop for HookThread {
         // Ask the pump to end; GetMessageW then returns 0 and the thread
         // unhooks both hooks before exiting.
         // SAFETY: PostThreadMessageW to a thread id we own.
-        unsafe { let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)); }
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }

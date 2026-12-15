@@ -51,7 +51,10 @@ pub struct ModelRef {
 
 impl ModelRef {
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
-        Self { provider: provider.into(), model: model.into() }
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+        }
     }
 }
 
@@ -166,7 +169,11 @@ fn default_risk_timeout() -> u64 {
 
 impl Default for SafetyConfig {
     fn default() -> Self {
-        Self { confirm_risky: true, block_destructive: true, risk_timeout_ms: default_risk_timeout() }
+        Self {
+            confirm_risky: true,
+            block_destructive: true,
+            risk_timeout_ms: default_risk_timeout(),
+        }
     }
 }
 
@@ -267,7 +274,10 @@ fn default_bind() -> String {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { bind: default_bind(), token: String::new() }
+        Self {
+            bind: default_bind(),
+            token: String::new(),
+        }
     }
 }
 
@@ -337,11 +347,31 @@ impl WindfallConfig {
 pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
     let (kind, base_url, key_env) = match name {
         "openai" => ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
-        "anthropic" => ("anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
-        "gemini" => ("gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY"),
-        "openrouter" => ("openai-compatible", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
-        "groq" => ("openai-compatible", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
-        "deepseek" => ("openai-compatible", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+        "anthropic" => (
+            "anthropic",
+            "https://api.anthropic.com/v1",
+            "ANTHROPIC_API_KEY",
+        ),
+        "gemini" => (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "GEMINI_API_KEY",
+        ),
+        "openrouter" => (
+            "openai-compatible",
+            "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY",
+        ),
+        "groq" => (
+            "openai-compatible",
+            "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY",
+        ),
+        "deepseek" => (
+            "openai-compatible",
+            "https://api.deepseek.com/v1",
+            "DEEPSEEK_API_KEY",
+        ),
         "xai" => ("openai-compatible", "https://api.x.ai/v1", "XAI_API_KEY"),
         "azure-openai" => ("openai-compatible", "", "AZURE_OPENAI_API_KEY"),
         "ollama" => ("openai-compatible", "http://127.0.0.1:11434/v1", ""),
@@ -403,11 +433,15 @@ mod tests {
 
     #[test]
     fn byom_swap_is_one_line() {
-        let cloud = WindfallConfig::parse(r#"[model]
-planner = "openai:gpt-4o""#)
+        let cloud = WindfallConfig::parse(
+            r#"[model]
+planner = "openai:gpt-4o""#,
+        )
         .unwrap();
-        let local = WindfallConfig::parse(r#"[model]
-planner = "llama-cpp:qwen2.5-vl-7b""#)
+        let local = WindfallConfig::parse(
+            r#"[model]
+planner = "llama-cpp:qwen2.5-vl-7b""#,
+        )
         .unwrap();
         assert_eq!(cloud.model.planner, "openai:gpt-4o");
         assert_eq!(local.model.planner, "llama-cpp:qwen2.5-vl-7b");
@@ -418,8 +452,14 @@ planner = "llama-cpp:qwen2.5-vl-7b""#)
 
     #[test]
     fn builtin_providers_exist_for_known_names() {
-        assert_eq!(builtin_provider("ollama").unwrap().base_url, "http://127.0.0.1:11434/v1");
-        assert_eq!(builtin_provider("openai").unwrap().key_env, "OPENAI_API_KEY");
+        assert_eq!(
+            builtin_provider("ollama").unwrap().base_url,
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            builtin_provider("openai").unwrap().key_env,
+            "OPENAI_API_KEY"
+        );
         assert!(builtin_provider("nope").is_none());
     }
 

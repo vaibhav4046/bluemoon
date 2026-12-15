@@ -14,7 +14,8 @@ pub struct Vk {
 
 /// Keys that must be sent with KEYEVENTF_EXTENDEDKEY.
 const EXTENDED: &[u16] = &[
-    0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3, 0xA5,
+    0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3,
+    0xA5,
 ];
 
 /// Normalize a key name the way the shared grammar does.
@@ -43,7 +44,10 @@ pub fn normalize(name: &str) -> String {
 
 /// True when `name` is a modifier (a held key that changes other keys).
 pub fn is_modifier(name: &str) -> bool {
-    matches!(normalize(name).as_str(), "cmd" | "control" | "option" | "shift" | "fn")
+    matches!(
+        normalize(name).as_str(),
+        "cmd" | "control" | "option" | "shift" | "fn"
+    )
 }
 
 /// Map one key name to its Windows virtual key. `None` for keys Windows has
@@ -55,7 +59,9 @@ pub fn vk(name: &str) -> Option<Vk> {
         s if s.len() == 1 && s.chars().next().unwrap().is_ascii_alphabetic() => {
             s.chars().next().unwrap().to_ascii_uppercase() as u16
         }
-        s if s.len() == 1 && s.chars().next().unwrap().is_ascii_digit() => s.chars().next().unwrap() as u16,
+        s if s.len() == 1 && s.chars().next().unwrap().is_ascii_digit() => {
+            s.chars().next().unwrap() as u16
+        }
         // punctuation (US layout OEM keys)
         "=" => 0xBB,
         "-" => 0xBD,
@@ -101,7 +107,10 @@ pub fn vk(name: &str) -> Option<Vk> {
         }
         _ => return None,
     };
-    Some(Vk { code, extended: EXTENDED.contains(&code) })
+    Some(Vk {
+        code,
+        extended: EXTENDED.contains(&code),
+    })
 }
 
 #[cfg(test)]

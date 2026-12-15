@@ -73,7 +73,12 @@ pub struct DecisionAnswer {
 /// What the tools may do to the desktop. Implemented by the binary.
 pub trait DesktopControl: Send + Sync {
     fn observe(&self) -> Result<Observation, String>;
-    fn run_task(&self, text: &str, mode: Option<String>, provider: Option<String>) -> Result<u64, String>;
+    fn run_task(
+        &self,
+        text: &str,
+        mode: Option<String>,
+        provider: Option<String>,
+    ) -> Result<u64, String>;
     fn task_status(&self, id: u64) -> Result<TaskState, String>;
     fn tasks(&self) -> Result<Vec<TaskState>, String>;
     fn act(&self, lines: &[String]) -> Result<Vec<String>, String>;
@@ -189,7 +194,13 @@ impl Mcp {
     pub fn handle_message(&self, raw: &str) -> Option<Value> {
         let msg: Value = match serde_json::from_str(raw) {
             Ok(v) => v,
-            Err(e) => return Some(error_response(Value::Null, -32700, &format!("parse error: {e}"))),
+            Err(e) => {
+                return Some(error_response(
+                    Value::Null,
+                    -32700,
+                    &format!("parse error: {e}"),
+                ))
+            }
         };
         self.handle(&msg)
     }
@@ -197,7 +208,10 @@ impl Mcp {
     /// Handle one parsed JSON-RPC message.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id").cloned();
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         // Notifications (no id) get no reply.
         let is_notification = id.is_none();
         if is_notification {
@@ -217,16 +231,32 @@ impl Mcp {
             "ping" => Some(ok_response(id, json!({}))),
             "tools/list" => Some(ok_response(id, json!({ "tools": tool_definitions() }))),
             "tools/call" => Some(self.call_tool(id, &params)),
-            other => Some(error_response(id, -32601, &format!("method not found: {other}"))),
+            other => Some(error_response(
+                id,
+                -32601,
+                &format!("method not found: {other}"),
+            )),
         }
     }
 
     fn call_tool(&self, id: Value, params: &Value) -> Value {
-        let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         match self.dispatch_tool(name, &args) {
-            Ok(text) => ok_response(id, json!({ "content": [{ "type": "text", "text": text }], "isError": false })),
-            Err(e) => ok_response(id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+            Ok(text) => ok_response(
+                id,
+                json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+            ),
+            Err(e) => ok_response(
+                id,
+                json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+            ),
         }
     }
 
@@ -238,9 +268,15 @@ impl Mcp {
                 Ok(serde_json::to_string_pretty(&obs).unwrap_or_default())
             }
             "windfall_run_task" => {
-                let text = args.get("text").and_then(Value::as_str).ok_or("missing text")?;
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or("missing text")?;
                 let mode = args.get("mode").and_then(Value::as_str).map(str::to_string);
-                let provider = args.get("provider").and_then(Value::as_str).map(str::to_string);
+                let provider = args
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 let id = c.run_task(text, mode, provider)?;
                 Ok(format!("started task {id}"))
             }
@@ -257,7 +293,12 @@ impl Mcp {
                 let lines: Vec<String> = args
                     .get("lines")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if lines.is_empty() || lines.len() > 12 {
                     return Err("lines must have 1..12 entries".into());
@@ -281,7 +322,10 @@ impl Mcp {
                 Ok("stopped".into())
             }
             "windfall_set_mode" => {
-                let mode = args.get("mode").and_then(Value::as_str).ok_or("missing mode")?;
+                let mode = args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .ok_or("missing mode")?;
                 Ok(c.set_mode(mode)?)
             }
             other => Err(format!("unknown tool {other}")),
@@ -321,14 +365,27 @@ pub mod tests {
                 elements: vec!["#1 Button \"Save\" @10,10".into()],
             })
         }
-        fn run_task(&self, _text: &str, _mode: Option<String>, _provider: Option<String>) -> Result<u64, String> {
+        fn run_task(
+            &self,
+            _text: &str,
+            _mode: Option<String>,
+            _provider: Option<String>,
+        ) -> Result<u64, String> {
             Ok(7)
         }
         fn task_status(&self, id: u64) -> Result<TaskState, String> {
-            Ok(TaskState { id, status: "done".into(), summary: "finished".into() })
+            Ok(TaskState {
+                id,
+                status: "done".into(),
+                summary: "finished".into(),
+            })
         }
         fn tasks(&self) -> Result<Vec<TaskState>, String> {
-            Ok(vec![TaskState { id: 7, status: "done".into(), summary: "finished".into() }])
+            Ok(vec![TaskState {
+                id: 7,
+                status: "done".into(),
+                summary: "finished".into(),
+            }])
         }
         fn act(&self, lines: &[String]) -> Result<Vec<String>, String> {
             self.acted.lock().push(lines.to_vec());
@@ -345,7 +402,12 @@ pub mod tests {
         fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String> {
             Ok(questions
                 .iter()
-                .map(|q| DecisionAnswer { name: q.name.clone(), probability: Some(0.9), choice: None, score: None })
+                .map(|q| DecisionAnswer {
+                    name: q.name.clone(),
+                    probability: Some(0.9),
+                    choice: None,
+                    score: None,
+                })
                 .collect())
         }
     }
@@ -375,10 +437,18 @@ pub mod tests {
     #[test]
     fn tools_list_includes_every_tool() {
         let (mcp, _) = server();
-        let resp = mcp.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        let resp = mcp
+            .handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        for want in ["windfall_observe", "windfall_run_task", "windfall_act", "windfall_stop", "windfall_set_mode"] {
+        for want in [
+            "windfall_observe",
+            "windfall_run_task",
+            "windfall_act",
+            "windfall_stop",
+            "windfall_set_mode",
+        ] {
             assert!(names.contains(&want), "missing {want}");
         }
     }
@@ -422,7 +492,9 @@ pub mod tests {
     #[test]
     fn unknown_method_is_an_error() {
         let (mcp, _) = server();
-        let resp = mcp.handle(&json!({"jsonrpc":"2.0","id":7,"method":"nope"})).unwrap();
+        let resp = mcp
+            .handle(&json!({"jsonrpc":"2.0","id":7,"method":"nope"}))
+            .unwrap();
         assert_eq!(resp["error"]["code"], -32601);
     }
 

@@ -4,8 +4,8 @@
 //! and the executor (is this still the same app?). Process identity is
 //! (pid, creation time): a recycled pid is a different app.
 
-use serde::{Deserialize, Serialize};
 use crate::types::Rect;
+use serde::{Deserialize, Serialize};
 
 /// One visible top-level window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,15 +32,17 @@ pub struct ProcessIdentity {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-    use windows::Win32::System::ProcessStatus::GetModuleBaseNameW;
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
-        QueryFullProcessImageNameW,
-    };
     use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::System::ProcessStatus::GetModuleBaseNameW;
     use windows::Win32::System::Threading::GetProcessTimes;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
         IsIconic, IsWindowVisible,
@@ -59,7 +61,14 @@ mod imp {
             let mut buf = [0u16; 1024];
             let mut len = buf.len() as u32;
             let mut name = String::new();
-            if QueryFullProcessImageNameW(handle, windows::Win32::System::Threading::PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+            if QueryFullProcessImageNameW(
+                handle,
+                windows::Win32::System::Threading::PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+            {
                 let full = String::from_utf16_lossy(&buf[..len as usize]);
                 name = full
                     .rsplit(['\\', '/'])
@@ -81,7 +90,8 @@ mod imp {
             let mut exited = FILETIME::default();
             let mut kernel = FILETIME::default();
             let mut user = FILETIME::default();
-            let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+            let ok =
+                GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
             let _ = CloseHandle(handle);
             if !ok {
                 return None;
@@ -103,13 +113,19 @@ mod imp {
         // SAFETY: EnumWindows calls the callback synchronously; the pointer
         // to `out` outlives the call.
         unsafe {
-            let _ = EnumWindows(Some(enum_proc), windows::Win32::Foundation::LPARAM(out_ptr as isize));
+            let _ = EnumWindows(
+                Some(enum_proc),
+                windows::Win32::Foundation::LPARAM(out_ptr as isize),
+            );
         }
         out.sort_by_key(|w| (w.rect.y, w.rect.x));
         out
     }
 
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::BOOL {
+    unsafe extern "system" fn enum_proc(
+        hwnd: HWND,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::BOOL {
         let out = &mut *(lparam.0 as *mut Vec<WindowInfo>);
         if let Some(info) = window_info(hwnd) {
             out.push(info);
@@ -124,7 +140,10 @@ mod imp {
             }
             // Cloaked windows (other virtual desktops, UWP ghosts) are not on screen.
             let mut cloaked = 0u32;
-            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0 {
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4)
+                .is_ok()
+                && cloaked != 0
+            {
                 return None;
             }
             let mut pid = 0u32;
@@ -135,10 +154,22 @@ mod imp {
             // Extended frame bounds are what the user sees; fall back to the
             // plain window rect for apps that do not report them.
             let mut rect = RECT::default();
-            if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut rect as *mut RECT).cast(), 4).is_err() {
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&mut rect as *mut RECT).cast(),
+                4,
+            )
+            .is_err()
+            {
                 let _ = GetWindowRect(hwnd, &mut rect);
             }
-            let r = Rect::new(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+            let r = Rect::new(
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
             if r.is_empty() {
                 return None;
             }
@@ -166,13 +197,20 @@ mod imp {
     }
 
     pub fn windows_of_process(pid: u32) -> Vec<WindowInfo> {
-        list_windows().into_iter().filter(|w| w.pid == pid).collect()
+        list_windows()
+            .into_iter()
+            .filter(|w| w.pid == pid)
+            .collect()
     }
 
     /// Find the process whose exe name matches (e.g. "notepad"), topmost first.
     pub fn topmost_app(exe: &str) -> Option<WindowInfo> {
         let needle = exe.trim().to_ascii_lowercase();
-        let needle = if needle.ends_with(".exe") { needle } else { format!("{needle}.exe") };
+        let needle = if needle.ends_with(".exe") {
+            needle
+        } else {
+            format!("{needle}.exe")
+        };
         let mut wins: Vec<WindowInfo> = list_windows()
             .into_iter()
             .filter(|w| w.exe == needle || w.exe.starts_with(&needle))

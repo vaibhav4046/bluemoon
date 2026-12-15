@@ -76,10 +76,15 @@ mod imp {
     impl WgcCapture {
         /// Capture the monitor containing `region`.
         pub fn for_monitor(region: Rect) -> Result<Self, WgcError> {
+            use windows::Win32::Foundation::RECT;
             use windows::Win32::Graphics::Gdi::MonitorFromRect;
             use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
-            use windows::Win32::Foundation::RECT;
-            let r = RECT { left: region.x, top: region.y, right: region.x + region.width, bottom: region.y + region.height };
+            let r = RECT {
+                left: region.x,
+                top: region.y,
+                right: region.x + region.width,
+                bottom: region.y + region.height,
+            };
             // SAFETY: pure query.
             let hmon = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
             Self::new(ItemTarget::Monitor(hmon.0 as isize))
@@ -92,15 +97,15 @@ mod imp {
 
         fn new(target: ItemTarget) -> Result<Self, WgcError> {
             let com = ComGuard::init()?;
-            use windows::core::{HSTRING, Interface};
+            use windows::core::{Interface, HSTRING};
             use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
             use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
             use windows::Graphics::DirectX::DirectXPixelFormat;
             use windows::Win32::Foundation::HINSTANCE;
             use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
             use windows::Win32::Graphics::Direct3D11::{
-                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_SDK_VERSION,
+                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
             };
             use windows::Win32::Graphics::Dxgi::IDXGIDevice;
             use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -133,15 +138,20 @@ mod imp {
                 let dxgi: IDXGIDevice = device.cast().map_err(e)?;
                 let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi).map_err(e)?;
                 let graphics_device: IDirect3DDevice = inspectable.cast().map_err(e)?;
-                let interop: IGraphicsCaptureItemInterop =
-                    RoGetActivationFactory(&HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureItem"))
-                        .map_err(e)?;
+                let interop: IGraphicsCaptureItemInterop = RoGetActivationFactory(&HSTRING::from(
+                    "Windows.Graphics.Capture.GraphicsCaptureItem",
+                ))
+                .map_err(e)?;
                 let item: GraphicsCaptureItem = match target {
                     ItemTarget::Monitor(hmon) => interop
-                        .CreateForMonitor(windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void))
+                        .CreateForMonitor(windows::Win32::Graphics::Gdi::HMONITOR(
+                            hmon as *mut core::ffi::c_void,
+                        ))
                         .map_err(e)?,
                     ItemTarget::Window(hwnd) => interop
-                        .CreateForWindow(windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void))
+                        .CreateForWindow(windows::Win32::Foundation::HWND(
+                            hwnd as *mut core::ffi::c_void,
+                        ))
                         .map_err(e)?,
                 };
                 (graphics_device, item)
@@ -179,10 +189,11 @@ mod imp {
 
         /// Wait for the next frame and copy it to CPU pixels (BGRA).
         pub fn grab(&mut self) -> Result<RawFrame, WgcError> {
-            use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
             use windows::core::Interface;
+            use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
             use windows::Win32::Graphics::Direct3D11::{
-                ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+                ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_STAGING,
             };
 
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
@@ -220,7 +231,8 @@ mod imp {
                     .map_err(|err| WgcError::D3d(err.to_string()))?;
                 let staging = staging.ok_or_else(|| WgcError::D3d("no staging texture".into()))?;
                 self.context.CopyResource(&staging, &texture);
-                let mut mapped = windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
+                let mut mapped =
+                    windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
                 self.context
                     .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                     .map_err(|err| WgcError::D3d(err.to_string()))?;

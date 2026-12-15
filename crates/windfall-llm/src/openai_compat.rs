@@ -25,12 +25,11 @@ pub fn chat_body(model: &str, req: &ChatRequest, stream: bool) -> Value {
     // Images travel with the last user message, as content parts.
     let mut messages = messages;
     if !req.images.is_empty() {
-        if let Some(last_user) = messages
-            .iter_mut()
-            .rev()
-            .find(|m| m["role"] == "user")
-        {
-            let text = last_user["content"].as_str().unwrap_or_default().to_string();
+        if let Some(last_user) = messages.iter_mut().rev().find(|m| m["role"] == "user") {
+            let text = last_user["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let mut parts = vec![json!({"type": "text", "text": text})];
             for img in &req.images {
                 parts.push(json!({
@@ -62,7 +61,9 @@ pub fn delta(data: &str) -> Option<String> {
         return None;
     }
     let v: Value = serde_json::from_str(data).ok()?;
-    v["choices"][0]["delta"]["content"].as_str().map(|s| s.to_string())
+    v["choices"][0]["delta"]["content"]
+        .as_str()
+        .map(|s| s.to_string())
 }
 
 /// A provider speaking the OpenAI Chat Completions dialect.
@@ -101,9 +102,16 @@ impl ModelProvider for OpenAiCompat {
 
     fn stream<'a>(&'a self, request: ChatRequest) -> ItemStream<'a, Result<String, ProviderError>> {
         let (tx, rx) = mpsc::channel::<Result<String, ProviderError>>(64);
-        let model = self.name.split_once(':').map(|(_, m)| m.to_string()).unwrap_or_default();
+        let model = self
+            .name
+            .split_once(':')
+            .map(|(_, m)| m.to_string())
+            .unwrap_or_default();
         let url = format!("{}/chat/completions", self.base_url);
-        let mut req = self.client.post(&url).json(&chat_body(&model, &request, true));
+        let mut req = self
+            .client
+            .post(&url)
+            .json(&chat_body(&model, &request, true));
         if let Some(key) = &self.key {
             req = req.bearer_auth(key);
         }
@@ -114,7 +122,9 @@ impl ModelProvider for OpenAiCompat {
         tokio::spawn(async move {
             crate::http::http_stream(req, tx, delta).await;
         });
-        Box::pin(stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+        Box::pin(stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }))
     }
 }
 
@@ -127,8 +137,14 @@ mod tests {
     fn body_has_messages_and_stream_flag() {
         let req = ChatRequest {
             messages: vec![
-                Message { role: Role::System, content: "you are windfall".into() },
-                Message { role: Role::User, content: "open notepad".into() },
+                Message {
+                    role: Role::System,
+                    content: "you are windfall".into(),
+                },
+                Message {
+                    role: Role::User,
+                    content: "open notepad".into(),
+                },
             ],
             images: vec![],
             max_tokens: 300,
@@ -145,9 +161,18 @@ mod tests {
     fn images_attach_to_last_user_message() {
         let req = ChatRequest {
             messages: vec![
-                Message { role: Role::User, content: "first".into() },
-                Message { role: Role::Assistant, content: "ok".into() },
-                Message { role: Role::User, content: "look".into() },
+                Message {
+                    role: Role::User,
+                    content: "first".into(),
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: "ok".into(),
+                },
+                Message {
+                    role: Role::User,
+                    content: "look".into(),
+                },
             ],
             images: vec![ImageAttachment::new(vec![0xFF, 0xD8])],
             max_tokens: 0,
@@ -156,7 +181,10 @@ mod tests {
         let last = &body["messages"][2]["content"];
         assert!(last.is_array());
         assert_eq!(last[0]["text"], "look");
-        assert!(last[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
+        assert!(last[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
         // The first user message is untouched.
         assert_eq!(body["messages"][0]["content"], "first");
     }

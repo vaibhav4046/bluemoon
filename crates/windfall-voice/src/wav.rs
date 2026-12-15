@@ -57,7 +57,10 @@ pub fn read_wav_bytes(bytes: &[u8]) -> Result<(Vec<i16>, u32), WavError> {
     let frames = data.len() / 2 / channels;
     let expected = frames * channels * 2;
     if data.len() < expected {
-        return Err(WavError::Truncated { expected, found: data.len() });
+        return Err(WavError::Truncated {
+            expected,
+            found: data.len(),
+        });
     }
     let mut out = Vec::with_capacity(frames);
     for i in 0..frames {
@@ -158,6 +161,9 @@ mod tests {
     fn refuses_float_format() {
         let mut wav = write_wav_bytes(&[1], 8000);
         wav[20..22].copy_from_slice(&3u16.to_le_bytes()); // IEEE float
-        assert!(matches!(read_wav_bytes(&wav), Err(WavError::Unsupported(3))));
+        assert!(matches!(
+            read_wav_bytes(&wav),
+            Err(WavError::Unsupported(3))
+        ));
     }
 }

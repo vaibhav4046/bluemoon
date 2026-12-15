@@ -42,8 +42,15 @@ impl MicCapture {
             .name("windfall-mic".into())
             .spawn(move || mic_thread(tx, stop_thread, ready_tx))
             .map_err(|e| e.to_string())?;
-        let rate = ready_rx.recv_timeout(std::time::Duration::from_secs(5)).map_err(|_| "mic did not start".to_string())??;
-        Ok(Self { stop, rx, rate, join: Some(join) })
+        let rate = ready_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| "mic did not start".to_string())??;
+        Ok(Self {
+            stop,
+            rx,
+            rate,
+            join: Some(join),
+        })
     }
 
     /// Sample rate of the captured audio.
@@ -70,7 +77,11 @@ impl Drop for MicCapture {
     }
 }
 
-fn mic_thread(tx: crossbeam_channel::Sender<Vec<i16>>, stop: Arc<AtomicBool>, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
+fn mic_thread(
+    tx: crossbeam_channel::Sender<Vec<i16>>,
+    stop: Arc<AtomicBool>,
+    ready: std::sync::mpsc::Sender<Result<u32, String>>,
+) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
 

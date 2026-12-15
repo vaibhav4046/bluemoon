@@ -12,17 +12,33 @@ use windfall_core::types::MouseButton;
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputOp {
     /// Move the pointer to absolute virtual-desktop coordinates.
-    Move { x: f64, y: f64 },
-    MouseDown { button: MouseButton },
-    MouseUp { button: MouseButton },
+    Move {
+        x: f64,
+        y: f64,
+    },
+    MouseDown {
+        button: MouseButton,
+    },
+    MouseUp {
+        button: MouseButton,
+    },
     /// Scroll in notches; positive dy scrolls down, positive dx right.
-    Wheel { dx: i32, dy: i32 },
-    KeyDown { key: String },
-    KeyUp { key: String },
+    Wheel {
+        dx: i32,
+        dy: i32,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
     /// One character typed as unicode (never through the keyboard layout).
     Unicode(char),
     /// Let the desktop breathe between events.
-    Sleep { ms: u64 },
+    Sleep {
+        ms: u64,
+    },
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -61,7 +77,11 @@ impl Held {
 
     /// Every held thing, buttons first - what a nack message reports.
     pub fn names(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.buttons.iter().map(|b| format!("mouse_{}", b.as_str())).collect();
+        let mut out: Vec<String> = self
+            .buttons
+            .iter()
+            .map(|b| format!("mouse_{}", b.as_str()))
+            .collect();
         out.extend(self.keys.iter().cloned());
         out
     }
@@ -102,7 +122,11 @@ impl Held {
 
 /// Plan one command. `held` carries holds across commands and is updated
 /// exactly as the plan would perform it.
-pub fn plan(cmd: &Command, held: &mut Held, pointer: &mut Option<(f64, f64)>) -> Result<Vec<InputOp>, PlanError> {
+pub fn plan(
+    cmd: &Command,
+    held: &mut Held,
+    pointer: &mut Option<(f64, f64)>,
+) -> Result<Vec<InputOp>, PlanError> {
     let mut ops = Vec::new();
     let goto = |ops: &mut Vec<InputOp>, x: f64, y: f64, pointer: &mut Option<(f64, f64)>| {
         ops.push(InputOp::Move { x, y });
@@ -110,7 +134,12 @@ pub fn plan(cmd: &Command, held: &mut Held, pointer: &mut Option<(f64, f64)>) ->
     };
     match cmd {
         Command::Move { x, y } => goto(&mut ops, *x, *y, pointer),
-        Command::Click { x, y, button, count } => {
+        Command::Click {
+            x,
+            y,
+            button,
+            count,
+        } => {
             let b = parse_button(button)?;
             goto(&mut ops, *x, *y, pointer);
             for _ in 0..(*count).clamp(1, 3) {
@@ -121,15 +150,23 @@ pub fn plan(cmd: &Command, held: &mut Held, pointer: &mut Option<(f64, f64)>) ->
         Command::Double { x, y } => {
             goto(&mut ops, *x, *y, pointer);
             for _ in 0..2 {
-                ops.push(InputOp::MouseDown { button: MouseButton::Left });
-                ops.push(InputOp::MouseUp { button: MouseButton::Left });
+                ops.push(InputOp::MouseDown {
+                    button: MouseButton::Left,
+                });
+                ops.push(InputOp::MouseUp {
+                    button: MouseButton::Left,
+                });
             }
         }
         Command::Drag { x1, y1, x2, y2 } => {
             goto(&mut ops, *x1, *y1, pointer);
-            ops.push(InputOp::MouseDown { button: MouseButton::Left });
+            ops.push(InputOp::MouseDown {
+                button: MouseButton::Left,
+            });
             ops.push(InputOp::Move { x: *x2, y: *y2 });
-            ops.push(InputOp::MouseUp { button: MouseButton::Left });
+            ops.push(InputOp::MouseUp {
+                button: MouseButton::Left,
+            });
             *pointer = Some((*x2, *y2));
         }
         Command::Scroll { x, y, dx, dy } => {
@@ -150,8 +187,12 @@ pub fn plan(cmd: &Command, held: &mut Held, pointer: &mut Option<(f64, f64)>) ->
         Command::Type { text } | Command::TypeInto { text, .. } => {
             for ch in text.chars() {
                 if ch == '\n' {
-                    ops.push(InputOp::KeyDown { key: "return".into() });
-                    ops.push(InputOp::KeyUp { key: "return".into() });
+                    ops.push(InputOp::KeyDown {
+                        key: "return".into(),
+                    });
+                    ops.push(InputOp::KeyUp {
+                        key: "return".into(),
+                    });
                 } else {
                     ops.push(InputOp::Unicode(ch));
                 }
@@ -211,21 +252,50 @@ mod tests {
     #[test]
     fn click_moves_then_presses() {
         let (mut held, mut p) = (Held::new(), None);
-        let ops = run(Command::Click { x: 10.0, y: 20.0, button: "right".into(), count: 2 }, &mut held, &mut p);
-        assert_eq!(ops, vec![
-            InputOp::Move { x: 10.0, y: 20.0 },
-            InputOp::MouseDown { button: MouseButton::Right },
-            InputOp::MouseUp { button: MouseButton::Right },
-            InputOp::MouseDown { button: MouseButton::Right },
-            InputOp::MouseUp { button: MouseButton::Right },
-        ]);
+        let ops = run(
+            Command::Click {
+                x: 10.0,
+                y: 20.0,
+                button: "right".into(),
+                count: 2,
+            },
+            &mut held,
+            &mut p,
+        );
+        assert_eq!(
+            ops,
+            vec![
+                InputOp::Move { x: 10.0, y: 20.0 },
+                InputOp::MouseDown {
+                    button: MouseButton::Right
+                },
+                InputOp::MouseUp {
+                    button: MouseButton::Right
+                },
+                InputOp::MouseDown {
+                    button: MouseButton::Right
+                },
+                InputOp::MouseUp {
+                    button: MouseButton::Right
+                },
+            ]
+        );
         assert_eq!(p, Some((10.0, 20.0)));
     }
 
     #[test]
     fn drag_hits_both_points() {
         let (mut held, mut p) = (Held::new(), None);
-        let ops = run(Command::Drag { x1: 1.0, y1: 2.0, x2: 30.0, y2: 40.0 }, &mut held, &mut p);
+        let ops = run(
+            Command::Drag {
+                x1: 1.0,
+                y1: 2.0,
+                x2: 30.0,
+                y2: 40.0,
+            },
+            &mut held,
+            &mut p,
+        );
         assert_eq!(ops[0], InputOp::Move { x: 1.0, y: 2.0 });
         assert_eq!(ops[2], InputOp::Move { x: 30.0, y: 40.0 });
         assert!(matches!(ops[1], InputOp::MouseDown { .. }));
@@ -235,54 +305,121 @@ mod tests {
     #[test]
     fn type_is_unicode_per_char_and_newline_is_return() {
         let (mut held, mut p) = (Held::new(), None);
-        let ops = run(Command::Type { text: "aé\n".into() }, &mut held, &mut p);
-        assert_eq!(ops, vec![
-            InputOp::Unicode('a'),
-            InputOp::Unicode('é'),
-            InputOp::KeyDown { key: "return".into() },
-            InputOp::KeyUp { key: "return".into() },
-        ]);
+        let ops = run(
+            Command::Type {
+                text: "aé\n".into(),
+            },
+            &mut held,
+            &mut p,
+        );
+        assert_eq!(
+            ops,
+            vec![
+                InputOp::Unicode('a'),
+                InputOp::Unicode('é'),
+                InputOp::KeyDown {
+                    key: "return".into()
+                },
+                InputOp::KeyUp {
+                    key: "return".into()
+                },
+            ]
+        );
     }
 
     #[test]
     fn press_combo_goes_down_in_order_up_in_reverse() {
         let (mut held, mut p) = (Held::new(), None);
-        let ops = run(Command::Press { keys: vec!["ctrl".into(), "shift".into(), "s".into()] }, &mut held, &mut p);
-        assert_eq!(ops, vec![
-            InputOp::KeyDown { key: "control".into() },
-            InputOp::KeyDown { key: "shift".into() },
-            InputOp::KeyDown { key: "s".into() },
-            InputOp::KeyUp { key: "s".into() },
-            InputOp::KeyUp { key: "shift".into() },
-            InputOp::KeyUp { key: "control".into() },
-        ]);
+        let ops = run(
+            Command::Press {
+                keys: vec!["ctrl".into(), "shift".into(), "s".into()],
+            },
+            &mut held,
+            &mut p,
+        );
+        assert_eq!(
+            ops,
+            vec![
+                InputOp::KeyDown {
+                    key: "control".into()
+                },
+                InputOp::KeyDown {
+                    key: "shift".into()
+                },
+                InputOp::KeyDown { key: "s".into() },
+                InputOp::KeyUp { key: "s".into() },
+                InputOp::KeyUp {
+                    key: "shift".into()
+                },
+                InputOp::KeyUp {
+                    key: "control".into()
+                },
+            ]
+        );
     }
 
     #[test]
     fn holds_accumulate_and_release() {
         let (mut held, mut p) = (Held::new(), None);
-        run(Command::Hold { key: "shift".into() }, &mut held, &mut p);
-        run(Command::HoldMouse { button: "left".into() }, &mut held, &mut p);
-        assert_eq!(held.names(), vec!["mouse_left".to_string(), "shift".to_string()]);
+        run(
+            Command::Hold {
+                key: "shift".into(),
+            },
+            &mut held,
+            &mut p,
+        );
+        run(
+            Command::HoldMouse {
+                button: "left".into(),
+            },
+            &mut held,
+            &mut p,
+        );
+        assert_eq!(
+            held.names(),
+            vec!["mouse_left".to_string(), "shift".to_string()]
+        );
         let ops = run(Command::Release { key: "all".into() }, &mut held, &mut p);
-        assert_eq!(ops, vec![
-            InputOp::MouseUp { button: MouseButton::Left },
-            InputOp::KeyUp { key: "shift".into() },
-        ]);
+        assert_eq!(
+            ops,
+            vec![
+                InputOp::MouseUp {
+                    button: MouseButton::Left
+                },
+                InputOp::KeyUp {
+                    key: "shift".into()
+                },
+            ]
+        );
         assert!(held.is_empty());
     }
 
     #[test]
     fn release_of_unheld_key_is_an_error() {
         let (mut held, mut p) = (Held::new(), None);
-        assert_eq!(plan(&Command::Release { key: "shift".into() }, &mut held, &mut p), Err(PlanError::Unheld("shift".into())));
+        assert_eq!(
+            plan(
+                &Command::Release {
+                    key: "shift".into()
+                },
+                &mut held,
+                &mut p
+            ),
+            Err(PlanError::Unheld("shift".into()))
+        );
     }
 
     #[test]
     fn unknown_key_is_an_error() {
         let (mut held, mut p) = (Held::new(), None);
         assert_eq!(
-            plan(&Command::Press { keys: vec!["fn".into()] }, &mut held, &mut p),
+            plan(
+                &Command::Press {
+                    keys: vec!["fn".into()]
+                },
+                &mut held,
+                &mut p
+            ),
             Err(PlanError::BadKey("fn".into()))
         );
     }
@@ -290,13 +427,19 @@ mod tests {
     #[test]
     fn non_input_commands_are_refused() {
         let (mut held, mut p) = (Held::new(), None);
-        assert!(matches!(plan(&Command::Say { text: "x".into() }, &mut held, &mut p), Err(PlanError::NotInput(_))));
+        assert!(matches!(
+            plan(&Command::Say { text: "x".into() }, &mut held, &mut p),
+            Err(PlanError::NotInput(_))
+        ));
     }
 
     #[test]
     fn wait_becomes_sleep() {
         let (mut held, mut p) = (Held::new(), None);
-        assert_eq!(run(Command::Wait { ms: 40 }, &mut held, &mut p), vec![InputOp::Sleep { ms: 40 }]);
+        assert_eq!(
+            run(Command::Wait { ms: 40 }, &mut held, &mut p),
+            vec![InputOp::Sleep { ms: 40 }]
+        );
     }
 
     #[test]
@@ -306,8 +449,23 @@ mod tests {
         held.press_key("control");
         held.press_button(MouseButton::Left);
         let ops = held.release_all_ops();
-        assert_eq!(ops[0], InputOp::MouseUp { button: MouseButton::Left });
-        assert_eq!(ops[1], InputOp::KeyUp { key: "control".into() });
-        assert_eq!(ops[2], InputOp::KeyUp { key: "shift".into() });
+        assert_eq!(
+            ops[0],
+            InputOp::MouseUp {
+                button: MouseButton::Left
+            }
+        );
+        assert_eq!(
+            ops[1],
+            InputOp::KeyUp {
+                key: "control".into()
+            }
+        );
+        assert_eq!(
+            ops[2],
+            InputOp::KeyUp {
+                key: "shift".into()
+            }
+        );
     }
 }

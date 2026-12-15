@@ -1,8 +1,8 @@
 //! Key scrubbing for provider errors: a key echoed back in an HTTP error body
 //! must never reach a log or the UI.
 
-use std::sync::LazyLock;
 use regex::Regex;
+use std::sync::LazyLock;
 
 /// Token shapes that are secrets whatever their source.
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -21,7 +21,8 @@ pub fn scrub(text: &str) -> String {
     let mut out = SHAPES.replace_all(text, "[redacted]").into_owned();
     // Also scrub any environment key we can see, in case its shape is custom.
     for (name, value) in std::env::vars() {
-        let looks_key = name.ends_with("_API_KEY") || name.ends_with("_KEY") || name.ends_with("_TOKEN");
+        let looks_key =
+            name.ends_with("_API_KEY") || name.ends_with("_KEY") || name.ends_with("_TOKEN");
         if looks_key && value.len() >= 8 && out.contains(&value) {
             out = out.replace(&value, "[redacted]");
         }
