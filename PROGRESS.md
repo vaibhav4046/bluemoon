@@ -78,9 +78,11 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
 - [~] UIA cost still grows with the target app's tree (998 ms on a huge
   foreground window).
-- [~] The FixtureApp E2E covers UIA press + password privacy + cursor
-  stillness; capture masking and hooks are covered by their own tests, not one
-  combined live harness.
+- [x] Combined E2E harness (`crates/windfall-cli/tests/e2e_fixture.rs`): a real
+  Win32 fixture window on a pumped thread, a mock SSE model over loopback HTTP,
+  real WGC capture of its region, the real UIA tree, the safety gate and the
+  background executor - one run presses the fixture button (WM_COMMAND fired)
+  and the pointer never moves. Passes in ~11 s.
 - [ ] System tray, native companion orb animation, MSI packaging, signed
   releases.
 
@@ -89,6 +91,6 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 1. Wire Live mode into the brain (realtime audio in, tool calls out).
 2. Overlay: animated state transitions, hit-testable pill and modal.
 3. Tray icon + single-instance daemon.
-4. Combined E2E harness (FixtureApp with canary password driving the release
-   binary).
+4. Extend the combined harness: canary password field, hook preemption, and
+   the release binary.
 5. Tune UIA further (per-window cache keyed by frame seq).

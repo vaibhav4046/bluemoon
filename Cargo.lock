@@ -2537,6 +2537,7 @@ dependencies = [
  "windfall-safety",
  "windfall-uia",
  "windfall-voice",
+ "windows 0.58.0",
 ]
 
 [[package]]
