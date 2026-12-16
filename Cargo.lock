@@ -2636,7 +2636,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tokio",
  "tracing",
  "windfall-core",
  "windows 0.58.0",

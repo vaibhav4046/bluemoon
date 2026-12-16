@@ -41,7 +41,6 @@ windfall-safety = { path = "crates/windfall-safety" }
 windfall-capture = { path = "crates/windfall-capture" }
 windfall-uia = { path = "crates/windfall-uia" }
 windfall-input = { path = "crates/windfall-input" }
-windfall-overlay = { path = "crates/windfall-overlay" }
 windfall-voice = { path = "crates/windfall-voice" }
 windfall-llm = { path = "crates/windfall-llm" }
 windfall-mcp = { path = "crates/windfall-mcp" }
@@ -65,7 +64,6 @@ parking_lot = "0.12"
 crossbeam-channel = "0.5"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["cors"] }
 clap = { version = "4", features = ["derive"] }
 jpeg-encoder = "0.6"
 cpal = "0.15"
