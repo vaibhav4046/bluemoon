@@ -27,3 +27,6 @@ windows = { workspace = true, features = [
   "Win32_System_LibraryLoader",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

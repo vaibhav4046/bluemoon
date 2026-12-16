@@ -56,6 +56,8 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   ARIA / focus / reduced-motion / forced-colors audit, bundle < 150 KB,
   API integration over real JSONL fixtures, 401 without the token.
 - [x] `windfall doctor` and `windfall bench` measure this machine for real.
+- [x] UIA element-table cache in the live frame source: a table is reused for
+  400 ms for the same window, so one turn never pays the walk twice.
 
 ## Known limitations (honest list)
 
@@ -63,11 +65,13 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   injection needs `WINDFALL_REAL_INPUT=1` and a human at the desk).
 - [~] Live mode (realtime multimodal) is a provider scaffold, not wired into
   the brain loop yet.
-- [~] The overlay draws ink and text; the 7-state companion orb, status pill
-  and confirmation modal are not separate animated widgets yet (the pill and
-  modal exist in the web dashboard).
-- [~] The Direct2D overlay follows the same state colors and typography but
-  does not yet read the reduced-motion SPI setting.
+- [x] 7-state companion orb in the overlay (Idle, Listening, Thinking,
+  Working, Paused, Error, Done): state colors, ring and one-word label, drawn
+  live on the layered window; the ring only appears when Windows allows
+  animations (`SPI_GETCLIENTAREAANIMATION`).
+- [~] The overlay has no animated transitions (shimmer, trail, shake): states
+  switch instantly. The status pill and confirmation modal live in the web
+  dashboard, not the overlay yet.
 - [~] STT is HTTP-based (cloud or a local whisper server); no bundled model.
   Offline Windows TTS is not implemented yet.
 - [~] `inspect` is parsed and gated but not executed (no crop-zoom image).
@@ -83,8 +87,7 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 ## Next actions
 
 1. Wire Live mode into the brain (realtime audio in, tool calls out).
-2. Overlay: 7-state companion + hit-testable pill + modal, honoring
-   `SPI_GETCLIENTAREAANIMATION`.
+2. Overlay: animated state transitions, hit-testable pill and modal.
 3. Tray icon + single-instance daemon.
 4. Combined E2E harness (FixtureApp with canary password driving the release
    binary).

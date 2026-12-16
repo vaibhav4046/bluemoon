@@ -39,6 +39,66 @@ pub enum InkItem {
         text: String,
         color: String,
     },
+    /// The companion orb: a filled disc in the state color with a ring.
+    Orb {
+        x: f64,
+        y: f64,
+        r: f64,
+        state: CompanionState,
+    },
+}
+
+/// The companion orb's seven states (colors match `tokens.css`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionState {
+    Idle,
+    Listening,
+    Thinking,
+    Working,
+    Paused,
+    Error,
+    Done,
+}
+
+impl CompanionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompanionState::Idle => "idle",
+            CompanionState::Listening => "listening",
+            CompanionState::Thinking => "thinking",
+            CompanionState::Working => "working",
+            CompanionState::Paused => "paused",
+            CompanionState::Error => "error",
+            CompanionState::Done => "done",
+        }
+    }
+
+    /// The state color - the same hex as the corresponding token.
+    pub fn color(self) -> &'static str {
+        match self {
+            CompanionState::Idle => "#7a8497",      // --state-idle
+            CompanionState::Listening => "#4d8dff", // --state-listening
+            CompanionState::Thinking => "#a06bff",  // --state-thinking
+            CompanionState::Working => "#2dd4bf",   // --state-working
+            CompanionState::Paused => "#f59e0b",    // --state-paused
+            CompanionState::Error => "#ef4444",     // --state-danger
+            CompanionState::Done => "#22c55e",      // --state-done
+        }
+    }
+
+    /// What the state means, in one word for the pill.
+    pub fn label(self) -> &'static str {
+        match self {
+            CompanionState::Idle => "Idle",
+            CompanionState::Listening => "Listening",
+            CompanionState::Thinking => "Thinking",
+            CompanionState::Working => "Working",
+            CompanionState::Paused => "Paused",
+            CompanionState::Error => "Error",
+            CompanionState::Done => "Done",
+        }
+    }
 }
 
 impl InkItem {
@@ -64,6 +124,48 @@ impl InkItem {
             }),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod orb_tests {
+    use super::*;
+
+    #[test]
+    fn every_state_has_a_distinct_color_and_label() {
+        let states = [
+            CompanionState::Idle,
+            CompanionState::Listening,
+            CompanionState::Thinking,
+            CompanionState::Working,
+            CompanionState::Paused,
+            CompanionState::Error,
+            CompanionState::Done,
+        ];
+        let mut colors: Vec<&str> = states.iter().map(|s| s.color()).collect();
+        colors.sort();
+        colors.dedup();
+        assert_eq!(colors.len(), states.len(), "state colors must be distinct");
+        for s in states {
+            assert!(!s.label().is_empty());
+            assert!(s.color().starts_with('#'));
+        }
+    }
+
+    #[test]
+    fn orb_serializes_and_roundtrips() {
+        let item = InkItem::Orb { x: 10.0, y: 20.0, r: 6.0, state: CompanionState::Working };
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("\"kind\":\"orb\""));
+        assert!(json.contains("\"state\":\"working\""));
+        let back: InkItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(item, back);
+    }
+
+    #[test]
+    fn orb_is_not_a_board_command() {
+        // The orb comes from the session state, not from model output.
+        assert!(InkItem::from_command(&Command::Wait { ms: 10 }).is_none());
     }
 }
 

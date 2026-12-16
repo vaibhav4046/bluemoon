@@ -564,6 +564,8 @@ pub struct LiveFrames {
     uia: Option<windfall_uia::engine::UiaEngine>,
     hwnd: Option<isize>,
     last_elements: Vec<UiaElement>,
+    last_elements_at: Option<Instant>,
+    last_elements_hwnd: Option<isize>,
 }
 
 #[cfg(windows)]
@@ -578,6 +580,8 @@ impl LiveFrames {
             uia,
             hwnd,
             last_elements: Vec::new(),
+            last_elements_at: None,
+            last_elements_hwnd: None,
         }
     }
 }
@@ -594,9 +598,24 @@ impl FrameSource for LiveFrames {
     }
 
     fn elements(&mut self) -> Vec<UiaElement> {
-        if let (Some(uia), Some(hwnd)) = (&self.uia, self.hwnd) {
+        let Some(hwnd) = self.hwnd else {
+            return Vec::new();
+        };
+        // Reuse the table for a moment: a full UIA walk can take hundreds of
+        // milliseconds on large apps and the brain asks once per turn.
+        if self.last_elements_hwnd == Some(hwnd)
+            && self
+                .last_elements_at
+                .map(|t| t.elapsed().as_millis() < 400)
+                .unwrap_or(false)
+        {
+            return self.last_elements.clone();
+        }
+        if let Some(uia) = &self.uia {
             if let Ok(table) = uia.tree(hwnd, windfall_uia::tree::MAX_ELEMENTS) {
                 self.last_elements = table;
+                self.last_elements_at = Some(Instant::now());
+                self.last_elements_hwnd = Some(hwnd);
             }
         }
         self.last_elements.clone()

@@ -50,6 +50,22 @@ impl Overlay {
         }
     }
 
+    /// Replace the companion orb with `state` (top-right corner of the desktop).
+    /// The overlay shows the state color and its one-word label.
+    pub fn set_orb(&self, state: crate::ink::CompanionState) {
+        let vd = windfall_core::coord::VirtualDesktop::current();
+        let mut ink = self.ink.lock();
+        ink.retain(|i| !matches!(i, InkItem::Orb { .. }));
+        ink.push(InkItem::Orb {
+            x: f64::from(vd.origin.x + vd.width - 80),
+            y: f64::from(vd.origin.y + 80),
+            r: 10.0,
+            state,
+        });
+        drop(ink);
+        self.wake();
+    }
+
     /// Replace what is drawn.
     pub fn set_ink(&self, items: Vec<InkItem>) {
         *self.ink.lock() = items;
@@ -287,6 +303,25 @@ mod win {
         static INK: RefCell<Option<Arc<PlMutex<Vec<InkItem>>>>> = const { RefCell::new(None) };
     }
 
+    /// Whether Windows allows animations (Settings > Accessibility > Visual
+    /// effects > Animation effects). When off, states change instantly.
+    pub(super) fn animations_enabled() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let mut enabled = windows::Win32::Foundation::BOOL(1);
+        // SAFETY: the BOOL outlives the call.
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut enabled as *mut _ as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        enabled.as_bool()
+    }
+
     unsafe extern "system" fn wndproc(
         hwnd: HWND,
         msg: u32,
@@ -467,6 +502,55 @@ mod win {
                     );
                 }
             }
+            InkItem::Orb {
+                x,
+                y,
+                r,
+                state: orb,
+            } => {
+                let disc = D2D1_ELLIPSE {
+                    point: D2D1_POINT_2F {
+                        x: *x as f32,
+                        y: *y as f32,
+                    },
+                    radiusX: *r as f32,
+                    radiusY: *r as f32,
+                };
+                if let Ok(brush) = rt.CreateSolidColorBrush(&color(orb.color(), 1.0) as *const _, None) {
+                    rt.FillEllipse(&disc, &brush);
+                }
+                // A soft ring only when Windows allows animations.
+                if animations_enabled() {
+                    if let Ok(brush) = rt.CreateSolidColorBrush(&color(orb.color(), 0.4) as *const _, None) {
+                        let ring = D2D1_ELLIPSE {
+                            point: disc.point,
+                            radiusX: (*r + 5.0) as f32,
+                            radiusY: (*r + 5.0) as f32,
+                        };
+                        rt.DrawEllipse(&ring, &brush, 2.0, None);
+                    }
+                }
+                // The one-word state label under the orb.
+                if let Some(format) = &state.format {
+                    if let Ok(brush) = rt.CreateSolidColorBrush(&color(orb.color(), 1.0) as *const _, None) {
+                        let rect = D2D1_RECT_F {
+                            left: (*x - 40.0) as f32,
+                            top: (*y + *r + 6.0) as f32,
+                            right: (*x + 40.0) as f32,
+                            bottom: (*y + *r + 26.0) as f32,
+                        };
+                        let wide: Vec<u16> = orb.label().encode_utf16().collect();
+                        rt.DrawText(
+                            &wide,
+                            format,
+                            &rect,
+                            &brush,
+                            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -490,7 +574,11 @@ mod tests {
             r: 40.0,
             color: "#4285ff".into(),
         }]);
+        // The companion orb draws the same way (disc + label).
+        overlay.set_orb(crate::ink::CompanionState::Working);
         std::thread::sleep(std::time::Duration::from_millis(250));
+        overlay.set_orb(crate::ink::CompanionState::Done);
+        std::thread::sleep(std::time::Duration::from_millis(150));
         overlay.clear();
         // Dropping the overlay must close the window and join the thread.
         drop(overlay);

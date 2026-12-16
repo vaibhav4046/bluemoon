@@ -8,4 +8,4 @@ pub mod overlay;
 #[cfg(windows)]
 pub use overlay::Overlay;
 
-pub use ink::{InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
+pub use ink::{CompanionState, InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
