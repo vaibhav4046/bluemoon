@@ -1,0 +1,971 @@
+//! The embedded web dashboard: a zero-dependency single-page UI served by the
+//! local daemon, plus the JSON API over Windfall's own trace runs.
+//!
+//! Design constraints, enforced by tests in this module:
+//! - No external requests: fonts, scripts and styles are all embedded.
+//! - WCAG 2.2 AA contrast in both themes (tokens are audited mathematically).
+//! - Landmarks, `aria-live` regions, `:focus-visible`, reduced motion and
+//!   forced-colors support are present.
+//! - The whole bundle stays under 150 KB.
+//! - Mutating API routes require the bearer token.
+
+use axum::{
+    extract::{
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+        Path as UrlPath, State,
+    },
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use rust_embed::RustEmbed;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use windfall_core::config::WindfallConfig;
+use windfall_core::Mode;
+
+use crate::DesktopControl;
+
+/// The embedded UI files.
+#[derive(RustEmbed)]
+#[folder = "ui/"]
+struct Ui;
+
+/// The total embedded payload, checked against the size budget by a test.
+pub fn bundle_bytes() -> usize {
+    Ui::iter().map(|f| Ui::get(&f).map(|c| c.data.len()).unwrap_or(0)).sum()
+}
+
+/// Everything the dashboard routes need.
+pub struct DashboardState {
+    pub desktop: Arc<dyn DesktopControl>,
+    pub token: String,
+    pub runs_dir: PathBuf,
+    pub cfg: WindfallConfig,
+}
+
+/// Build the dashboard router.
+pub fn router(state: Arc<DashboardState>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/assets/{*file}", get(asset))
+        .route("/api/status", get(api_status))
+        .route("/api/config", get(api_config))
+        .route("/api/runs", get(api_runs))
+        .route("/api/replay/{id}", get(api_replay))
+        .route("/api/metrics", get(api_metrics))
+        .route("/api/notes", get(api_notes_get).post(api_notes_post))
+        .route("/api/compare", get(api_compare))
+        .route("/api/act", post(api_act))
+        .route("/api/task", post(api_task))
+        .route("/api/stop", post(api_stop))
+        .route("/api/mode", post(api_mode))
+        .route("/ws", get(ws))
+        .with_state(state)
+}
+
+// ---------------------------------------------------------------------------
+// static UI
+// ---------------------------------------------------------------------------
+
+async fn index() -> Response {
+    match Ui::get("index.html") {
+        Some(f) => Html(String::from_utf8_lossy(&f.data).into_owned()).into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "index.html missing from the bundle").into_response(),
+    }
+}
+
+async fn asset(UrlPath(file): UrlPath<String>) -> Response {
+    let Some(f) = Ui::get(&file) else {
+        return (StatusCode::NOT_FOUND, "no such asset").into_response();
+    };
+    let mime = mime_of(&file);
+    ([(header::CONTENT_TYPE, mime)], f.data).into_response()
+}
+
+/// Content type by extension (the only three kinds the bundle has).
+pub fn mime_of(file: &str) -> &'static str {
+    match file.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// auth
+// ---------------------------------------------------------------------------
+
+/// Constant-time bearer check. Every mutating route calls this first.
+pub fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some(given) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
+    let (a, b) = (given.as_bytes(), token.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn require_auth(headers: &HeaderMap, state: &DashboardState) -> Option<Response> {
+    if authorized(headers, &state.token) {
+        None
+    } else {
+        Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "missing or wrong bearer token (set it in Settings)"})),
+            )
+                .into_response(),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// status / config
+// ---------------------------------------------------------------------------
+
+/// The always-visible privacy line, in plain words.
+/// Returns (text, css category).
+pub fn disclosure(cfg: &WindfallConfig, mode: Mode, private_app: Option<&str>, active: bool) -> (String, &'static str) {
+    let planner = cfg.model.planner.as_str();
+    let (provider, model) = planner.split_once(':').unwrap_or(("custom", planner));
+    let model_short = model.split('/').next_back().unwrap_or(model);
+    if provider == "fake" || provider == "mock" {
+        return ("Demo mode (offline)".to_string(), "none");
+    }
+    if mode == Mode::Guide {
+        return ("Guide (points, never acts)".to_string(), "none");
+    }
+    if !active {
+        return ("Ready (nothing sent)".to_string(), "none");
+    }
+    if let Some(app) = private_app {
+        return (
+            format!("Private: {app} -> {} ({model_short})", title(provider)),
+            "private",
+        );
+    }
+    if matches!(provider, "ollama" | "lmstudio" | "vllm" | "llama-cpp") {
+        return (
+            format!("Local only -> {} ({model_short})", title(provider)),
+            "local",
+        );
+    }
+    (format!("Screen -> {} ({model_short})", title(provider)), "cloud")
+}
+
+fn title(s: &str) -> String {
+    match s {
+        "openrouter" => "OpenRouter".into(),
+        "openai" => "OpenAI".into(),
+        "lmstudio" => "LM Studio".into(),
+        "llama-cpp" => "llama.cpp".into(),
+        "vllm" => "vLLM".into(),
+        "xai" => "xAI".into(),
+        "azure-openai" => "Azure OpenAI".into(),
+        "deepseek" => "DeepSeek".into(),
+        "ollama" => "Ollama".into(),
+        "gemini" => "Gemini".into(),
+        "anthropic" => "Anthropic".into(),
+        "groq" => "Groq".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+async fn api_status(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    let obs = s.desktop.observe().ok();
+    let mode = obs
+        .as_ref()
+        .and_then(|o| o.mode.parse::<Mode>().ok())
+        .unwrap_or(Mode::DryRun);
+    let active = mode != Mode::DryRun;
+    let private_app = if mode == Mode::Background { Some("target app") } else { None };
+    let (text, vis) = disclosure(&s.cfg, mode, private_app, active);
+    let clocks = latest_clocks(&s.runs_dir);
+    Json(json!({
+        "label": obs.as_ref().map(|o| o.label.clone()).unwrap_or_else(|| "Idle".into()),
+        "state": if active { "working" } else { "idle" },
+        "disclosure": text,
+        "visibility": vis,
+        "mode": mode.as_str(),
+        "planner": s.cfg.model.planner,
+        "decider": s.cfg.model.decider,
+        "stt": if s.cfg.model.stt.is_empty() { Value::Null } else { json!(s.cfg.model.stt) },
+        "exclusions": s.cfg.capture.exclude_apps,
+        "clocks": clocks,
+    }))
+}
+
+async fn api_config(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    Json(json!({
+        "planner": s.cfg.model.planner,
+        "decider": s.cfg.model.decider,
+        "stt": s.cfg.model.stt,
+        "live": s.cfg.model.live,
+        "routing": s.cfg.model.routing,
+        "mode": "dry-run",
+        "exclude_apps": s.cfg.capture.exclude_apps,
+        "providers": s.cfg.providers.keys().collect::<Vec<_>>(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// runs / replay / metrics / compare (pure functions over JSONL)
+// ---------------------------------------------------------------------------
+
+/// One run directory: `runs/<id>/trace.jsonl`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RunSummary {
+    pub id: String,
+    pub events: usize,
+}
+
+/// One event ready for the replay timeline.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ReplayEvent {
+    pub seq: usize,
+    pub ts_ms: u64,
+    pub kind: String,
+    pub text: String,
+}
+
+/// A whole run.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RunDetail {
+    pub id: String,
+    pub events: Vec<ReplayEvent>,
+    /// The newest six-clock breakdown in the run.
+    pub clocks: Value,
+}
+
+/// Aggregate local metrics over every run.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct Metrics {
+    pub runs: usize,
+    pub commands: usize,
+    pub done: usize,
+    pub blocked: usize,
+    pub refused: usize,
+    pub median_ttfa_ms: Option<f64>,
+    pub p95_ttfa_ms: Option<f64>,
+}
+
+/// Per-model comparison built from real runs.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CompareGroup {
+    pub model: String,
+    pub runs: usize,
+    pub commands: usize,
+    pub blocked: usize,
+    pub median_ttfa_ms: Option<f64>,
+}
+
+fn read_jsonl(path: &Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect()
+}
+
+fn run_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.path().join("trace.jsonl").is_file())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().join("trace.jsonl")))
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0)); // newest first (ids sort by time)
+    out
+}
+
+/// Every run in the directory, newest first.
+pub fn list_runs(dir: &Path) -> Vec<RunSummary> {
+    run_dirs(dir)
+        .into_iter()
+        .map(|(id, path)| RunSummary { id, events: read_jsonl(&path).len() })
+        .collect()
+}
+
+/// Human text for one trace record.
+fn event_text(rec: &Value) -> String {
+    let kind = rec.get("kind").and_then(Value::as_str).unwrap_or("event");
+    match kind {
+        "session" => format!(
+            "task: {} [{} / {}]",
+            rec.get("task").and_then(Value::as_str).unwrap_or(""),
+            rec.get("provider").and_then(Value::as_str).unwrap_or("?"),
+            rec.get("mode").and_then(Value::as_str).unwrap_or("?")
+        ),
+        "command" => {
+            let line = rec.get("line").and_then(Value::as_str).unwrap_or("");
+            let out = rec.get("outcome").map(|o| {
+                o.get("outcome").and_then(Value::as_str).unwrap_or("").to_string()
+            }).unwrap_or_default();
+            if out.is_empty() { line.to_string() } else { format!("{line} -> {out}") }
+        }
+        "safety" => format!(
+            "{} [{}]",
+            rec.get("line").and_then(Value::as_str).unwrap_or(""),
+            rec.get("verdict").and_then(Value::as_str).unwrap_or("?")
+        ),
+        "timing" => format!(
+            "{}: total {} ms",
+            rec.get("cmd").and_then(Value::as_str).unwrap_or("?"),
+            rec.get("total_ms").and_then(Value::as_f64).map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into())
+        ),
+        other => format!("{other} {}", rec.get("message").and_then(Value::as_str).unwrap_or("")),
+    }
+}
+
+/// Load one run for replay.
+pub fn load_run(dir: &Path, id: &str) -> Option<RunDetail> {
+    // Only plain directory names: never a path.
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return None;
+    }
+    let path = dir.join(id).join("trace.jsonl");
+    let records = read_jsonl(&path);
+    if records.is_empty() && !path.is_file() {
+        return None;
+    }
+    let mut clocks = json!({});
+    let events: Vec<ReplayEvent> = records
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| {
+            if rec.get("kind").and_then(Value::as_str) == Some("timing") {
+                if let Some(c) = rec.get("clocks") {
+                    clocks = c.clone();
+                }
+            }
+            ReplayEvent {
+                seq: i + 1,
+                ts_ms: rec.get("ts_ms").and_then(Value::as_u64).unwrap_or(0),
+                kind: rec.get("kind").and_then(Value::as_str).unwrap_or("event").to_string(),
+                text: event_text(rec),
+            }
+        })
+        .collect();
+    Some(RunDetail { id: id.to_string(), events, clocks })
+}
+
+fn median_p95(mut values: Vec<f64>) -> (Option<f64>, Option<f64>) {
+    if values.is_empty() {
+        return (None, None);
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = if values.len() % 2 == 0 {
+        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
+    } else {
+        values[values.len() / 2]
+    };
+    let p95_idx = ((values.len() as f64 - 1.0) * 0.95).round() as usize;
+    (Some(median), Some(values[p95_idx.min(values.len() - 1)]))
+}
+
+/// Aggregate metrics over all runs.
+pub fn metrics(dir: &Path) -> Metrics {
+    let mut m = Metrics::default();
+    let mut ttfa = Vec::new();
+    for (_, path) in run_dirs(dir) {
+        m.runs += 1;
+        for rec in read_jsonl(&path) {
+            match rec.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "command" => {
+                    m.commands += 1;
+                    let line = rec.get("line").and_then(Value::as_str).unwrap_or("");
+                    let outcome = rec.get("outcome").and_then(|o| o.get("outcome")).and_then(Value::as_str).unwrap_or("");
+                    if line.starts_with("done") && outcome != "failed" {
+                        m.done += 1;
+                    }
+                    if outcome == "refused" {
+                        m.refused += 1;
+                    }
+                }
+                "safety" => {
+                    if rec.get("verdict").and_then(Value::as_str) == Some("block") {
+                        m.blocked += 1;
+                    }
+                }
+                "timing" => {
+                    if let Some(t) = rec.get("ttfa_ms").and_then(Value::as_f64) {
+                        ttfa.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (median, p95) = median_p95(ttfa);
+    m.median_ttfa_ms = median;
+    m.p95_ttfa_ms = p95;
+    m
+}
+
+/// The newest timing record's clocks, for the live panel.
+pub fn latest_clocks(dir: &Path) -> Value {
+    for (_, path) in run_dirs(dir) {
+        for rec in read_jsonl(&path).into_iter().rev() {
+            if rec.get("kind").and_then(Value::as_str) == Some("timing") {
+                if let Some(c) = rec.get("clocks") {
+                    return c.clone();
+                }
+            }
+        }
+    }
+    json!({})
+}
+
+/// Per-model groups from the runs' `session` records.
+pub fn compare(dir: &Path) -> Vec<CompareGroup> {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<String, (usize, usize, usize, Vec<f64>)> = BTreeMap::new();
+    for (_, path) in run_dirs(dir) {
+        let records = read_jsonl(&path);
+        let model = records
+            .iter()
+            .find(|r| r.get("kind").and_then(Value::as_str) == Some("session"))
+            .and_then(|r| r.get("provider"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let g = groups.entry(model).or_default();
+        g.0 += 1;
+        for rec in &records {
+            match rec.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "command" => g.1 += 1,
+                "safety" if rec.get("verdict").and_then(Value::as_str) == Some("block") => g.2 += 1,
+                "timing" => {
+                    if let Some(t) = rec.get("ttfa_ms").and_then(Value::as_f64) {
+                        g.3.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(model, (runs, commands, blocked, ttfa))| CompareGroup {
+            model,
+            runs,
+            commands,
+            blocked,
+            median_ttfa_ms: median_p95(ttfa).0,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// API handlers
+// ---------------------------------------------------------------------------
+
+async fn api_runs(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    Json(json!({ "runs": list_runs(&s.runs_dir) }))
+}
+
+async fn api_replay(State(s): State<Arc<DashboardState>>, UrlPath(id): UrlPath<String>) -> Response {
+    match load_run(&s.runs_dir, &id) {
+        Some(run) => Json(run).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": "no such run"}))).into_response(),
+    }
+}
+
+async fn api_metrics(State(s): State<Arc<DashboardState>>) -> Json<Metrics> {
+    Json(metrics(&s.runs_dir))
+}
+
+async fn api_compare(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    Json(json!({ "groups": compare(&s.runs_dir) }))
+}
+
+async fn api_notes_get() -> Json<Value> {
+    let notes = windfall_core::notes::AppNotes::open();
+    Json(json!({ "apps": notes.all() }))
+}
+
+async fn api_notes_post(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let app = body.get("app").and_then(Value::as_str).unwrap_or_default();
+    let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
+    let notes = windfall_core::notes::AppNotes::open();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        if let Err(e) = notes.add(app, line) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+        }
+    }
+    match notes.save() {
+        Ok(()) => Json(json!({"ok": true, "app": app})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn api_act(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let lines: Vec<String> = body
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    if lines.is_empty() || lines.len() > 12 {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "lines must have 1..12 entries"}))).into_response();
+    }
+    match s.desktop.act(&lines) {
+        Ok(results) => Json(json!({"results": results})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_task(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
+    if text.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "empty task"}))).into_response();
+    }
+    let mode = body.get("mode").and_then(Value::as_str).map(str::to_string);
+    match s.desktop.run_task(text, mode, None) {
+        Ok(id) => Json(json!({"id": id, "message": format!("task {id} started")})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_stop(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match s.desktop.stop() {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_mode(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or_default();
+    match s.desktop.set_mode(mode) {
+        Ok(message) => Json(json!({"ok": true, "message": message})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// Live updates over WebSocket: the status snapshot every 2 s.
+async fn ws(ws: WebSocketUpgrade, State(s): State<Arc<DashboardState>>) -> Response {
+    ws.on_upgrade(move |socket| ws_loop(socket, s))
+}
+
+async fn ws_loop(mut socket: WebSocket, s: Arc<DashboardState>) {
+    loop {
+        let obs = s.desktop.observe().ok();
+        let (text, vis) = disclosure(&s.cfg, Mode::DryRun, None, false);
+        let payload = json!({
+            "kind": "status",
+            "data": {
+                "label": obs.map(|o| o.label).unwrap_or_else(|| "Idle".into()),
+                "disclosure": text,
+                "visibility": vis,
+            }
+        });
+        if socket.send(WsMessage::Text(payload.to_string().into())).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// tests: contrast, HTML audit, API integration
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- contrast audit -------------------------------------------------
+
+    fn parse_hex(color: &str) -> Option<(f64, f64, f64)> {
+        let c = color.trim().trim_start_matches('#');
+        if c.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&c[0..2], 16).ok()? as f64;
+        let g = u8::from_str_radix(&c[2..4], 16).ok()? as f64;
+        let b = u8::from_str_radix(&c[4..6], 16).ok()? as f64;
+        Some((r, g, b))
+    }
+
+    fn luminance((r, g, b): (f64, f64, f64)) -> f64 {
+        let lin = |c: f64| {
+            let c = c / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    fn contrast(a: &str, b: &str) -> Option<f64> {
+        let (la, lb) = (luminance(parse_hex(a)?), luminance(parse_hex(b)?));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        Some((hi + 0.05) / (lo + 0.05))
+    }
+
+    /// All `--var: #hex` pairs of a block (CSS comments stripped first).
+    fn tokens_of(css: &str, selector: &str) -> std::collections::BTreeMap<String, String> {
+        let mut out = std::collections::BTreeMap::new();
+        let start = css.find(selector).unwrap_or_else(|| panic!("no {selector} block"));
+        let rest = &css[start..];
+        // Skip past the selector itself: the first ':' belongs to it.
+        let open = rest.find('{').unwrap_or(0) + 1;
+        let rest = &rest[open..];
+        let end = rest.find('}').unwrap_or(rest.len());
+        let block = strip_comments(&rest[..end]);
+        for decl in block.split(';') {
+            let Some((name, value)) = decl.split_once(':') else { continue };
+            let name = name.trim();
+            let value = value.trim();
+            if name.starts_with("--") && value.starts_with('#') {
+                out.insert(name.to_string(), value.to_string());
+            }
+        }
+        out
+    }
+
+    fn strip_comments(s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            match rest[start..].find("*/") {
+                Some(end) => rest = &rest[start + end + 2..],
+                None => {
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn audit_theme(name: &str, vars: &std::collections::BTreeMap<String, String>) {
+        let get = |k: &str| vars.get(k).unwrap_or_else(|| panic!("{name}: missing {k}")).clone();
+        let canvas = get("--bg-canvas");
+        let surface = get("--bg-surface");
+        // Normal text: 4.5:1 against both backgrounds it can sit on.
+        for key in ["--text-primary", "--text-secondary", "--text-muted"] {
+            for bg in [&canvas, &surface] {
+                let ratio = contrast(&get(key), bg).unwrap();
+                assert!(ratio >= 4.5, "{name}: {key} on {bg} is {ratio:.2}:1, needs 4.5");
+            }
+        }
+        // Meaningful UI (focus borders, accents, state dots): 3:1.
+        for key in ["--accent-primary", "--border-strong", "--state-danger", "--state-done", "--state-paused"] {
+            let ratio = contrast(&get(key), &canvas).unwrap();
+            assert!(ratio >= 3.0, "{name}: {key} on canvas is {ratio:.2}:1, needs 3.0");
+        }
+    }
+
+    #[test]
+    fn design_tokens_meet_wcag_aa_contrast_in_both_themes() {
+        let css = String::from_utf8_lossy(&Ui::get("tokens.css").expect("tokens.css").data).into_owned();
+        audit_theme("dark", &tokens_of(&css, ":root {"));
+        audit_theme("light", &tokens_of(&css, "[data-theme=\"light\"] {"));
+    }
+
+    // ---- HTML/ARIA/zero-CDN audit ---------------------------------------
+
+    fn ui_file(name: &str) -> String {
+        String::from_utf8_lossy(&Ui::get(name).unwrap_or_else(|| panic!("{name} missing")).data).into_owned()
+    }
+
+    #[test]
+    fn no_external_urls_anywhere_in_the_bundle() {
+        for file in ["index.html", "app.css", "app.js", "tokens.css"] {
+            let text = ui_file(file);
+            assert!(!text.contains("http://"), "{file} has an http:// reference");
+            assert!(!text.contains("https://"), "{file} has an https:// reference");
+            assert!(!text.contains("cdn."), "{file} reaches for a CDN");
+        }
+    }
+
+    #[test]
+    fn landmarks_and_aria_live_regions_exist() {
+        let html = ui_file("index.html");
+        for needle in ["<header", "<nav", "<main", "<aside", "<section", "<dialog"] {
+            assert!(html.contains(needle), "missing landmark {needle}");
+        }
+        assert!(html.contains("aria-live=\"polite\""), "no polite live region");
+        assert!(html.contains("aria-live=\"assertive\""), "no assertive live region for safety");
+        assert!(html.contains("aria-label"), "icon buttons must be labeled");
+        assert!(html.contains("role=\"tablist\""), "the mode switch needs a tablist");
+        assert!(html.contains("<label"), "form controls need labels");
+    }
+
+    #[test]
+    fn css_covers_focus_motion_and_forced_colors() {
+        let css = ui_file("app.css");
+        for needle in [
+            ":focus-visible",
+            "@media (prefers-reduced-motion: reduce)",
+            "@media (forced-colors: active)",
+            "repeat(12, minmax(0, 1fr))",
+            "max-width: 639px",
+            "max-width: 1023px",
+            "overflow-x: hidden",
+        ] {
+            assert!(css.contains(needle), "app.css is missing {needle}");
+        }
+        // Never kill the focus outline globally.
+        assert!(!css.contains("outline: none") || css.contains(":focus-visible"));
+        assert!(css.contains(":focus-visible"));
+    }
+
+    #[test]
+    fn js_uses_raf_batching_and_no_eval() {
+        let js = ui_file("app.js");
+        assert!(js.contains("requestAnimationFrame"), "updates must be batched into a frame");
+        assert!(!js.contains("eval("), "no eval");
+        assert!(!js.contains("document.write"), "no document.write");
+        assert!(js.contains("ArrowLeft"), "segmented control needs arrow-key navigation");
+    }
+
+    #[test]
+    fn bundle_stays_under_150kb() {
+        let bytes = bundle_bytes();
+        assert!(bytes > 0);
+        assert!(bytes < 150 * 1024, "bundle is {bytes} bytes, budget is 153600");
+    }
+
+    // ---- API integration over real JSONL fixtures ------------------------
+
+    fn fixture_runs() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, lines: &[&str]| {
+            let run = dir.path().join(name);
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::write(run.join("trace.jsonl"), lines.join("\n") + "\n").unwrap();
+        };
+        write("s_002", &[
+            r#"{"ts_ms":10,"session":"s_002","kind":"session","task":"open notepad","provider":"ollama:qwen2.5-vl","mode":"dry-run"}"#,
+            r#"{"ts_ms":11,"session":"s_002","kind":"command","line":"click 10 10","outcome":{"outcome":"planned"}}"#,
+            r#"{"ts_ms":12,"session":"s_002","kind":"timing","cmd":"click","clocks":{"observe":4.0,"infer":80.0,"dispatch":0.5},"total_ms":84.5,"ttfa_ms":84.5}"#,
+            r#"{"ts_ms":13,"session":"s_002","kind":"safety","line":"type \"send the email\"","verdict":"confirm","risk":1.0}"#,
+        ]);
+        write("s_001", &[
+            r#"{"ts_ms":1,"session":"s_001","kind":"session","task":"x","provider":"openrouter:anthropic/claude","mode":"dry-run"}"#,
+            r#"{"ts_ms":2,"session":"s_001","kind":"command","line":"done \"ok\"","outcome":{"outcome":"ran"}}"#,
+            r#"{"ts_ms":3,"session":"s_001","kind":"safety","line":"type \"rm -rf /\"","verdict":"block"}"#,
+            r#"{"ts_ms":4,"session":"s_001","kind":"timing","cmd":"click","clocks":{"observe":2.0,"infer":200.0,"dispatch":1.0},"total_ms":203.0,"ttfa_ms":203.0}"#,
+        ]);
+        dir
+    }
+
+    #[test]
+    fn list_and_load_runs() {
+        let dir = fixture_runs();
+        let runs = list_runs(dir.path());
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, "s_002"); // newest first
+        assert_eq!(runs[0].events, 4);
+
+        let run = load_run(dir.path(), "s_002").unwrap();
+        assert_eq!(run.events.len(), 4);
+        assert_eq!(run.events[0].seq, 1);
+        assert!(run.events[0].text.contains("open notepad"));
+        assert!(run.events[1].text.contains("click 10 10"));
+        assert_eq!(run.clocks["infer"], 80.0);
+    }
+
+    #[test]
+    fn replay_ids_can_never_escape_the_runs_dir() {
+        let dir = fixture_runs();
+        assert!(load_run(dir.path(), "..\\..\\secret").is_none());
+        assert!(load_run(dir.path(), "s_002/../../etc").is_none());
+        assert!(load_run(dir.path(), "missing").is_none());
+    }
+
+    #[test]
+    fn metrics_are_real_aggregates() {
+        let dir = fixture_runs();
+        let m = metrics(dir.path());
+        assert_eq!(m.runs, 2);
+        assert_eq!(m.commands, 2);
+        assert_eq!(m.done, 1);
+        assert_eq!(m.blocked, 1);
+        // ttfa values 84.5 and 203.0 -> median 143.75, p95 ~ 203
+        assert!((m.median_ttfa_ms.unwrap() - 143.75).abs() < 1e-6);
+        assert!((m.p95_ttfa_ms.unwrap() - 203.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compare_groups_by_model() {
+        let dir = fixture_runs();
+        let groups = compare(dir.path());
+        assert_eq!(groups.len(), 2);
+        let ollama = groups.iter().find(|g| g.model.starts_with("ollama")).unwrap();
+        assert_eq!(ollama.runs, 1);
+        assert_eq!(ollama.commands, 1);
+    }
+
+    #[test]
+    fn empty_runs_dir_is_graceful() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(list_runs(dir.path()).is_empty());
+        let m = metrics(dir.path());
+        assert_eq!(m.runs, 0);
+        assert_eq!(m.median_ttfa_ms, None);
+        assert_eq!(latest_clocks(dir.path()), json!({}));
+    }
+
+    #[test]
+    fn disclosure_is_plain_and_accurate() {
+        let mut cfg = WindfallConfig::default();
+        cfg.model.planner = "ollama:qwen2.5-vl".into();
+        assert_eq!(disclosure(&cfg, Mode::DryRun, None, false), ("Ready (nothing sent)".into(), "none"));
+        assert!(disclosure(&cfg, Mode::Background, None, true).0.starts_with("Local only -> Ollama"));
+        cfg.model.planner = "openrouter:anthropic/claude-sonnet-4.6".into();
+        let (text, vis) = disclosure(&cfg, Mode::Drive, None, true);
+        assert!(text.contains("OpenRouter"), "{text}");
+        assert_eq!(vis, "cloud");
+        cfg.model.planner = "fake:demo".into();
+        assert_eq!(disclosure(&cfg, Mode::DryRun, None, false).0, "Demo mode (offline)");
+        cfg.model.planner = "ollama:qwen2.5-vl".into();
+        assert_eq!(disclosure(&cfg, Mode::Guide, None, false).0, "Guide (points, never acts)");
+        let (text, vis) = disclosure(&cfg, Mode::Background, Some("Notepad"), true);
+        assert!(text.starts_with("Private: Notepad"), "{text}");
+        assert_eq!(vis, "private");
+    }
+
+    // ---- browser-facing HTTP behavior -----------------------------------
+
+    use crate::tests::FakeDesktop;
+
+    fn state(dir: &Path) -> Arc<DashboardState> {
+        Arc::new(DashboardState {
+            desktop: Arc::new(FakeDesktop::default()),
+            token: "test-token".into(),
+            runs_dir: dir.to_path_buf(),
+            cfg: WindfallConfig::default(),
+        })
+    }
+
+    async fn body_string(resp: Response) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn index_serves_the_ui() {
+        use tower::ServiceExt;
+        let dir = fixture_runs();
+        let app = router(state(dir.path()));
+        let resp = app.oneshot(axum::http::Request::builder().uri("/").body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_string(resp).await;
+        assert!(body.contains("<main"));
+        assert!(body.contains("app.js"));
+    }
+
+    #[tokio::test]
+    async fn assets_have_correct_types() {
+        use tower::ServiceExt;
+        let dir = fixture_runs();
+        let app = router(state(dir.path()));
+        let resp = app
+            .oneshot(axum::http::Request::builder().uri("/assets/app.css").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn mutating_routes_require_the_token() {
+        use tower::ServiceExt;
+        let dir = fixture_runs();
+        let app = router(state(dir.path()));
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/stop")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/stop")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer test-token")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn runs_and_replay_endpoints_answer_json() {
+        use tower::ServiceExt;
+        let dir = fixture_runs();
+        let app = router(state(dir.path()));
+        let resp = app
+            .clone()
+            .oneshot(axum::http::Request::builder().uri("/api/runs").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = body_string(resp).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["runs"].as_array().unwrap().len(), 2);
+
+        let resp = app
+            .oneshot(axum::http::Request::builder().uri("/api/replay/s_002").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v: Value = serde_json::from_str(&body_string(resp).await).unwrap();
+        assert_eq!(v["id"], "s_002");
+        assert!(v["events"].as_array().unwrap().len() >= 4);
+    }
+
+}

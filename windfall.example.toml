@@ -1,5 +1,8 @@
 # Windfall configuration - every model role is bring-your-own-model.
 # Docs: README.md. Check this file with `windfall doctor`.
+#
+# Four ready presets live at the bottom: Cloud Dual, 6 GB VRAM Local Single,
+# Hybrid-Local, Offline Demo. Uncomment exactly one.
 
 [model]
 # The vision model that plans. Any `provider:model`:
@@ -37,13 +40,6 @@ kind = "openai-compatible"
 base_url = "http://127.0.0.1:11434/v1"
 key_env = ""
 
-# A 6 GB VRAM local preset: one model does everything.
-# [model]
-# planner = "llama-cpp:qwen2.5-vl-7b"
-# decider = "local"
-# routing = "single"
-# max_tokens = 512
-
 [safety]
 confirm_risky = true
 block_destructive = true
@@ -69,3 +65,32 @@ token = ""
 
 [trace]
 dir = ""
+
+# ---------------------------------------------------------------------------
+# PRESET 1 - Cloud Dual: best quality, strong planner + cheap fast decider.
+# [model]
+# planner = "openrouter:anthropic/claude-sonnet-4.6"
+# decider = "openai:gpt-4.1-mini"
+# routing = "dual"
+#
+# ---------------------------------------------------------------------------
+# PRESET 2 - 6 GB VRAM Local Single: one local VLM does everything.
+# [model]
+# planner = "llama-cpp:qwen2.5-vl-7b"
+# decider = "local"
+# routing = "single"
+# max_tokens = 512
+#
+# ---------------------------------------------------------------------------
+# PRESET 3 - Hybrid-Local: local first, cloud planner only on escalation.
+# [model]
+# planner = "ollama:qwen2.5-vl"
+# decider = "local"
+# routing = "hybrid-local"
+# fallback_models = ["openrouter:anthropic/claude-sonnet-4.6"]
+#
+# ---------------------------------------------------------------------------
+# PRESET 4 - Offline Demo: no key, no network, nothing touched.
+# [model]
+# planner = "fake:demo"
+# decider = "local"

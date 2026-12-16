@@ -21,12 +21,18 @@ license = "MIT"
 repository = "https://github.com/windfall/windfall"
 authors = ["Windfall contributors"]
 
+# Development profile: no debuginfo, no incremental - keeps target\ small on
+# a tight disk and builds faster in CI.
+[profile.dev]
+debug = 0
+incremental = false
+
 # The shipping profile: one small, fast binary.
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1
+opt-level = 3
 strip = true
-panic = "abort"
 
 [workspace.dependencies]
 # Shared internal crates
@@ -52,7 +58,6 @@ tokio-util = "0.7"
 futures-util = "0.3"
 bytes = "1"
 base64 = "0.22"
-sha2 = "0.10"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
@@ -64,4 +69,5 @@ tower-http = { version = "0.6", features = ["cors"] }
 clap = { version = "4", features = ["derive"] }
 jpeg-encoder = "0.6"
 cpal = "0.15"
+rust-embed = "8"
 windows = "0.58"

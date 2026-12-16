@@ -27,6 +27,7 @@ windows = { workspace = true, features = [
   "Win32_Graphics_Dwm",
   "Win32_System_Threading",
   "Win32_System_ProcessStatus",
+  "Win32_Security_Credentials",
 ] }
 
 [dev-dependencies]

@@ -1,0 +1,144 @@
+/* Windfall design tokens.
+ * Dark is the default; [data-theme="light"] and the system preference both
+ * work. Forced-colors (Windows High Contrast) is honored by app.css.
+ * Every text/border pair is contrast-audited by a Rust test (WCAG 2.2 AA).
+ */
+
+:root {
+  /* Surface hierarchy */
+  --bg-canvas: #0b0e14;
+  --bg-surface: #12161f;
+  --bg-elevated: #1a1f2b;
+  --border-subtle: #262c3a;
+  --border-strong: #5d6880;
+
+  /* Text hierarchy */
+  --text-primary: #e8ecf4;
+  --text-secondary: #a9b3c6;
+  --text-muted: #7a8497;
+
+  /* Semantic states */
+  --accent-primary: #4d8dff;
+  --state-idle: #7a8497;
+  --state-listening: #4d8dff;
+  --state-thinking: #a06bff;
+  --state-working: #2dd4bf;
+  --state-paused: #f59e0b;
+  --state-danger: #ef4444;
+  --state-done: #22c55e;
+
+  /* Typography */
+  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+
+  /* Spacing: 4px base */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 40px;
+  --space-10: 48px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.35);
+  --shadow-3: 0 16px 48px rgb(0 0 0 / 0.45);
+
+  /* Motion */
+  --dur-fast: 120ms;
+  --dur-med: 200ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --border-subtle: #e2e6ee;
+  --border-strong: #7f889b;
+
+  --text-primary: #131722;
+  --text-secondary: #4a5468;
+  --text-muted: #5f6878;
+
+  --accent-primary: #2563eb;
+  --state-idle: #5f6878;
+  --state-listening: #2563eb;
+  --state-thinking: #7c3aed;
+  --state-working: #0d9488;
+  --state-paused: #b45309;
+  --state-danger: #dc2626;
+  --state-done: #15803d;
+
+  --shadow-1: 0 1px 2px rgb(16 24 40 / 0.08);
+  --shadow-2: 0 8px 24px rgb(16 24 40 / 0.12);
+  --shadow-3: 0 16px 48px rgb(16 24 40 / 0.16);
+
+  color-scheme: light;
+}
+
+/* Follow the system theme unless the user pinned one. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]):not([data-theme="light"]) {
+    --bg-canvas: #f7f8fa;
+    --bg-surface: #ffffff;
+    --bg-elevated: #ffffff;
+    --border-subtle: #e2e6ee;
+    --border-strong: #8a93a6;
+
+    --text-primary: #131722;
+    --text-secondary: #4a5468;
+    --text-muted: #5f6878;
+
+    --accent-primary: #2563eb;
+    --state-idle: #5f6878;
+    --state-listening: #2563eb;
+    --state-thinking: #7c3aed;
+    --state-working: #0d9488;
+    --state-paused: #b45309;
+    --state-danger: #dc2626;
+    --state-done: #15803d;
+
+    color-scheme: light;
+  }
+}
+
+/* Windows High Contrast: let the OS own colors. */
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-surface: Canvas;
+    --bg-elevated: Canvas;
+    --border-subtle: GrayText;
+    --border-strong: ButtonText;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: GrayText;
+    --accent-primary: LinkText;
+    --state-idle: GrayText;
+    --state-listening: LinkText;
+    --state-thinking: LinkText;
+    --state-working: LinkText;
+    --state-paused: Mark;
+    --state-danger: Mark;
+    --state-done: LinkText;
+  }
+}

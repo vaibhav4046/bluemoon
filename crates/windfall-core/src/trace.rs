@@ -58,6 +58,46 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The six clocks of one action, in milliseconds. `None` means "not measured
+/// this time" - never invented.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SixClocks {
+    /// Frame acquisition / screenshot latency.
+    pub observe: Option<f64>,
+    /// Network time to the model.
+    pub transport: Option<f64>,
+    /// Model inference to first action line.
+    pub infer: Option<f64>,
+    /// Posting the input.
+    pub dispatch: Option<f64>,
+    /// The app answering.
+    pub app_response: Option<f64>,
+    /// Fresh frame after the action.
+    pub feedback: Option<f64>,
+}
+
+impl SixClocks {
+    /// Sum of whatever was measured.
+    pub fn total_ms(&self) -> f64 {
+        [self.observe, self.transport, self.infer, self.dispatch, self.app_response, self.feedback]
+            .into_iter()
+            .flatten()
+            .sum()
+    }
+
+    /// The time to first action: observation + inference + dispatch.
+    pub fn ttfa_ms(&self) -> Option<f64> {
+        match (self.observe, self.infer, self.dispatch) {
+            (Some(o), Some(i), Some(d)) => Some(o + i + d),
+            _ => None,
+        }
+    }
+
+    pub fn as_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
 /// One JSONL file per session.
 #[derive(Debug)]
 pub struct TraceStore {
@@ -117,11 +157,11 @@ impl TraceStore {
         }
     }
 
-    /// Convenience for latency breakdowns: every value in milliseconds.
-    pub fn timing(&self, cmd: &str, obs: f64, inf: f64, exec: f64) {
+    /// Convenience for latency breakdowns: all six clocks, each optional.
+    pub fn timing(&self, cmd: &str, clocks: SixClocks) {
         self.record(
             "timing",
-            json!({"cmd": cmd, "obs_ms": obs, "inf_ms": inf, "exec_ms": exec}),
+            json!({"cmd": cmd, "clocks": clocks.as_json(), "total_ms": clocks.total_ms(), "ttfa_ms": clocks.ttfa_ms()}),
         );
     }
 }
@@ -164,7 +204,10 @@ mod tests {
             "command",
             serde_json::json!({"line": "type \"sk-secret123\"", "ok": true}),
         );
-        store.timing("click", 1.0, 2.0, 3.0);
+        store.timing(
+            "click",
+            SixClocks { observe: Some(1.0), infer: Some(2.0), dispatch: Some(0.5), ..Default::default() },
+        );
         let text = std::fs::read_to_string(dir.path().join("s_test").join("trace.jsonl")).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);

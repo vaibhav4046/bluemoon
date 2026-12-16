@@ -106,6 +106,24 @@ impl Confirmer for TerminalConfirmer {
     }
 }
 
+/// A fixed frame for tests that need a screenshot size.
+pub struct StaticFrame {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl FrameSource for StaticFrame {
+    fn frame(&mut self) -> Option<FrameSnapshot> {
+        Some(FrameSnapshot { jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9], width: self.width, height: self.height })
+    }
+    fn elements(&mut self) -> Vec<UiaElement> {
+        Vec::new()
+    }
+    fn hwnd(&self) -> Option<isize> {
+        None
+    }
+}
+
 /// Tuning for one run.
 #[derive(Debug, Clone)]
 pub struct BrainConfig {
@@ -172,6 +190,7 @@ pub struct Brain {
     platform: String,
     language: String,
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    instant_state: windfall_core::instant::InstantState,
 }
 
 impl Brain {
@@ -198,6 +217,7 @@ impl Brain {
             platform: "windows".to_string(),
             language: String::new(),
             stop: None,
+            instant_state: windfall_core::instant::InstantState::default(),
         }
     }
 
@@ -221,6 +241,17 @@ impl Brain {
     /// Plan and act until done, stuck, out of turns or out of time.
     pub async fn run(&mut self, task: &str) -> RunResult {
         let started = Instant::now();
+        if let Some(t) = &self.trace {
+            t.record(
+                "session",
+                serde_json::json!({
+                    "task": task,
+                    "provider": self.provider.name(),
+                    "mode": self.executor.mode.as_str(),
+                    "platform": self.platform,
+                }),
+            );
+        }
         let mut confirmed: Vec<String> = Vec::new();
         let mut feedback: Vec<String> = Vec::new();
         let mut turns = 0u32;
@@ -237,6 +268,37 @@ impl Brain {
             turns += 1;
 
             let frame = self.frames.frame();
+
+            // Instant commands never reach the model: match, dispatch through
+            // the same gate, finish.
+            if turns == 1 {
+                if let Some(f) = frame.as_ref() {
+                    let ctx = windfall_core::instant::InstantCtx {
+                        frame: Some((f.width, f.height)),
+                        pointer: current_pointer(),
+                        platform: match self.platform.as_str() {
+                            "windows" => "windows",
+                            "macos" => "macos",
+                            _ => "linux",
+                        },
+                    };
+                    let now = monotonic_ms();
+                    if let Some(lines) =
+                        windfall_core::instant::match_instant(task, &ctx, &mut self.instant_state, now)
+                    {
+                        let mut summary = "instant command".to_string();
+                        for line in lines {
+                            let (done, _failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                            if let Some(d) = done {
+                                summary = d;
+                                break;
+                            }
+                        }
+                        return RunResult::new(RunStatus::Done, summary, turns);
+                    }
+                }
+            }
+
             let elements = self.frames.elements();
             self.executor.elements = elements.clone();
             self.executor.hwnd = self.frames.hwnd();
@@ -407,6 +469,17 @@ impl Brain {
             foreground: None,
         };
         let assessment = self.gate.assess(&cmd, &ctx, self.scorer.clone()).await;
+        if let Some(t) = &self.trace {
+            let verdict = match &assessment.verdict {
+                Verdict::Allow => "allow",
+                Verdict::Confirm { .. } => "confirm",
+                Verdict::Block { .. } => "block",
+            };
+            t.record(
+                "safety",
+                serde_json::json!({"line": line, "verdict": verdict, "risk": assessment.risk}),
+            );
+        }
         let verdict = match assessment.verdict {
             Verdict::Allow => Verdict::Allow,
             Verdict::Confirm { reason } => {
@@ -462,6 +535,24 @@ fn held_names(executor: &Executor) -> Vec<String> {
 fn trace_cmd(trace: &Option<Arc<TraceStore>>, line: &str, kind: &str) {
     if let Some(t) = trace {
         t.record("command", serde_json::json!({"line": line, "kind": kind}));
+    }
+}
+
+/// Milliseconds on a process-wide monotonic clock.
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// The pointer in desktop pixels, when this platform can tell us.
+fn current_pointer() -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    {
+        windfall_capture::display::cursor_position().map(|p| (p.x, p.y))
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -626,6 +717,38 @@ mod tests {
         b.cfg.max_turns = 2;
         let r = b.run("x").await;
         assert_eq!(r.status, RunStatus::Timeout);
+    }
+
+    #[tokio::test]
+    async fn instant_command_skips_the_model() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingProvider {
+            calls: Arc<AtomicUsize>,
+        }
+        impl ModelProvider for CountingProvider {
+            fn name(&self) -> &str {
+                "counting:provider"
+            }
+            fn stream<'a>(&'a self, _request: ChatRequest) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::provider::ProviderError>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(futures_util::stream::empty())
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut b = Brain::new(
+            Arc::new(CountingProvider { calls: calls.clone() }),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(StaticFrame { width: 1000, height: 800 }),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        );
+        let r = b.run("scroll down").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.summary, "instant command");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "the model must never be called for an instant command");
     }
 
     #[tokio::test]

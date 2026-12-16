@@ -5,42 +5,56 @@ resuming.
 
 Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 
-## Verified on this machine (Windows, rustc 1.100.1, MSVC)
+## Verified on this machine (Windows, rustc 1.100.1, MSVC BuildTools)
 
 - [x] Reference architecture mapped (3 explorer passes over the Freefall repo:
-  protocol/DSL, brain/safety/decisions, capture/providers/CLI/app).
-- [x] Workspace: 10 crates, `cargo test --workspace` green (210 tests),
+  protocol/DSL, brain/safety/decisions, capture/providers/CLI/app) and written
+  up in `docs/FREEFALL_PARITY_SPEC.md`.
+- [x] Workspace: 10 crates. `cargo test --workspace` green (251 tests),
   `cargo clippy --workspace --all-targets -- -D warnings` green.
 - [x] Real Windows Graphics Capture (WGC): D3D11 -> WinRT interop ->
-  Direct3D11CaptureFramePool -> staging readback. First frame verified on the
-  primary monitor.
+  Direct3D11CaptureFramePool -> staging readback. First frame verified.
 - [x] GDI BitBlt fallback verified.
 - [x] Change-gated capture session (thumbnail diff + heartbeat) verified live.
 - [x] Real COM UI Automation engine on a dedicated MTA thread: cached subtree
-  walk, `#N` table, control-view condition, runtime-id re-location.
+  walk with the control-view condition, cheap-pass/enrich split, `#N` table,
+  runtime-id re-location. UIA walk of the foreground window: 998 ms (was
+  3547 ms before the redesign) for 150 elements.
 - [x] Background-mode proof against a real Win32 fixture window: UIA pressed
   its button (WM_COMMAND fired), the password field's value never appeared,
   the cursor never moved.
 - [x] SendInput actuator (absolute virtual-desktop coordinates, unicode
   typing, extended keys, event tagging) + low-level hooks on their own thread
   (Esc twice stops, mouse/key takeover, assistive deadzone).
-- [x] Direct2D click-through layered overlay: real window shown, ink drawn,
-  cleared, closed; `WDA_EXCLUDEFROMCAPTURE` so it never sees itself.
-- [x] Streaming line DSL: quotes/escapes, `#N` elements, `xN` counts, ink
-  verbs, markdown fence tolerance, 64 KiB line cap.
-- [x] Deterministic two-tier safety gate: destructive shell/hotkey blocks,
-  irreversible-action confirms, offline risk heuristic, fail-closed.
-- [x] Prompt-injection shield: untrusted fences that cannot be closed from
-  inside, chat-marker stripping.
-- [x] BYOM router: OpenAI-compatible, Anthropic Messages, Gemini, offline
-  mock; SSE reassembly across chunk boundaries; key scrubbing in errors.
-- [x] Brain loop: streaming dispatch, gate per line, dry-run/background/
-  drive/guide execution, stuck detection, stop flag, turn/step verification.
-- [x] End-to-end over a real HTTP SSE server (not the in-process mock).
-- [x] MCP server (stdio + loopback HTTP with bearer token): 8 tools, JSON-RPC
-  dispatch, wired to a real `LocalDesktop` bridge.
-- [x] Voice: WAV read/write, energy VAD, WASAPI mic capture, OpenAI-compatible
-  STT with a loopback-only local mode.
+- [x] Direct2D click-through layered overlay (`WDA_EXCLUDEFROMCAPTURE`): real
+  window shown, ink drawn, cleared, closed.
+- [x] Streaming line DSL + markdown fence tolerance + 64 KiB line cap.
+- [x] Instant commands: scroll/tabs/zoom/clicks/type/open/again, matched before
+  any model call (proven by a test whose provider would count a call).
+- [x] Two-tier safety gate: Tier 1 destructive patterns + confirm combos,
+  Tier 2 bounded risk with fail-closed, blocking worker for real timeouts.
+- [x] Prompt-injection shield: unforgeable untrusted fences, marker stripping.
+- [x] BYOM router: OpenAI-compatible, Anthropic, Gemini, offline mock; SSE
+  reassembly across chunk splits; key scrubbing in errors.
+- [x] Brain loop: streaming dispatch, gate per line, 4 modes, stuck detection,
+  stop flag, instant-command fast path.
+- [x] End-to-end over a real HTTP SSE server.
+- [x] MCP server (stdio + HTTP bearer): 8 tools, real `LocalDesktop` bridge
+  with background tasks and stop flags.
+- [x] Voice: WAV I/O, energy VAD, WASAPI mic capture, OpenAI-compatible STT
+  with loopback-only local mode; `windfall voice` command.
+- [x] Six-clock trace records, `windfall replay` table, `windfall notes`.
+- [x] Windows Credential Manager vault (`CredWriteW/CredReadW/CredDeleteW`) +
+  secret scrubbing; verified by a real store/read/delete roundtrip.
+- [x] Embedded web dashboard (`windfall serve`): design tokens, dark/light/
+  forced-colors, 12-column responsive grid, segmented mode control, replay
+  player, metrics, compare, onboarding wizard, safety dialog, toast; served
+  live with `/api/status`, `/api/runs`, `/api/replay/:id`, `/api/metrics`,
+  `/api/compare`, `/api/notes`, token-gated `/api/act|task|stop|mode|notes`,
+  and `/ws`.
+- [x] UX verification tests: WCAG AA contrast audit of both themes, zero-CDN /
+  ARIA / focus / reduced-motion / forced-colors audit, bundle < 150 KB,
+  API integration over real JSONL fixtures, 401 without the token.
 - [x] `windfall doctor` and `windfall bench` measure this machine for real.
 
 ## Known limitations (honest list)
@@ -49,22 +63,29 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   injection needs `WINDFALL_REAL_INPUT=1` and a human at the desk).
 - [~] Live mode (realtime multimodal) is a provider scaffold, not wired into
   the brain loop yet.
-- [~] The overlay draws ink and text; the status pill and the confirmation
-  modal are not separate widgets yet.
+- [~] The overlay draws ink and text; the 7-state companion orb, status pill
+  and confirmation modal are not separate animated widgets yet (the pill and
+  modal exist in the web dashboard).
+- [~] The Direct2D overlay follows the same state colors and typography but
+  does not yet read the reduced-motion SPI setting.
 - [~] STT is HTTP-based (cloud or a local whisper server); no bundled model.
-- [~] `inspect` is parsed and gated but not executed (no crop-zoom image yet).
+  Offline Windows TTS is not implemented yet.
+- [~] `inspect` is parsed and gated but not executed (no crop-zoom image).
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
-- [~] UIA tree cost grows with the target app's tree; the control-view
-  condition and cheap-pass/enrich split keep it bounded, but a huge app can
-  still take hundreds of ms.
-- [ ] System tray, onboarding wizard UI, embedded dashboard.
-- [ ] MSI packaging for Windfall itself (the reference has one; ours is CLI +
-  client today).
+- [~] UIA cost still grows with the target app's tree (998 ms on a huge
+  foreground window).
+- [~] The FixtureApp E2E covers UIA press + password privacy + cursor
+  stillness; capture masking and hooks are covered by their own tests, not one
+  combined live harness.
+- [ ] System tray, native companion orb animation, MSI packaging, signed
+  releases.
 
 ## Next actions
 
 1. Wire Live mode into the brain (realtime audio in, tool calls out).
-2. Overlay: status pill + confirmation modal as hit-testable sub-regions.
+2. Overlay: 7-state companion + hit-testable pill + modal, honoring
+   `SPI_GETCLIENTAREAANIMATION`.
 3. Tray icon + single-instance daemon.
-4. CI workflow on `windows-latest`.
-5. Tune UIA walk further (per-window cache keyed by frame seq).
+4. Combined E2E harness (FixtureApp with canary password driving the release
+   binary).
+5. Tune UIA further (per-window cache keyed by frame seq).

@@ -37,8 +37,55 @@ enum Cmd {
     Mcp(McpArgs),
     /// Talk instead of typing: record one utterance, transcribe it, run it
     Voice(VoiceArgs),
+    /// Serve the local dashboard (web UI + JSON API) on loopback
+    Serve(ServeArgs),
+    /// Per-app notes: add, list, remove, clear
+    Notes(NotesArgs),
+    /// Print the six-clock latency table of a run
+    Replay(ReplayArgs),
     /// Write a starter windfall.toml
     Init,
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// Loopback address for the dashboard
+    #[arg(long, default_value = "127.0.0.1:8765")]
+    bind: String,
+    /// Bearer token for actions (default: random, printed at startup)
+    #[arg(long)]
+    token: Option<String>,
+    /// Do not open the dashboard in the browser
+    #[arg(long)]
+    no_open: bool,
+}
+
+#[derive(clap::Args)]
+struct NotesArgs {
+    #[command(subcommand)]
+    op: Option<NotesOp>,
+    /// Machine-readable output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum NotesOp {
+    /// Add a note for an app (up to 5 per app)
+    Add { app: String, text: String },
+    /// Remove every note for an app
+    Remove { app: String },
+    /// Remove all notes
+    Clear,
+}
+
+#[derive(clap::Args)]
+struct ReplayArgs {
+    /// A run directory or the runs root (default: the runs root)
+    dir: Option<std::path::PathBuf>,
+    /// Machine-readable output
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -141,6 +188,9 @@ fn main() {
         Cmd::Bench(args) => Box::pin(async move { bench(args) }),
         Cmd::Mcp(args) => Box::pin(mcp(args, config)),
         Cmd::Voice(args) => Box::pin(voice(args, config)),
+        Cmd::Serve(args) => Box::pin(serve(args, config)),
+        Cmd::Notes(args) => Box::pin(async move { notes(args) }),
+        Cmd::Replay(args) => Box::pin(async move { replay(args) }),
         Cmd::Init => Box::pin(async move { init(config) }),
     };
     let code = rt.block_on(fut);
@@ -442,6 +492,185 @@ fn none_if_empty(s: &str) -> Option<String> {
         None
     } else {
         Some(s.trim().to_string())
+    }
+}
+
+/// A random 48-character token.
+fn random_token() -> String {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    (0..48).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
+}
+
+/// Serve the dashboard: the embedded web UI plus the JSON API.
+async fn serve(args: ServeArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let cfg = load_config(config_path.as_deref());
+    let addr: std::net::SocketAddr = match args.bind.parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("bad address {:?}: {e}", args.bind);
+            return 2;
+        }
+    };
+    if !addr.ip().is_loopback() {
+        eprintln!("refusing to serve on non-loopback {addr}: the desktop behind this is powerful");
+        return 2;
+    }
+    let desktop = Arc::new(windfall_cli::desktop::LocalDesktop::new(cfg.clone()));
+    let token = args.token.unwrap_or_else(random_token);
+    let state = Arc::new(windfall_mcp::dashboard::DashboardState {
+        desktop,
+        token: token.clone(),
+        runs_dir: windfall_core::trace::TraceStore::default_dir(),
+        cfg,
+    });
+    let app = windfall_mcp::dashboard::router(state);
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("cannot listen on {addr}: {e}");
+            return 2;
+        }
+    };
+    eprintln!("Windfall dashboard: http://{addr}/");
+    eprintln!("token for actions (paste it in Settings): {token}");
+    if !args.no_open {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &format!("http://{addr}/")])
+            .spawn();
+    }
+    match axum::serve(listener, app).await {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("serve: {e}");
+            1
+        }
+    }
+}
+
+/// `windfall notes [add|remove|clear]`.
+fn notes(args: NotesArgs) -> i32 {
+    let store = windfall_core::notes::AppNotes::open();
+    let result: Result<(), String> = match args.op {
+        None => {
+            let all = store.all();
+            if args.json {
+                println!("{}", serde_json::json!({"apps": all}));
+            } else if all.is_empty() {
+                println!("no notes yet: windfall notes add <app> \"<text>\"");
+            } else {
+                for (app, lines) in all {
+                    println!("{app}:");
+                    for l in lines {
+                        println!("  - {l}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(NotesOp::Add { app, text }) => store.add(&app, &text).and_then(|()| store.save().map_err(|e| e.to_string())),
+        Some(NotesOp::Remove { app }) => {
+            let had = store.remove(&app);
+            store.save().map_err(|e| e.to_string()).map(|()| {
+                if had {
+                    println!("removed notes for {app}");
+                }
+            })
+        }
+        Some(NotesOp::Clear) => {
+            store.clear();
+            store.save().map_err(|e| e.to_string())
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `windfall replay [dir]`: the six-clock table of the newest run.
+fn replay(args: ReplayArgs) -> i32 {
+    let root = args.dir.unwrap_or_else(windfall_core::trace::TraceStore::default_dir);
+    // A run directory has trace.jsonl itself; a root has run subdirectories.
+    let run_dir = if root.join("trace.jsonl").is_file() {
+        root.clone()
+    } else {
+        let mut dirs: Vec<_> = std::fs::read_dir(&root)
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.join("trace.jsonl").is_file()).collect())
+            .unwrap_or_default();
+        dirs.sort();
+        match dirs.pop() {
+            Some(d) => d,
+            None => {
+                eprintln!("no runs under {}", root.display());
+                return 1;
+            }
+        }
+    };
+    let Ok(text) = std::fs::read_to_string(run_dir.join("trace.jsonl")) else {
+        eprintln!("cannot read {}", run_dir.join("trace.jsonl").display());
+        return 1;
+    };
+    let records: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    if args.json {
+        println!("{}", serde_json::json!({"run": run_dir.file_name().map(|n| n.to_string_lossy().into_owned()), "records": records}));
+        return 0;
+    }
+    println!("run: {}\n", run_dir.display());
+    let mut rows = Vec::new();
+    for rec in &records {
+        if rec["kind"] == "timing" {
+            let cmd = rec["cmd"].as_str().unwrap_or("?");
+            let clocks = &rec["clocks"];
+            rows.push((
+                cmd.to_string(),
+                clocks["observe"].as_f64(),
+                clocks["transport"].as_f64(),
+                clocks["infer"].as_f64(),
+                clocks["dispatch"].as_f64(),
+                clocks["app_response"].as_f64(),
+                clocks["feedback"].as_f64(),
+                rec["total_ms"].as_f64(),
+            ));
+        }
+    }
+    if rows.is_empty() {
+        println!("no timing records in this run (commands: {})", records.iter().filter(|r| r["kind"] == "command").count());
+        return 0;
+    }
+    println!("{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}", "command", "observe", "transport", "infer", "dispatch", "app", "feedback", "total");
+    for r in &rows {
+        let cell = |v: Option<f64>| v.map(|x| format!("{x:.1}")).unwrap_or_else(|| "-".into());
+        println!(
+            "{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}",
+            truncate(&r.0, 28),
+            cell(r.1),
+            cell(r.2),
+            cell(r.3),
+            cell(r.4),
+            cell(r.5),
+            cell(r.6),
+            cell(r.7)
+        );
+    }
+    let mut totals: Vec<f64> = rows.iter().filter_map(|r| r.7).collect();
+    if !totals.is_empty() {
+        totals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = totals[totals.len() / 2];
+        let p95 = totals[((totals.len() as f64 - 1.0) * 0.95).round() as usize % totals.len()];
+        println!("\n{} commands - median {med:.1} ms, p95 {p95:.1} ms", totals.len());
+    }
+    0
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n - 1).collect::<String>() + "…"
     }
 }
 
