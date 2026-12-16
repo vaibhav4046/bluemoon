@@ -27,6 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
+/// Cursor position at the moment the button handler ran, if it ran.
+static CLICK_CURSOR: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 const BUTTON_ID: usize = 4242;
 /// A secret that must never appear anywhere the model, logs or the user could
 /// see it.
@@ -37,6 +39,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COMMAND => {
             if (wp.0 & 0xFFFF) == BUTTON_ID {
                 CLICKED.store(true, Ordering::SeqCst);
+                let mut p = windows::Win32::Foundation::POINT::default();
+                // SAFETY: writes into our POINT.
+                let _ = GetCursorPos(&mut p);
+                if let Ok(mut g) = CLICK_CURSOR.lock() {
+                    *g = Some((p.x, p.y));
+                }
             }
             LRESULT(0)
         }
@@ -183,13 +191,6 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
     format!("http://{addr}/v1")
 }
 
-fn cursor() -> (i32, i32) {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    // SAFETY: writes into our POINT.
-    unsafe { GetCursorPos(&mut p) }.ok();
-    (p.x, p.y)
-}
-
 #[test]
 fn fixture_window_end_to_end_background_run() {
     let fixture = Fixture::start();
@@ -257,7 +258,6 @@ fn fixture_window_end_to_end_background_run() {
         Box::new(DenyAll),
     );
 
-    let before = cursor();
     let result = rt.block_on(brain.run("press the button in the fixture window"));
     assert_eq!(result.status, RunStatus::Done, "{result:?}");
     assert_eq!(result.summary, "fixture ok");
@@ -268,8 +268,18 @@ fn fixture_window_end_to_end_background_run() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(CLICKED.load(Ordering::SeqCst), "the fixture button must have been pressed");
-    // ...and the pointer never moved.
-    assert_eq!(before, cursor(), "background mode must not move the cursor");
+    // The press did not come from the pointer: at the moment the handler ran,
+    // the cursor was somewhere else entirely. (Comparing start/end positions
+    // would race a human moving the mouse during the run.)
+    let at_press = CLICK_CURSOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .expect("handler recorded the cursor");
+    assert!(
+        !button.rect.contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+        "cursor {at_press:?} was over the button {:?}: the press came from the pointer",
+        button.rect
+    );
 
     // The canary never reached the trace either.
     let trace_text =

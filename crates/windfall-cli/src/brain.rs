@@ -191,6 +191,10 @@ pub struct Brain {
     language: String,
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     instant_state: windfall_core::instant::InstantState,
+    /// The newest screenshot, kept so `inspect` can crop it.
+    last_frame: Option<FrameSnapshot>,
+    /// Zoomed crops waiting to ride along with the next request.
+    extra_images: Vec<ImageAttachment>,
 }
 
 impl Brain {
@@ -218,6 +222,8 @@ impl Brain {
             language: String::new(),
             stop: None,
             instant_state: windfall_core::instant::InstantState::default(),
+            last_frame: None,
+            extra_images: Vec::new(),
         }
     }
 
@@ -268,6 +274,7 @@ impl Brain {
             turns += 1;
 
             let frame = self.frames.frame();
+            self.last_frame = frame.clone();
 
             // Instant commands never reach the model: match, dispatch through
             // the same gate, finish.
@@ -321,6 +328,10 @@ impl Brain {
                 language: &self.language,
             };
             let context = build_context(&parts);
+            // The newest frame first, then any inspect crops made this turn.
+            let mut images: Vec<ImageAttachment> =
+                frame.map(|f| vec![ImageAttachment::new(f.jpeg)]).unwrap_or_default();
+            images.extend(self.extra_images.drain(..));
             let request = ChatRequest {
                 messages: vec![
                     Message {
@@ -332,9 +343,7 @@ impl Brain {
                         content: context,
                     },
                 ],
-                images: frame
-                    .map(|f| vec![ImageAttachment::new(f.jpeg)])
-                    .unwrap_or_default(),
+                images,
                 max_tokens: self.cfg.max_tokens,
             };
             feedback.clear();
@@ -454,10 +463,20 @@ impl Brain {
                 trace_cmd(&self.trace, line, "done");
                 return (Some(summary.clone()), false);
             }
-            Command::Inspect { .. } => {
-                // Inspection images are a later feature; say so instead of
-                // pretending it happened.
-                feedback.push("inspect is not supported yet".to_string());
+            Command::Inspect { x, y, w, h } => {
+                // Crop the newest screenshot and attach the zoom as an extra
+                // image to the next planner request.
+                let Some(f) = &self.last_frame else {
+                    feedback.push("inspect needs a screenshot".to_string());
+                    return (None, false);
+                };
+                match windfall_core::frame::crop_jpeg(f.jpeg.as_slice(), windfall_core::types::Rect::new(*x, *y, *w, *h)) {
+                    Ok((jpeg, cw, ch)) => {
+                        self.extra_images.push(ImageAttachment::new(jpeg));
+                        eprintln!("inspect {x} {y} {w} {h} -> {cw}x{ch} crop attached");
+                    }
+                    Err(e) => feedback.push(format!("inspect failed: {e}")),
+                }
                 return (None, false);
             }
             _ => {}
@@ -768,6 +787,56 @@ mod tests {
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "instant command");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the model must never be called for an instant command");
+    }
+
+    #[tokio::test]
+    async fn inspect_attaches_an_extra_image() {
+        /// A frame source with a real, decodable JPEG.
+        struct JpegFrame {
+            jpeg: Vec<u8>,
+            width: u32,
+            height: u32,
+        }
+        impl FrameSource for JpegFrame {
+            fn frame(&mut self) -> Option<FrameSnapshot> {
+                Some(FrameSnapshot { jpeg: self.jpeg.clone(), width: self.width, height: self.height })
+            }
+            fn elements(&mut self) -> Vec<UiaElement> {
+                Vec::new()
+            }
+            fn hwnd(&self) -> Option<isize> {
+                None
+            }
+        }
+
+        // A real 64x48 JPEG frame so the crop can actually decode it.
+        let raw = windfall_core::frame::RawFrame::new(64, 48, vec![120u8; 64 * 48 * 4]);
+        let jpeg = windfall_core::frame::encode_jpeg_bgra(64, 48, &raw.bgra, 80).unwrap();
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let provider = MockProvider::multi_turn(
+            "mock:x",
+            vec![
+                MockProvider::text_pieces("inspect 5 5 20 20\n"),
+                MockProvider::text_pieces("done \"ok\"\n"),
+            ],
+        )
+        .with_recorder(log.clone());
+        let mut b = Brain::new(
+            Arc::new(provider),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(JpegFrame { jpeg, width: 64, height: 48 }),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        );
+        let r = b.run("zoom in on the corner").await;
+        assert_eq!(r.status, RunStatus::Done);
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 2, "two planner calls");
+        assert_eq!(requests[0].images.len(), 1, "turn 1 has the screen frame only");
+        assert_eq!(requests[1].images.len(), 2, "turn 2 also carries the inspect crop");
     }
 
     #[tokio::test]

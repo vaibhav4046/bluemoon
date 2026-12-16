@@ -132,6 +132,53 @@ pub fn encode_jpeg_bgra(
     Ok(out)
 }
 
+/// Decode a JPEG, crop `region` (clamped to the image), and re-encode it as
+/// JPEG. Returns `(jpeg, width, height)` of the crop. This is what `inspect`
+/// uses to zoom into part of a screenshot.
+pub fn crop_jpeg(jpeg: &[u8], region: crate::types::Rect) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg));
+    let pixels = decoder.decode().map_err(|e| format!("bad JPEG: {e}"))?;
+    let info = decoder.info().ok_or("JPEG has no header")?;
+    let (img_w, img_h) = (u32::from(info.width), u32::from(info.height));
+    let x0 = region.x.max(0).min(img_w as i32) as u32;
+    let y0 = region.y.max(0).min(img_h as i32) as u32;
+    let x1 = (region.x + region.width).max(0).min(img_w as i32) as u32;
+    let y1 = (region.y + region.height).max(0).min(img_h as i32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return Err(format!(
+            "inspect region {}x{} at {},{} is outside the {img_w}x{img_h} frame",
+            region.width, region.height, region.x, region.y
+        ));
+    }
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    // The decoder gives RGB8 for color JPEGs, L8 for grayscale.
+    let channels = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => 3usize,
+        jpeg_decoder::PixelFormat::L8 => 1usize,
+        other => return Err(format!("unsupported JPEG pixel format {other:?}")),
+    };
+    let mut rgb = Vec::with_capacity((cw * ch * 3) as usize);
+    for y in y0..y1 {
+        let row = (y * img_w) as usize;
+        for x in x0..x1 {
+            let idx = (row + x as usize) * channels;
+            match channels {
+                3 => rgb.extend_from_slice(&pixels[idx..idx + 3]),
+                _ => {
+                    let g = pixels[idx];
+                    rgb.extend_from_slice(&[g, g, g]);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let encoder = jpeg_encoder::Encoder::new(&mut out, 85);
+    encoder
+        .encode(&rgb, cw as u16, ch as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())?;
+    Ok((out, cw, ch))
+}
+
 /// A frame ready for the wire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncodedFrame {
@@ -239,6 +286,28 @@ mod tests {
         let jpeg = encode_jpeg_bgra(f.width, f.height, &f.bgra, 80).unwrap();
         assert!(jpeg.len() > 4);
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]); // JPEG SOI
+    }
+
+    #[test]
+    fn crop_jpeg_honors_bounds() {
+        // A real 64x48 JPEG to crop from.
+        let src = RawFrame::new(64, 48, [90u8, 60, 30, 255].iter().copied().cycle().take(64 * 48 * 4).collect());
+        let jpeg = encode_jpeg_bgra(src.width, src.height, &src.bgra, 80).unwrap();
+
+        // A normal region.
+        let (out, w, h) = crop_jpeg(&jpeg, crate::types::Rect::new(10, 10, 20, 15)).unwrap();
+        assert_eq!((w, h), (20, 15));
+        assert_eq!(&out[..2], &[0xFF, 0xD8]);
+
+        // A region that runs off the edge is clamped, never panics.
+        let (_, w, h) = crop_jpeg(&jpeg, crate::types::Rect::new(50, 40, 100, 100)).unwrap();
+        assert_eq!((w, h), (14, 8));
+
+        // Fully outside or empty: a clear error.
+        assert!(crop_jpeg(&jpeg, crate::types::Rect::new(100, 100, 10, 10)).is_err());
+        assert!(crop_jpeg(&jpeg, crate::types::Rect::new(0, 0, 0, 0)).is_err());
+        // Not a JPEG.
+        assert!(crop_jpeg(&[1, 2, 3], crate::types::Rect::new(0, 0, 1, 1)).is_err());
     }
 
     #[test]

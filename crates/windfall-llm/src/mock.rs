@@ -24,6 +24,7 @@ pub struct MockProvider {
     name: String,
     turns: Arc<Vec<Vec<MockStep>>>,
     cursor: AtomicUsize,
+    recorded: Option<Arc<std::sync::Mutex<Vec<ChatRequest>>>>,
 }
 
 impl MockProvider {
@@ -38,7 +39,15 @@ impl MockProvider {
             name: name.into(),
             turns: Arc::new(turns),
             cursor: AtomicUsize::new(0),
+            recorded: None,
         }
+    }
+
+    /// Keep every request this provider receives (for tests that assert on
+    /// what the brain sent, e.g. inspect images).
+    pub fn with_recorder(mut self, log: Arc<std::sync::Mutex<Vec<ChatRequest>>>) -> Self {
+        self.recorded = Some(log);
+        self
     }
 
     /// Split `text` into small pieces (4 chars) like a streamed completion.
@@ -68,8 +77,11 @@ impl ModelProvider for MockProvider {
 
     fn stream<'a>(
         &'a self,
-        _request: ChatRequest,
+        request: ChatRequest,
     ) -> ItemStream<'a, Result<String, ProviderError>> {
+        if let Some(log) = &self.recorded {
+            log.lock().expect("recorder").push(request);
+        }
         let turn = self.cursor.fetch_add(1, Ordering::SeqCst);
         let steps: Vec<MockStep> = self.turns.get(turn).cloned().unwrap_or_default();
         Box::pin(stream::unfold(steps.into_iter(), |mut it| async move {

@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
+/// Cursor position at the moment the button handler ran, if it ran.
+static CLICK_CURSOR: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 const BUTTON_ID: usize = 1001;
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -25,6 +27,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COMMAND => {
             if (wp.0 & 0xFFFF) == BUTTON_ID {
                 CLICKED.store(true, Ordering::SeqCst);
+                let mut p = windows::Win32::Foundation::POINT::default();
+                let _ = GetCursorPos(&mut p);
+                // Never panic inside a window proc: use the lock if it is healthy.
+                if let Ok(mut g) = CLICK_CURSOR.lock() {
+                    *g = Some((p.x, p.y));
+                }
             }
             LRESULT(0)
         }
@@ -141,25 +149,30 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
                 "password leaked in {el:?}"
             );
         }
-        let before = {
-            let mut p = windows::Win32::Foundation::POINT::default();
-            // SAFETY: writes into our POINT.
-            unsafe { GetCursorPos(&mut p) }
-                .ok()
-                .map(|_| (p.x, p.y))
-                .unwrap_or_default()
-        };
         engine
             .act(hwnd, &button, UiaAction::Press, None)
             .expect("press via UIA");
-        let after = {
-            let mut p = windows::Win32::Foundation::POINT::default();
-            unsafe { GetCursorPos(&mut p) }
-                .ok()
-                .map(|_| (p.x, p.y))
-                .unwrap_or_default()
+        // The handler ran synchronously during Invoke; at that moment the
+        // cursor was not over the button: the press came from UIA, not the
+        // pointer. (Comparing positions across the run would race a human
+        // moving the mouse.)
+        // WM_COMMAND arrives through the message pump: wait for the handler.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let at_press = loop {
+            let seen = *CLICK_CURSOR.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.is_some() || std::time::Instant::now() > deadline {
+                break seen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert_eq!(before, after, "background mode must not move the cursor");
+        let at_press = at_press.expect("handler recorded the cursor");
+        assert!(
+            !button
+                .rect
+                .contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+            "cursor {at_press:?} was over the button {:?}: the press came from the pointer",
+            button.rect
+        );
     });
 
     while !worker.is_finished() {

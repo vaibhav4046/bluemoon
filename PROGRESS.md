@@ -74,7 +74,6 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   dashboard, not the overlay yet.
 - [~] STT is HTTP-based (cloud or a local whisper server); no bundled model.
   Offline Windows TTS is not implemented yet.
-- [~] `inspect` is parsed and gated but not executed (no crop-zoom image).
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
 - [~] UIA cost still grows with the target app's tree (998 ms on a huge
   foreground window).
@@ -88,6 +87,10 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   acting on it by `#N` is refused.
 - [x] Hook-driven Esc-twice preemption: real WH_*_LL hooks installed, two Esc
   key-downs through the same code path as the callback stop the brain mid-stream.
+- [x] `inspect X Y W H` executes: the newest JPEG frame is decoded, the region
+  cropped (clamped to the frame), re-encoded and attached as an extra image to
+  the next planner request. Unit-tested for bounds; a brain test proves turn 2
+  carries one extra image.
 - [ ] System tray, native companion orb animation, MSI packaging, signed
   releases.
 
