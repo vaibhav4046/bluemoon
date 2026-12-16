@@ -2699,6 +2699,7 @@ dependencies = [
  "base64 0.22.1",
  "cpal",
  "crossbeam-channel",
+ "parking_lot",
  "reqwest",
  "serde",
  "serde_json",
@@ -2708,6 +2709,7 @@ dependencies = [
  "tracing",
  "windfall-core",
  "windfall-llm",
+ "windows 0.58.0",
 ]
 
 [[package]]

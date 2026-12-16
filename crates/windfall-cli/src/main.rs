@@ -45,6 +45,8 @@ enum Cmd {
     Replay(ReplayArgs),
     /// Write a starter windfall.toml
     Init,
+    /// Speak a sentence with the offline Windows voice (no network, no key)
+    Say(SayArgs),
 }
 
 #[derive(clap::Args)]
@@ -86,6 +88,12 @@ struct ReplayArgs {
     /// Machine-readable output
     #[arg(long)]
     json: bool,
+}
+
+#[derive(clap::Args)]
+struct SayArgs {
+    /// The sentence to speak
+    text: String,
 }
 
 #[derive(clap::Args)]
@@ -135,6 +143,9 @@ struct RunArgs {
     /// Do not capture the screen (plan from text only)
     #[arg(long)]
     no_capture: bool,
+    /// Speak the outcome out loud with the offline Windows voice
+    #[arg(long)]
+    speak: bool,
 }
 
 #[derive(clap::Args)]
@@ -191,6 +202,7 @@ fn main() {
         Cmd::Serve(args) => Box::pin(serve(args, config)),
         Cmd::Notes(args) => Box::pin(async move { notes(args) }),
         Cmd::Replay(args) => Box::pin(async move { replay(args) }),
+        Cmd::Say(args) => Box::pin(async move { say(args) }),
         Cmd::Init => Box::pin(async move { init(config) }),
     };
     let code = rt.block_on(fut);
@@ -315,6 +327,9 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         result.summary,
         result.turns
     );
+    if args.speak {
+        speak_outcome(result.status, &result.summary, result.error.as_deref());
+    }
     match result.status {
         RunStatus::Done => 0,
         RunStatus::Error => 1,
@@ -340,6 +355,46 @@ fn status_word(s: RunStatus) -> &'static str {
         RunStatus::Stopped => "stopped",
         RunStatus::Stuck => "stuck",
         RunStatus::Error => "error",
+    }
+}
+
+/// Speak the outcome out loud. Best effort: a machine with no voice prints a
+/// one-line note and the exit code is unaffected.
+fn speak_outcome(status: RunStatus, summary: &str, error: Option<&str>) {
+    let sentence = match status {
+        RunStatus::Done => format!("Done. {summary}"),
+        RunStatus::Error => format!(
+            "Something went wrong. {}",
+            error.unwrap_or(summary)
+        ),
+        RunStatus::Stopped => "Stopped.".to_string(),
+        _ => format!("{}: {summary}", status_word(status)),
+    };
+    match windfall_voice::tts::WindowsTts::start() {
+        Ok(tts) => {
+            if let Err(e) = tts.speak_blocking(&sentence) {
+                eprintln!("speech: {e}");
+            }
+        }
+        Err(e) => eprintln!("speech: {e}"),
+    }
+}
+
+/// `windfall say "text"`: the offline voice, on demand.
+fn say(args: SayArgs) -> i32 {
+    let tts = match windfall_voice::tts::WindowsTts::start() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("speech: {e}");
+            return 1;
+        }
+    };
+    match tts.speak_blocking(&args.text) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("speech: {e}");
+            1
+        }
     }
 }
 
@@ -455,6 +510,7 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
             max_turns: 6,
             yes: false,
             no_capture: args.no_capture,
+            speak: false,
         },
         config_path,
     )

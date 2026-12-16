@@ -76,8 +76,12 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [~] The overlay has no animated transitions (shimmer, trail, shake): states
   switch instantly. The status pill and confirmation modal live in the web
   dashboard, not the overlay yet.
+- [x] Offline Windows TTS (`windfall-voice::tts`): SAPI `SpVoice` on a
+  dedicated COM thread; `Speaker` trait + `MockSpeaker`; async `speak` and
+  blocking `speak_blocking` (edge `WaitUntilDone`); `windfall say "text"` and
+  `windfall run --speak` speak the outcome. No key, no network. Silence with a
+  one-line note when no voice is installed.
 - [~] STT is HTTP-based (cloud or a local whisper server); no bundled model.
-  Offline Windows TTS is not implemented yet.
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
 - [~] UIA cost still grows with the target app's tree (998 ms on a huge
   foreground window).

@@ -331,7 +331,7 @@ impl Brain {
             // The newest frame first, then any inspect crops made this turn.
             let mut images: Vec<ImageAttachment> =
                 frame.map(|f| vec![ImageAttachment::new(f.jpeg)]).unwrap_or_default();
-            images.extend(self.extra_images.drain(..));
+            images.append(&mut self.extra_images);
             let request = ChatRequest {
                 messages: vec![
                     Message {
