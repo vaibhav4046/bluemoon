@@ -175,6 +175,25 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Send a frame unless shutdown was requested.
+///
+/// The frame channel is bounded and the consumer may stop draining at any
+/// time (paused brain, teardown after a run). A blocking `send` here would
+/// deadlock `stop()`, which joins this thread: poll in short slices and
+/// re-check the flag so shutdown always completes.
+fn send_or_stop(tx: &Sender<CapturedFrame>, mut frame: CapturedFrame, stop: &AtomicBool) -> bool {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        match tx.send_timeout(frame, std::time::Duration::from_millis(25)) {
+            Ok(()) => return true,
+            Err(crossbeam_channel::SendTimeoutError::Timeout(f)) => frame = f,
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return false,
+        }
+    }
+}
+
 fn run_loop(
     opts: CaptureOptions,
     region: Rect,
@@ -203,14 +222,18 @@ fn run_loop(
                 failures += 1;
                 *last_error.lock() = Some(e.clone());
                 if failures >= 5 {
-                    let _ = tx.send(CapturedFrame {
-                        jpeg: Vec::new(),
-                        raw: RawFrame::new(1, 1, vec![0, 0, 0, 255]),
-                        region,
-                        scale: 1.0,
-                        ts_ms: now_ms(),
-                        changed: false,
-                    });
+                    let _ = send_or_stop(
+                        &tx,
+                        CapturedFrame {
+                            jpeg: Vec::new(),
+                            raw: RawFrame::new(1, 1, vec![0, 0, 0, 255]),
+                            region,
+                            scale: 1.0,
+                            ts_ms: now_ms(),
+                            changed: false,
+                        },
+                        &stop,
+                    );
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -242,8 +265,8 @@ fn run_loop(
                         ts_ms: now_ms(),
                         changed: true,
                     };
-                    if tx.send(frame).is_err() {
-                        return; // consumer gone
+                    if !send_or_stop(&tx, frame, &stop) {
+                        return; // shutdown requested or consumer gone
                     }
                 }
                 Err(e) => *last_error.lock() = Some(e),
@@ -342,5 +365,27 @@ mod tests {
         assert!(!f.jpeg.is_empty());
         assert_eq!((f.raw.width, f.raw.height), (320, 200));
         assert!((1..=320).contains(&(f.raw.width)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dropping_an_unconsumed_session_does_not_hang() {
+        // Frames pile up quickly (high fps, tiny heartbeat) and nobody drains
+        // the bounded channel. Shutdown must still join the worker promptly.
+        let opts = CaptureOptions {
+            region: Some(Rect::new(0, 0, 64, 64)),
+            fps: 60.0,
+            heartbeat_ms: 10,
+            ..Default::default()
+        };
+        let session = CaptureSession::start(opts).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(session);
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("CaptureSession::drop blocked: the worker is stuck in a blocking send");
     }
 }
