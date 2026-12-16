@@ -63,8 +63,12 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 
 - [~] Drive mode injects real input; automated tests only plan it (real
   injection needs `WINDFALL_REAL_INPUT=1` and a human at the desk).
-- [~] Live mode (realtime multimodal) is a provider scaffold, not wired into
-  the brain loop yet.
+- [x] Live-mode event loop wired into the brain (`run_live`): realtime
+  events (transcripts, tool calls, turn completion, errors) feed the same
+  safety gate and executor as the planner; `act` and `say` tools; tested with
+  the offline `FakeLive` backend.
+- [~] The real Gemini Live / OpenAI Realtime WebSocket backends are not
+  implemented: only the backend trait and the offline fake exist.
 - [x] 7-state companion orb in the overlay (Idle, Listening, Thinking,
   Working, Paused, Error, Done): state colors, ring and one-word label, drawn
   live on the layered window; the ring only appears when Windows allows

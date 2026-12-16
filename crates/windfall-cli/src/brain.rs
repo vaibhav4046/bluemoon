@@ -426,6 +426,57 @@ impl Brain {
         )
     }
 
+    /// Run a live session: realtime events in, tool calls through the same
+    /// safety gate and executor, until the backend ends or the user stops.
+    /// This is the Live-mode peer of [`Brain::run`]: no planner turns, no
+    /// streaming parser - the model speaks and calls tools directly.
+    pub async fn run_live(&mut self, backend: &mut dyn windfall_llm::live::LiveBackend) -> RunResult {
+        use windfall_llm::live::LiveEvent;
+        let mut confirmed: Vec<String> = Vec::new();
+        let mut feedback: Vec<String> = Vec::new();
+        let mut turns = 0u32;
+        while let Some(ev) = backend.next_event() {
+            if self.stopped() {
+                return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
+            }
+            turns += 1;
+            match ev {
+                LiveEvent::ToolCall { name, args, .. } => match name.as_str() {
+                    "act" => {
+                        let lines: Vec<String> = args["lines"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        for line in lines {
+                            let (done, _failed) =
+                                self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                            if let Some(summary) = done {
+                                return RunResult::new(RunStatus::Done, summary, turns);
+                            }
+                        }
+                    }
+                    "say" => {
+                        if let Some(text) = args["text"].as_str() {
+                            eprintln!("live: {text}");
+                        }
+                    }
+                    other => feedback.push(format!("unknown live tool {other}")),
+                },
+                LiveEvent::TranscriptIn { text, final_chunk } => {
+                    eprintln!("heard{}: {text}", if final_chunk { "" } else { " (partial)" });
+                }
+                LiveEvent::TranscriptOut { text } => eprintln!("live: {text}"),
+                LiveEvent::TurnComplete => {}
+                LiveEvent::Error(e) => {
+                    let mut r = RunResult::new(RunStatus::Error, "the live session failed", turns);
+                    r.error = Some(e);
+                    return r;
+                }
+            }
+        }
+        RunResult::new(RunStatus::Done, "live session ended", turns)
+    }
+
     /// Dispatch one line. Returns (done summary, whether anything failed).
     async fn handle_line(
         &mut self,
@@ -787,6 +838,44 @@ mod tests {
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "instant command");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the model must never be called for an instant command");
+    }
+
+    #[tokio::test]
+    async fn live_tool_calls_share_the_gate_and_executor() {
+        use windfall_llm::live::{FakeLive, LiveEvent};
+        let provider = MockProvider::new("mock:x", vec![]);
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        let mut live = FakeLive::new(vec![
+            LiveEvent::TranscriptIn { text: "click and type".into(), final_chunk: true },
+            LiveEvent::ToolCall {
+                call_id: "t1".into(),
+                name: "act".into(),
+                args: serde_json::json!({"lines": ["click 5 5", "type \"rm -rf /\"", "done \"live ok\""]}),
+            },
+        ]);
+        let r = b.run_live(&mut live).await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.summary, "live ok");
+    }
+
+    #[tokio::test]
+    async fn live_errors_end_the_session() {
+        use windfall_llm::live::{FakeLive, LiveEvent};
+        let mut b = brain_with(MockProvider::new("mock:x", vec![]), Mode::DryRun, Box::new(DenyAll));
+        let mut live = FakeLive::new(vec![LiveEvent::Error("socket closed".into())]);
+        let r = b.run_live(&mut live).await;
+        assert_eq!(r.status, RunStatus::Error);
+        assert_eq!(r.error.as_deref(), Some("socket closed"));
+    }
+
+    #[tokio::test]
+    async fn live_backend_exhaustion_is_a_clean_end() {
+        use windfall_llm::live::FakeLive;
+        let mut b = brain_with(MockProvider::new("mock:x", vec![]), Mode::DryRun, Box::new(DenyAll));
+        let mut live = FakeLive::new(vec![]);
+        let r = b.run_live(&mut live).await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert_eq!(r.summary, "live session ended");
     }
 
     #[tokio::test]
