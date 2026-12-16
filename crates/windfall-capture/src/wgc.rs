@@ -39,14 +39,14 @@ mod imp {
         pub fn init() -> Result<Self, WgcError> {
             use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE};
             use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-            // SAFETY: balanced by Drop when we own the init.
+            // SAFETY: balanced by Drop whenever the call incremented the
+            // thread's init count (S_OK and S_FALSE both do; only
+            // RPC_E_CHANGED_MODE leaves the count untouched).
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            if hr == S_FALSE {
-                Ok(Self { uninit: false }) // already initialized: not ours to undo
-            } else if hr.is_ok() {
+            if hr == S_FALSE || hr.is_ok() {
                 Ok(Self { uninit: true })
             } else if hr == RPC_E_CHANGED_MODE {
-                Ok(Self { uninit: false }) // an STA exists: WinRT still works
+                Ok(Self { uninit: false }) // an STA already exists: not ours to undo
             } else {
                 Err(WgcError::WinRt(format!("CoInitializeEx failed: {hr:?}")))
             }
@@ -62,13 +62,57 @@ mod imp {
         }
     }
 
+    /// Keeps `GraphicsCapture.dll` mapped for the lifetime of the process.
+    ///
+    /// WGC runs an internal worker thread (a `CreateThread` started inside
+    /// `GraphicsCapture.dll`) that can still be alive for a short while after
+    /// the last frame pool and session are released. COM refcounts the module
+    /// per live object, so under create/destroy cycles the DLL can be unmapped
+    /// while that thread is still running, and the thread then faults
+    /// executing at an unmapped address (`0xc0000005` in `GraphicsCapture.dll`;
+    /// reproduced under parallel `cargo test` with two real capture sessions).
+    /// Holding one extra load count for the whole process removes the race at
+    /// the cost of ~250 KB of resident code.
+    fn pin_graphics_capture_dll() {
+        use std::sync::OnceLock;
+        use windows::core::w;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleExW, LoadLibraryW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            GET_MODULE_HANDLE_EX_FLAG_PIN,
+        };
+        static PINNED: OnceLock<()> = OnceLock::new();
+        PINNED.get_or_init(|| {
+            // SAFETY: plain LoadLibraryW of a system DLL. The returned handle
+            // is deliberately never freed, so the module load count can never
+            // fall to zero while the process lives.
+            if let Ok(h) = unsafe { LoadLibraryW(w!("GraphicsCapture.dll")) } {
+                let mut out = HMODULE::default();
+                // Belt and braces: PIN makes FreeLibrary from any component a
+                // no-op for this module. The module's base address is a valid
+                // "address in the module" for FROM_ADDRESS.
+                // SAFETY: `h` is a live module handle from LoadLibraryW.
+                let _ = unsafe {
+                    GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                        windows::core::PCWSTR(h.0 as *const u16),
+                        &mut out,
+                    )
+                };
+            }
+        });
+    }
+
     pub struct WgcCapture {
-        _com: ComGuard,
+        // `_com` MUST be declared last: struct fields drop in declaration
+        // order, and every WinRT/COM pointer below must be released while COM
+        // is still initialized on this thread.
         _device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
         context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
         pool: windows::Graphics::Capture::Direct3D11CaptureFramePool,
         session: windows::Graphics::Capture::GraphicsCaptureSession,
         _item: windows::Graphics::Capture::GraphicsCaptureItem,
+        _com: ComGuard,
         width: u32,
         height: u32,
     }
@@ -96,6 +140,7 @@ mod imp {
         }
 
         fn new(target: ItemTarget) -> Result<Self, WgcError> {
+            pin_graphics_capture_dll();
             let com = ComGuard::init()?;
             use windows::core::{Interface, HSTRING};
             use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
@@ -277,6 +322,29 @@ mod imp {
             let f = cap.grab().expect("first frame");
             assert!(f.width > 0 && f.height > 0);
             assert_eq!(f.bgra.len(), (f.width * f.height * 4) as usize);
+        }
+
+        #[test]
+        fn graphics_capture_dll_stays_mapped_after_drop() {
+            // Regression: the WGC worker thread must never outlive the
+            // module's code. `pin_graphics_capture_dll` holds a permanent
+            // load count, so the module is still mapped after a full
+            // create -> grab -> drop -> CoUninitialize cycle.
+            let region = crate::display::pick_display(0).unwrap().rect;
+            {
+                let mut cap = WgcCapture::for_monitor(region).expect("WGC available");
+                let _ = cap.grab();
+            }
+            // SAFETY: pure module lookup.
+            let h = unsafe {
+                windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::w!(
+                    "GraphicsCapture.dll"
+                ))
+            };
+            assert!(
+                matches!(&h, Ok(m) if !m.0.is_null()),
+                "GraphicsCapture.dll was unloaded: {h:?}"
+            );
         }
     }
 }
