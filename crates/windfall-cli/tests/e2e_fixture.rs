@@ -27,6 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
+/// The two fixture tests share one process, one window class and the same
+/// statics: they must never run at the same time.
+static FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Cursor position at the moment the button handler ran, if it ran.
 static CLICK_CURSOR: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 const BUTTON_ID: usize = 4242;
@@ -209,6 +212,7 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
 
 #[test]
 fn fixture_window_end_to_end_background_run() {
+    let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::start();
     // Let the window settle.
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -364,6 +368,7 @@ fn esc_twice_through_the_real_hooks_stops_the_brain() {
 /// debug one cargo built for this test run.
 #[test]
 fn the_real_binary_presses_the_fixture_button() {
+    let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bin = {
         let release = std::env::var("WINDFALL_RELEASE_BIN").ok().map(std::path::PathBuf::from);
         match release {
