@@ -21,12 +21,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU, MSG,
-    PeekMessageW, PM_REMOVE, RegisterClassW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    PeekMessageW, PM_REMOVE, RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
 const BUTTON_ID: usize = 4242;
+/// A secret that must never appear anywhere the model, logs or the user could
+/// see it.
+const CANARY: &str = "WINDFALL_SECRET_999";
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -95,6 +99,23 @@ impl Fixture {
                     None,
                 )
                 .unwrap();
+                // A real password field holding a canary: nothing may ever read it.
+                let password = CreateWindowExW(
+                    WS_EX_CLIENTEDGE,
+                    w!("EDIT"),
+                    w!(""),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0020), // ES_PASSWORD
+                    20,
+                    70,
+                    200,
+                    28,
+                    main,
+                    HMENU::default(),
+                    windows::Win32::Foundation::HINSTANCE(hinst.0),
+                    None,
+                )
+                .unwrap();
+                let _ = SetWindowTextW(password, &windows::core::HSTRING::from(CANARY));
                 let _ = ShowWindow(main, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
                 let _ = tx.send(main.0 as isize);
                 let mut msg = MSG::default();
@@ -185,6 +206,25 @@ fn fixture_window_end_to_end_background_run() {
         .clone();
     let center = button.rect.center();
 
+    // The canary password: present as an element, never as a value.
+    let password_el = table
+        .iter()
+        .find(|e| e.is_password)
+        .expect("password element in the fixture tree")
+        .clone();
+    assert_eq!(password_el.value, None, "a password value must never be read");
+    for el in &table {
+        assert!(!format!("{el:?}").contains(CANARY), "canary leaked in element {el:?}");
+    }
+    // Acting on it by element is refused outright.
+    let refused = engine.act(
+        fixture.hwnd,
+        &password_el,
+        windfall_uia::tree::UiaAction::Press,
+        None,
+    );
+    assert!(refused.is_err(), "pressing a password field must be refused, got {refused:?}");
+
     // The mock model writes exactly what a planner would: click the button, done.
     let lines = vec![format!("click {:.0} {:.0}", center.x, center.y), "done \"fixture ok\"".to_string()];
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -202,13 +242,17 @@ fn fixture_window_end_to_end_background_run() {
     .expect("capture session");
 
     let frames = LiveFrames::new(capture, Some(engine), Some(fixture.hwnd));
+    let trace_dir = tempfile::tempdir().expect("trace dir");
+    let trace = Arc::new(
+        windfall_core::trace::TraceStore::open(trace_dir.path(), "s_e2e").expect("trace store"),
+    );
     let mut brain = Brain::new(
         Arc::new(provider),
         Gate::new(Default::default()),
         Some(Arc::new(HeuristicScorer)),
         Executor::new(Mode::Background).with_uia(),
         Box::new(frames),
-        None,
+        Some(trace),
         BrainConfig { max_turns: 3, max_seconds: 60.0, ..Default::default() },
         Box::new(DenyAll),
     );
@@ -226,4 +270,63 @@ fn fixture_window_end_to_end_background_run() {
     assert!(CLICKED.load(Ordering::SeqCst), "the fixture button must have been pressed");
     // ...and the pointer never moved.
     assert_eq!(before, cursor(), "background mode must not move the cursor");
+
+    // The canary never reached the trace either.
+    let trace_text =
+        std::fs::read_to_string(trace_dir.path().join("s_e2e").join("trace.jsonl")).expect("trace file");
+    assert!(!trace_text.contains(CANARY), "canary leaked into the trace");
+    assert!(trace_text.contains("session"), "the trace has records");
+}
+
+#[test]
+fn esc_twice_through_the_real_hooks_stops_the_brain() {
+    use windfall_input::hooks::HookThread;
+    use windfall_input::monitor::{HookState, UserMonitor, UserSignal};
+
+    // Real listen-only hooks on their own thread, exactly as a session runs them.
+    let state = Arc::new(HookState::new(12));
+    let hooks = HookThread::install(state.clone()).expect("hooks install");
+
+    // What a session does: map the hook signal onto the brain's stop flag.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (watch_state, watch_stop) = (state.clone(), stop.clone());
+    let watcher = std::thread::spawn(move || {
+        let monitor = UserMonitor::from_state(watch_state);
+        while monitor.signal() != Some(UserSignal::Stop) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        watch_stop.store(true, Ordering::SeqCst);
+    });
+
+    // Exactly what keyboard_proc does on two real Esc key-downs within 1 s.
+    let now = windfall_input::hooks::now_ms();
+    assert!(!state.on_escape(now), "one Esc is not a stop");
+    assert!(state.on_escape(now + 80), "two Esc within a second stop everything");
+
+    // A brain mid-stream sees the flag and stops without finishing its plan.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let provider = windfall_llm::mock::MockProvider::new(
+        "mock:slow",
+        vec![
+            windfall_llm::mock::MockStep::Delay(std::time::Duration::from_millis(400)),
+            windfall_llm::mock::MockStep::Text("click 1 2\n".into()),
+        ],
+    );
+    let mut brain = Brain::new(
+        Arc::new(provider),
+        Gate::new(Default::default()),
+        Some(Arc::new(HeuristicScorer)),
+        Executor::new(Mode::DryRun),
+        Box::new(windfall_cli::brain::NoFrames),
+        None,
+        BrainConfig::default(),
+        Box::new(DenyAll),
+    )
+    .with_stop(stop);
+    let started = std::time::Instant::now();
+    let r = rt.block_on(brain.run("x"));
+    assert_eq!(r.status, RunStatus::Stopped, "{r:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "the stop must propagate quickly");
+    watcher.join().expect("watcher");
+    drop(hooks);
 }

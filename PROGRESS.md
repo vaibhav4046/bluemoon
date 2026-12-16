@@ -82,7 +82,12 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Win32 fixture window on a pumped thread, a mock SSE model over loopback HTTP,
   real WGC capture of its region, the real UIA tree, the safety gate and the
   background executor - one run presses the fixture button (WM_COMMAND fired)
-  and the pointer never moves. Passes in ~11 s.
+  and the pointer never moves.
+- [x] Canary password in the combined harness: the field is in the table but its
+  value is never read, the canary never appears in elements or the trace, and
+  acting on it by `#N` is refused.
+- [x] Hook-driven Esc-twice preemption: real WH_*_LL hooks installed, two Esc
+  key-downs through the same code path as the callback stop the brain mid-stream.
 - [ ] System tray, native companion orb animation, MSI packaging, signed
   releases.
 
@@ -91,6 +96,5 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 1. Wire Live mode into the brain (realtime audio in, tool calls out).
 2. Overlay: animated state transitions, hit-testable pill and modal.
 3. Tray icon + single-instance daemon.
-4. Extend the combined harness: canary password field, hook preemption, and
-   the release binary.
+4. Extend the combined harness to drive the release binary.
 5. Tune UIA further (per-window cache keyed by frame seq).
