@@ -163,15 +163,31 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 64 * 1024];
                 let mut head = Vec::new();
-                loop {
+                let header_end = loop {
                     let Ok(n) = socket.read(&mut buf).await else { return };
                     if n == 0 {
                         return;
                     }
                     head.extend_from_slice(&buf[..n]);
-                    if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                // Drain the body (a planner request carries a screen image)
+                // before answering, or the client sees a reset mid-upload.
+                let headers = String::from_utf8_lossy(&head[..header_end]).to_ascii_lowercase();
+                let content_length: usize = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                let mut have = head.len() - header_end;
+                while have < content_length {
+                    let Ok(n) = socket.read(&mut buf).await else { return };
+                    if n == 0 {
                         break;
                     }
+                    have += n;
                 }
                 let mut body = String::new();
                 for line in &lines {
@@ -339,4 +355,134 @@ fn esc_twice_through_the_real_hooks_stops_the_brain() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "the stop must propagate quickly");
     watcher.join().expect("watcher");
     drop(hooks);
+}
+
+/// The real `windfall.exe` drives this fixture: a separate process, the same
+/// mock model, real capture, real UIA, background mode.
+///
+/// Prefers the release binary (`WINDFALL_RELEASE_BIN`), falls back to the
+/// debug one cargo built for this test run.
+#[test]
+fn the_real_binary_presses_the_fixture_button() {
+    let bin = {
+        let release = std::env::var("WINDFALL_RELEASE_BIN").ok().map(std::path::PathBuf::from);
+        match release {
+            Some(p) if p.is_file() => p,
+            _ => std::path::PathBuf::from(env!("CARGO_BIN_EXE_windfall")),
+        }
+    };
+    assert!(bin.is_file(), "agent binary not found at {}", bin.display());
+
+    // Physical pixels everywhere: UIA rects are only truthful once this
+    // process is per-monitor DPI aware.
+    windfall_core::coord::init_dpi_awareness();
+    let fixture = Fixture::start();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // Where is the button? (Cross-process UIA from this test process.)
+    let engine = windfall_uia::engine::UiaEngine::spawn().expect("UIA engine");
+    let table = engine.tree(fixture.hwnd, 150).expect("fixture tree");
+    let button = table
+        .iter()
+        .find(|e| e.role == "Button" && e.name == "Press me")
+        .expect("button in the fixture tree")
+        .clone();
+    let center = button.rect.center();
+
+    // A mock model and a config the child process will read.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let base = rt.block_on(mock_llm_server(vec![
+        format!("click {:.0} {:.0}", center.x, center.y),
+        "done \"binary ok\"".to_string(),
+    ]));
+    let dir = tempfile::tempdir().expect("config dir");
+    let config = dir.path().join("windfall.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+[model]
+planner = "mock-http:planner"
+decider = "local"
+max_turns_hint = 3
+
+[providers.mock-http]
+kind = "openai-compatible"
+base_url = "{base}"
+key_env = ""
+
+[safety]
+confirm_risky = true
+"#
+        ),
+    )
+    .expect("write config");
+
+    let own_exe = std::env::current_exe()
+        .expect("current exe")
+        .file_name()
+        .expect("file name")
+        .to_string_lossy()
+        .into_owned();
+
+    let mut child = std::process::Command::new(&bin)
+        .args([
+            "run",
+            "press the button in the fixture window",
+            "--mode",
+            "background",
+            "--target-app",
+            &own_exe,
+            "--provider",
+            "mock-http:planner",
+            "--config",
+            config.to_str().unwrap(),
+            "--yes",
+            "--max-turns",
+            "3",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn windfall.exe");
+
+    // Bounded wait: 120 s, then kill.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("windfall.exe did not finish within 120 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let mut out = String::new();
+    if let Some(mut s) = child.stdout.take() {
+        use std::io::Read;
+        let _ = s.read_to_string(&mut out);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        use std::io::Read;
+        let _ = s.read_to_string(&mut out);
+    }
+    assert!(status.success(), "windfall.exe failed ({status:?}):\n{out}");
+
+    // The child pressed the button: the handler ran here.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !CLICKED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(CLICKED.load(Ordering::SeqCst), "the child process must have pressed the button:\n{out}");
+    let at_press = CLICK_CURSOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .expect("handler recorded the cursor");
+    assert!(
+        !button
+            .rect
+            .contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+        "the press came from the pointer, not UIA"
+    );
 }

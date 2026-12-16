@@ -34,6 +34,10 @@ cargo build --release
 .\target\release\windfall.exe demo      # scripted dry run: no key, nothing touched
 .\target\release\windfall.exe doctor    # what this machine has, and fixes in plain words
 .\target\release\windfall.exe bench     # real measured timings on this machine
+.\target\release\windfall.exe serve     # the local dashboard (web UI + JSON API)
+.\target\release\windfall.exe voice     # talk instead of typing (needs model.stt)
+.\target\release\windfall.exe replay    # six-clock latency table of the newest run
+.\target\release\windfall.exe notes add Notepad "Use short lines"
 ```
 
 Try it on your desktop (dry run is the default, and it injects nothing):

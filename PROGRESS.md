@@ -87,6 +87,11 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   acting on it by `#N` is refused.
 - [x] Hook-driven Esc-twice preemption: real WH_*_LL hooks installed, two Esc
   key-downs through the same code path as the callback stop the brain mid-stream.
+- [x] Cross-process binary test (`the_real_binary_presses_the_fixture_button`):
+  the actual `windfall.exe` is spawned as a child process, binds the fixture
+  window by exe name, talks to the mock SSE model, captures, walks UIA and
+  presses the fixture button - verified with the debug binary and re-run with
+  `WINDFALL_RELEASE_BIN` pointing at the release build.
 - [x] `inspect X Y W H` executes: the newest JPEG frame is decoded, the region
   cropped (clamped to the frame), re-encoded and attached as an extra image to
   the next planner request. Unit-tested for bounds; a brain test proves turn 2
