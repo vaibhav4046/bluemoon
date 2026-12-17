@@ -33,7 +33,7 @@ pub struct ProcessIdentity {
 mod imp {
     use super::*;
     use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
@@ -234,6 +234,120 @@ mod imp {
         Some(union)
     }
 
+    /// Find a window by exe name or title substring; the foreground window
+    /// when the query is empty.
+    pub fn find_window(query: &str) -> Option<WindowInfo> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return foreground();
+        }
+        if let Some(w) = topmost_app(&q) {
+            return Some(w);
+        }
+        list_windows()
+            .into_iter()
+            .find(|w| w.title.to_ascii_lowercase().contains(&q))
+    }
+
+    /// Bring a window to the foreground, restoring it if minimized.
+    pub fn activate(hwnd: isize) -> Result<(), String> {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        // SAFETY: plain window handle; every call checks its own BOOL result.
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            if SetForegroundWindow(h).as_bool() {
+                return Ok(());
+            }
+            // The foreground lock refuses cross-process activation; attach to
+            // the foreground thread's input queue and retry.
+            let fg = GetForegroundWindow();
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let me = GetCurrentThreadId();
+            let attached = fg_tid != 0 && AttachThreadInput(me, fg_tid, true).as_bool();
+            let ok = SetForegroundWindow(h).as_bool();
+            if attached {
+                let _ = AttachThreadInput(me, fg_tid, false);
+            }
+            if ok {
+                Ok(())
+            } else {
+                Err("the foreground lock refused to activate the window".into())
+            }
+        }
+    }
+
+    /// Arrange a window on its monitor's work area: `left`, `right`, `center`,
+    /// `maximize`, `minimize` or `restore`.
+    pub fn arrange(hwnd: isize, action: &str) -> Result<(), String> {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsZoomed, SetWindowPos, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+            SWP_NOACTIVATE, SWP_NOZORDER,
+        };
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        // SAFETY: window handle from the caller; BOOL/Result returns checked.
+        unsafe {
+            match action {
+                "maximize" => {
+                    let _ = ShowWindow(h, SW_MAXIMIZE);
+                    return Ok(());
+                }
+                "minimize" => {
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                    return Ok(());
+                }
+                "restore" => {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                    return Ok(());
+                }
+                "left" | "right" | "center" => {}
+                other => return Err(format!("unknown window action {other:?}")),
+            }
+            if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return Err("GetMonitorInfo failed for the window's monitor".into());
+            }
+            let work = info.rcWork;
+            let (w, h2) = (work.right - work.left, work.bottom - work.top);
+            let (x, y, w, h2) = match action {
+                "left" => (work.left, work.top, w / 2, h2),
+                "right" => (work.left + w / 2, work.top, w / 2, h2),
+                _ => {
+                    let (cw, ch) = (w * 3 / 5, h2 * 3 / 5);
+                    (work.left + (w - cw) / 2, work.top + (h2 - ch) / 2, cw, ch)
+                }
+            };
+            SetWindowPos(h, HWND::default(), x, y, w, h2, SWP_NOZORDER | SWP_NOACTIVATE)
+                .map_err(|e| format!("SetWindowPos failed: {e}"))
+        }
+    }
+
+    /// Ask a window to close (WM_CLOSE); the app may still prompt.
+    pub fn close_window(hwnd: isize) -> Result<(), String> {
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        // SAFETY: Posting WM_CLOSE to a live handle; the Result is checked.
+        unsafe {
+            PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0))
+                .map_err(|e| format!("PostMessage(WM_CLOSE) failed: {e}"))
+        }
+    }
+
     // Keeps the GetModuleBaseNameW import honest if the exe path changes.
     #[allow(dead_code)]
     fn module_base_name(pid: u32) -> String {
@@ -277,6 +391,18 @@ mod imp {
     pub fn bounds_of_process(_pid: u32) -> Option<Rect> {
         None
     }
+    pub fn find_window(_query: &str) -> Option<WindowInfo> {
+        None
+    }
+    pub fn activate(_hwnd: isize) -> Result<(), String> {
+        Err("window control is Windows-only".into())
+    }
+    pub fn arrange(_hwnd: isize, _action: &str) -> Result<(), String> {
+        Err("window control is Windows-only".into())
+    }
+    pub fn close_window(_hwnd: isize) -> Result<(), String> {
+        Err("window control is Windows-only".into())
+    }
 }
 
 pub use imp::*;
@@ -310,5 +436,11 @@ mod tests {
             assert!(!w.rect.is_empty());
             assert!(w.pid > 0);
         }
+    }
+
+    #[test]
+    fn find_window_is_foreground_for_empty_and_none_for_unknown() {
+        assert_eq!(find_window(""), foreground());
+        assert!(find_window("windfall-no-such-app-xyz").is_none());
     }
 }

@@ -10,7 +10,7 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Reference architecture mapped (3 explorer passes over the Freefall repo:
   protocol/DSL, brain/safety/decisions, capture/providers/CLI/app) and written
   up in `docs/FREEFALL_PARITY_SPEC.md`.
-- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (362 tests passed, 0 failed across all unit + integration suites),
+- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (370 tests passed, 0 failed across all unit + integration suites),
   `cargo clippy --workspace --all-targets -- -D warnings` green (0 errors, 0 warnings).
 - [x] Shipped config guard (`crates/windfall-cli/tests/configs.rs`): the
   canonical `windfall.template.toml` and `windfall.example.toml` plus all four
@@ -37,6 +37,11 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Streaming line DSL + markdown fence tolerance + 64 KiB line cap.
 - [x] Instant commands: scroll/tabs/zoom/clicks/type/open/again, matched before
   any model call (proven by a test whose provider would count a call).
+- [x] Window control: `window switch|left|right|center|maximize|minimize|restore|close "App"`
+  through real Win32 calls (`SetForegroundWindow` with a foreground-lock retry,
+  `SetWindowPos` on the monitor work area, `WM_CLOSE`), instant phrases
+  ("switch to chrome", "put notes on the left"), confirm-gated close, and a
+  fixture-window E2E test that really moves a window.
 - [x] Two-tier safety gate: Tier 1 destructive patterns + confirm combos,
   Tier 2 bounded risk with fail-closed, blocking worker for real timeouts.
 - [x] Prompt-injection shield: unforgeable untrusted fences, marker stripping.

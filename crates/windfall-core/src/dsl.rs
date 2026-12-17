@@ -179,6 +179,11 @@ pub enum Command {
     Open {
         target: String,
     },
+    /// Move, switch, minimize or close a top-level window.
+    Window {
+        action: String,
+        app: String,
+    },
     // ---- pointer lane / guide ----
     Point {
         target: PointTarget,
@@ -538,6 +543,29 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             need(args, 1, "open", "\"app or folder\"")?;
             Command::Open { target: rest(args) }
         }
+        "window" => {
+            need(args, 1, "window", "ACTION [app]")?;
+            let action = match args[0].text.to_ascii_lowercase().as_str() {
+                "switch" | "focus" | "activate" => "switch",
+                "left" => "left",
+                "right" => "right",
+                "center" | "centre" => "center",
+                "maximize" | "maximise" | "max" => "maximize",
+                "minimize" | "minimise" | "min" => "minimize",
+                "restore" => "restore",
+                "close" => "close",
+                other => {
+                    return Err(DslError::BadArg {
+                        cmd: "window",
+                        what: format!("unknown action {other:?}"),
+                    })
+                }
+            };
+            Command::Window {
+                action: action.to_string(),
+                app: rest(&args[1..]),
+            }
+        }
         "point" => {
             need(
                 args,
@@ -768,6 +796,39 @@ mod tests {
                 target: "Google Chrome".into()
             })
         );
+    }
+
+    #[test]
+    fn parses_window_commands() {
+        assert_eq!(
+            parse_command("window left notepad"),
+            Ok(Command::Window {
+                action: "left".into(),
+                app: "notepad".into()
+            })
+        );
+        assert_eq!(
+            parse_command("window focus \"Google Chrome\""),
+            Ok(Command::Window {
+                action: "switch".into(),
+                app: "Google Chrome".into()
+            })
+        );
+        assert_eq!(
+            parse_command("window maximise"),
+            Ok(Command::Window {
+                action: "maximize".into(),
+                app: "".into()
+            })
+        );
+        assert!(matches!(
+            parse_command("window teleport notepad"),
+            Err(DslError::BadArg { .. })
+        ));
+        assert!(matches!(
+            parse_command("window"),
+            Err(DslError::Args { .. })
+        ));
     }
 
     #[test]

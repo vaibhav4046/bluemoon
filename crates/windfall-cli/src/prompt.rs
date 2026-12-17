@@ -43,6 +43,7 @@ hold mouse [left|right|middle] | release mouse
 inspect X Y W H     say "short reply"                       done "summary"
 task add "..." | task activate ID | task done ID | note "..."
 open "App or folder"
+window switch|left|right|center|maximize|minimize|restore|close "App"
 
 Rules:
 - Start with the single most useful command immediately; speed matters.

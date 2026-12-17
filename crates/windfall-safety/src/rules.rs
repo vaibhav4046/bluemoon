@@ -274,6 +274,12 @@ pub fn assess_tier1(
                 });
             }
         }
+        Command::Window { action, .. } if action == "close" => {
+            out.push(Finding::Confirm {
+                reason: "closing a window can lose unsaved work".into(),
+                rule: "window-close",
+            });
+        }
         Command::Done { .. } | Command::Say { .. } | Command::Clear | Command::Note { .. } => {}
         _ => {}
     }
@@ -287,6 +293,28 @@ mod tests {
 
     fn typed(text: &str) -> Command {
         Command::Type { text: text.into() }
+    }
+
+    #[test]
+    fn closing_a_window_confirms_but_tiling_does_not() {
+        let close = assess_tier1(
+            &Command::Window {
+                action: "close".into(),
+                app: "notepad".into(),
+            },
+            None,
+            Mode::Drive,
+        );
+        assert!(close.iter().any(|f| matches!(f, Finding::Confirm { .. })));
+        let left = assess_tier1(
+            &Command::Window {
+                action: "left".into(),
+                app: "notepad".into(),
+            },
+            None,
+            Mode::Drive,
+        );
+        assert!(left.is_empty());
     }
 
     #[test]

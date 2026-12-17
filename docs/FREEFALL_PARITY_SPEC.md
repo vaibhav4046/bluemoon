@@ -86,6 +86,7 @@ hold mouse [left|right|middle] | release mouse
 inspect X Y W H     say "..."                              done "summary"
 task add "..." | task activate ID | task done ID | note "..."
 press #N            type #N "text"      focus #N            open "App"
+window switch|left|right|center|maximize|minimize|restore|close "App"
 point ...           circle/arrow/highlight/clear            (ink)
 ```
 

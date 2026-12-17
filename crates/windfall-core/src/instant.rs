@@ -139,6 +139,41 @@ pub fn match_instant(text: &str, ctx: &InstantCtx, state: &mut InstantState, now
         _ => {}
     }
 
+    // ---- windows ----
+    for (verb, action) in [
+        ("switch to ", "switch"),
+        ("focus ", "switch"),
+        ("maximize ", "maximize"),
+        ("maximise ", "maximize"),
+        ("minimize ", "minimize"),
+        ("minimise ", "minimize"),
+    ] {
+        if let Some(rest) = t.strip_prefix(verb) {
+            if let Some(app) = window_app(rest) {
+                return Some(vec![window_line(action, &app)]);
+            }
+        }
+    }
+    if let Some(rest) = t.strip_prefix("put ").or_else(|| t.strip_prefix("move ")) {
+        for (side, suffixes) in [
+            ("left", [" on the left", " to the left"]),
+            ("right", [" on the right", " to the right"]),
+        ] {
+            for suffix in suffixes {
+                if let Some(name) = rest.strip_suffix(suffix) {
+                    if let Some(app) = window_app(name) {
+                        return Some(vec![window_line(side, &app)]);
+                    }
+                }
+            }
+        }
+    }
+    match t.as_str() {
+        "maximize" | "maximise" => return Some(vec!["window maximize".to_string()]),
+        "minimize" | "minimise" => return Some(vec!["window minimize".to_string()]),
+        _ => {}
+    }
+
     // ---- pointer clicks ----
     if matches!(t.as_str(), "click" | "click here" | "click there" | "double click" | "right click") {
         let (x, y) = ctx.pointer?;
@@ -181,6 +216,40 @@ pub fn match_instant(text: &str, ctx: &InstantCtx, state: &mut InstantState, now
         return Some(vec![format!("open \"{name}\"")]);
     }
     None
+}
+
+/// The app name in a window phrase, or "" for "this window".
+fn window_app(rest: &str) -> Option<String> {
+    let mut name = rest
+        .trim()
+        .trim_end_matches(" window")
+        .trim_end_matches(" app")
+        .trim();
+    for art in ["a ", "an ", "the ", "my "] {
+        if let Some(stripped) = name.strip_prefix(art) {
+            name = stripped.trim();
+            break;
+        }
+    }
+    if matches!(
+        name,
+        "" | "it" | "this" | "that" | "the" | "a" | "an" | "my"
+    ) {
+        return Some(String::new());
+    }
+    if name.is_empty() || name.split_whitespace().count() > 4 {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn window_line(action: &str, app: &str) -> String {
+    if app.is_empty() {
+        format!("window {action}")
+    } else {
+        let escaped = app.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("window {action} \"{escaped}\"")
+    }
 }
 
 fn parse_notches(s: &str) -> Option<i32> {
@@ -270,6 +339,39 @@ mod tests {
         assert_eq!(match_instant("zoom in", &ctx(), &mut st, 0).unwrap(), vec!["press control+="]);
         let mac = InstantCtx { platform: "macos", ..ctx() };
         assert_eq!(match_instant("zoom out", &mac, &mut st, 0).unwrap(), vec!["press cmd+-"]);
+    }
+
+    #[test]
+    fn window_phrases_map_to_window_commands() {
+        let mut st = InstantState::default();
+        assert_eq!(
+            match_instant("switch to chrome", &ctx(), &mut st, 0).unwrap(),
+            vec!["window switch \"chrome\""]
+        );
+        assert_eq!(
+            match_instant("maximize the browser", &ctx(), &mut st, 0).unwrap(),
+            vec!["window maximize \"browser\""]
+        );
+        assert_eq!(
+            match_instant("minimize notepad", &ctx(), &mut st, 0).unwrap(),
+            vec!["window minimize \"notepad\""]
+        );
+        assert_eq!(
+            match_instant("put notes on the left", &ctx(), &mut st, 0).unwrap(),
+            vec!["window left \"notes\""]
+        );
+        assert_eq!(
+            match_instant("move chrome to the right", &ctx(), &mut st, 0).unwrap(),
+            vec!["window right \"chrome\""]
+        );
+        assert_eq!(
+            match_instant("maximize", &ctx(), &mut st, 0).unwrap(),
+            vec!["window maximize"]
+        );
+        assert_eq!(
+            match_instant("switch to the window", &ctx(), &mut st, 0).unwrap(),
+            vec!["window switch"]
+        );
     }
 
     #[test]

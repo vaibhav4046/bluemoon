@@ -505,3 +505,26 @@ confirm_risky = true
         "the press came from the pointer, not UIA"
     );
 }
+
+/// Window control really moves a real window on this machine.
+#[test]
+fn window_control_arranges_the_fixture() {
+    let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::start();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let before =
+        windfall_core::winlist::find_window("Windfall e2e fixture").expect("fixture is listed");
+    assert_eq!(before.hwnd, fixture.hwnd);
+
+    windfall_core::winlist::arrange(fixture.hwnd, "left").expect("arrange left");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let after =
+        windfall_core::winlist::find_window("Windfall e2e fixture").expect("still listed");
+    assert_ne!(after.rect, before.rect, "the window moved");
+    assert!(
+        after.rect.x <= before.rect.x,
+        "left tile hugs the work-area edge: {after:?} vs {before:?}"
+    );
+
+    windfall_core::winlist::arrange(fixture.hwnd, "restore").expect("restore");
+}

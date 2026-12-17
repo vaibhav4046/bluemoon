@@ -13,7 +13,7 @@ Status vocabulary:
   with no app-specific automation and no test for that use case.
 - **gap** - a required primitive is missing entirely; the task cannot be done.
 
-Summary: **4 implemented, 72 partial, 4 gap** out of 80.
+Summary: **5 implemented, 71 partial, 4 gap** out of 80.
 
 ---
 
@@ -21,7 +21,7 @@ Summary: **4 implemented, 72 partial, 4 gap** out of 80.
 
 | # | Use case | Status | Evidence / what is missing |
 |---|----------|--------|----------------------------|
-| 1 | Open/close/switch apps, arrange windows, fullscreen, split view | partial | `open <app>` exists: aliases in `crates/windfall-cli/src/executor.rs::resolve_open_target`, spawn in `open_target`, instant `open` in `crates/windfall-core/src/instant.rs`. No window arrange/fullscreen/split-view code (`crates/windfall-core/src/winlist.rs` only lists and foregrounds windows). |
+| 1 | Open/close/switch apps, arrange windows, fullscreen, split view | implemented | `open <app>` (`executor.rs::resolve_open_target`/`open_target`), and `window switch|left|right|center|maximize|minimize|restore|close "App"` backed by real Win32 calls (`crates/windfall-core/src/winlist.rs::find_window/activate/arrange/close_window`, `SetForegroundWindow` with a foreground-lock retry, `SetWindowPos` on the monitor work area, `WM_CLOSE`). `close` is confirm-gated (`crates/windfall-safety/src/rules.rs`). Tests: `dsl::tests::parses_window_commands`, `executor::tests::{window_commands_plan_in_dry_run_and_never_act, background_refuses_window_commands, drive_window_on_unknown_app_fails_without_acting}`, `rules::tests::closing_a_window_confirms_but_tiling_does_not`, `instant::tests::window_phrases_map_to_window_commands`, E2E `window_control_arranges_the_fixture` (moves a real window). Fullscreen is maximize; split view is left + right. |
 | 2 | Dictate notes, packing lists, to-dos | partial | `windfall voice` records one utterance, transcribes it and runs it (`crates/windfall-cli/src/main.rs::voice`, `crates/windfall-voice/src/stt.rs`); `type` DSL; per-app notes (`crates/windfall-core/src/notes.rs`). No continuous dictation. |
 | 3 | Read screen aloud / summarise what is open | partial | TTS exists (`crates/windfall-voice/src/tts.rs::WindowsTts`, `windfall say`), screen text via `inspect` and capture frames, `Command::Say` in `crates/windfall-cli/src/brain.rs`. No dedicated read-aloud/summarise flow. |
 | 4 | Point-and-teach any UI ("point only, circle it") | implemented | Guide mode allows only Point/Circle/Arrow/Highlight/Clear (`crates/windfall-cli/src/executor.rs`), overlay ink board (`crates/windfall-overlay/src/ink.rs`, `overlay.rs::set_ink`). Tests: `executor::tests::guide_refuses_acting_commands`, `overlay::tests::overlay_shows_ink_and_clears`, `ink::tests::ink_commands_map`. |

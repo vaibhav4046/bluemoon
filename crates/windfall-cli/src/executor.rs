@@ -102,6 +102,16 @@ impl Executor {
 
     /// Dry-run: show the exact input ops, inject nothing.
     fn plan_only(&mut self, cmd: &Command) -> ExecOutcome {
+        if let Command::Window { action, app } = cmd {
+            let who = if app.is_empty() {
+                "the foreground window".to_string()
+            } else {
+                format!("{app:?}")
+            };
+            return ExecOutcome::Planned {
+                ops: vec![format!("window {action} {who}")],
+            };
+        }
         match plan_ops(cmd) {
             Ok(ops) => ExecOutcome::Planned {
                 ops: ops.iter().map(describe_op).collect(),
@@ -158,6 +168,11 @@ impl Executor {
                 };
             }
             Command::Open { target } => return open_target(target),
+            Command::Window { .. } => {
+                return ExecOutcome::Refused {
+                    reason: "window commands change the desktop; use drive mode".into(),
+                };
+            }
             _ => {}
         }
         let Some(uia) = &self.uia else {
@@ -242,6 +257,7 @@ impl Executor {
                 other => other,
             },
             Command::Open { target } => open_target(target),
+            Command::Window { action, app } => window_action(action, app),
             other => self.drive_ops(other),
         }
     }
@@ -342,6 +358,7 @@ fn kind_name(cmd: &Command) -> &'static str {
         Command::TypeInto { .. } => "type into element",
         Command::Focus { .. } => "focus",
         Command::Open { .. } => "open",
+        Command::Window { .. } => "window",
         Command::Point { .. } => "point",
         Command::Circle { .. } => "circle",
         Command::Arrow { .. } => "arrow",
@@ -381,6 +398,31 @@ pub fn resolve_open_target(target: &str) -> &str {
         "notepad"
     } else {
         trimmed
+    }
+}
+
+/// Act on a top-level window: switch to it, arrange it, or ask it to close.
+#[cfg(windows)]
+fn window_action(action: &str, app: &str) -> ExecOutcome {
+    let Some(w) = windfall_core::winlist::find_window(app) else {
+        return ExecOutcome::Failed {
+            reason: if app.is_empty() {
+                "there is no foreground window".to_string()
+            } else {
+                format!("no window matching {app:?}")
+            },
+        };
+    };
+    let result = match action {
+        "switch" => windfall_core::winlist::activate(w.hwnd),
+        "close" => windfall_core::winlist::close_window(w.hwnd),
+        other => windfall_core::winlist::arrange(w.hwnd, other),
+    };
+    match result {
+        Ok(()) => ExecOutcome::Ran {
+            detail: format!("window {action} {} ({})", w.exe, w.title),
+        },
+        Err(e) => ExecOutcome::Failed { reason: e },
     }
 }
 
@@ -533,6 +575,53 @@ mod tests {
                 "unexpected reason: {reason}"
             ),
             other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn window_commands_plan_in_dry_run_and_never_act() {
+        for (action, app) in [("left", "notepad"), ("switch", ""), ("close", "notepad")] {
+            let mut ex = fake_executor(Mode::DryRun, vec![]);
+            let out = ex.execute(&Command::Window {
+                action: action.into(),
+                app: app.into(),
+            });
+            match out {
+                ExecOutcome::Planned { ops } => {
+                    let joined = ops.join(" ");
+                    assert!(joined.contains(&format!("window {action}")), "{joined}");
+                }
+                other => panic!("expected Planned, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_refuses_window_commands() {
+        let mut ex = fake_executor(Mode::Background, vec![]);
+        ex.hwnd = Some(0);
+        ex.uia = None;
+        match ex.execute(&Command::Window {
+            action: "switch".into(),
+            app: "notepad".into(),
+        }) {
+            ExecOutcome::Refused { reason } => assert!(reason.contains("drive mode")),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_window_on_unknown_app_fails_without_acting() {
+        let mut ex = Executor::new(Mode::Drive);
+        let out = ex.execute(&Command::Window {
+            action: "left".into(),
+            app: "windfall-no-such-app-xyz".into(),
+        });
+        match out {
+            ExecOutcome::Failed { reason } => assert!(reason.contains("no window matching")),
+            other => panic!("expected Failed, got {other:?}"),
         }
     }
 
