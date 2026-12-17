@@ -41,11 +41,13 @@ windfall-safety = { path = "crates/windfall-safety" }
 windfall-capture = { path = "crates/windfall-capture" }
 windfall-uia = { path = "crates/windfall-uia" }
 windfall-input = { path = "crates/windfall-input" }
+windfall-overlay = { path = "crates/windfall-overlay" }
 windfall-voice = { path = "crates/windfall-voice" }
 windfall-llm = { path = "crates/windfall-llm" }
 windfall-mcp = { path = "crates/windfall-mcp" }
 
 # External
+sha2 = "0.11"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -55,6 +57,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process"] }
 tokio-util = "0.7"
 futures-util = "0.3"
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 bytes = "1"
 base64 = "0.22"
 rand = "0.8"

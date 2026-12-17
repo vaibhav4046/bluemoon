@@ -168,7 +168,13 @@ pub fn match_instant(text: &str, ctx: &InstantCtx, state: &mut InstantState, now
         return Some(vec![format!("type \"{escaped}\"")]);
     }
     if let Some(rest) = t.strip_prefix("open ") {
-        let name = rest.trim().trim_end_matches(" app").trim_end_matches(" application");
+        let mut name = rest.trim().trim_end_matches(" app").trim_end_matches(" application").trim();
+        for art in ["a ", "an ", "the ", "my "] {
+            if let Some(stripped) = name.strip_prefix(art) {
+                name = stripped.trim();
+                break;
+            }
+        }
         if name.is_empty() || name.split_whitespace().count() > 4 {
             return None;
         }
@@ -288,6 +294,8 @@ mod tests {
             vec!["type \"say \\\"hi\\\"\""]
         );
         assert_eq!(match_instant("open notepad", &ctx(), &mut st, 0).unwrap(), vec!["open \"notepad\""]);
+        assert_eq!(match_instant("open a browser", &ctx(), &mut st, 0).unwrap(), vec!["open \"browser\""]);
+        assert_eq!(match_instant("open the calculator app", &ctx(), &mut st, 0).unwrap(), vec!["open \"calculator\""]);
     }
 
     #[test]

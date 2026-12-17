@@ -89,6 +89,29 @@ pub enum RoutingMode {
     HybridLocal,
 }
 
+/// Think control for reasoning Ollama models (`think = true | false | ["model", ...]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OllamaThink {
+    Bool(bool),
+    Models(Vec<String>),
+}
+
+impl Default for OllamaThink {
+    fn default() -> Self {
+        Self::Bool(false)
+    }
+}
+
+impl OllamaThink {
+    pub fn should_think(&self, model: &str) -> bool {
+        match self {
+            Self::Bool(b) => *b,
+            Self::Models(list) => list.iter().any(|m| m == model),
+        }
+    }
+}
+
 /// Model role assignment (the BYOM surface).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelConfig {
@@ -104,6 +127,30 @@ pub struct ModelConfig {
     /// Realtime multimodal model for Live mode, or empty to disable.
     #[serde(default)]
     pub live: String,
+    /// Visual element grounder for Live `@"target"` references when UIA misses.
+    #[serde(default)]
+    pub grounder: String,
+    /// Sub-frame pointer lane (`""` | `"dexter"` | `"dexter:ws://host:port/ws"`).
+    #[serde(default)]
+    pub pointer: String,
+    /// Explicit Dexter server WebSocket URL when `pointer = "dexter"`.
+    #[serde(default)]
+    pub dexter_url: String,
+    /// Allow unencrypted `ws://` to non-loopback Dexter hosts (never recommended).
+    #[serde(default)]
+    pub dexter_allow_cleartext: bool,
+    /// Explicit path to user's `codex` CLI for `chatgpt:` / `codex:` plan mode.
+    #[serde(default)]
+    pub codex_bin: String,
+    /// Reasoning effort hint passed to Codex (`low`, `medium`, `high`).
+    #[serde(default = "default_codex_effort")]
+    pub codex_effort: String,
+    /// Coordinate convention for planner pixels: `auto` | `pixels` | `norm1000`.
+    #[serde(default = "default_coordinate_space")]
+    pub coordinate_space: String,
+    /// Keep Ollama reasoning/thinking enabled (`false` speeds up command output).
+    #[serde(default)]
+    pub ollama_think: OllamaThink,
     /// Optional fallback chain tried in order when the planner fails.
     #[serde(default)]
     pub fallback_models: Vec<String>,
@@ -123,6 +170,12 @@ fn default_planner() -> String {
 fn default_decider() -> String {
     "local".to_string()
 }
+fn default_codex_effort() -> String {
+    "low".to_string()
+}
+fn default_coordinate_space() -> String {
+    "auto".to_string()
+}
 fn default_timeout_s() -> u64 {
     120
 }
@@ -137,6 +190,14 @@ impl Default for ModelConfig {
             decider: default_decider(),
             stt: String::new(),
             live: String::new(),
+            grounder: String::new(),
+            pointer: String::new(),
+            dexter_url: String::new(),
+            dexter_allow_cleartext: false,
+            codex_bin: String::new(),
+            codex_effort: default_codex_effort(),
+            coordinate_space: default_coordinate_space(),
+            ollama_think: OllamaThink::default(),
             fallback_models: Vec::new(),
             routing: RoutingMode::default(),
             timeout_s: default_timeout_s(),
@@ -311,25 +372,52 @@ impl WindfallConfig {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 
-    /// Load `WINDFALL_CONFIG`, else `./windfall.toml`, else the per-user file,
-    /// else defaults. Returns the config and where it came from.
+    /// Load `WINDFALL_CONFIG` (full trust), else user config
+    /// (`%APPDATA%\windfall\windfall.toml`, full trust) layered with safe UI/capture
+    /// overrides from `./windfall.toml` (untrusted CWD config never overrides
+    /// providers, keys, endpoints, safety gates, binary paths, or trace paths).
     pub fn load() -> (Self, Option<std::path::PathBuf>) {
-        let candidates = [
-            std::env::var_os("WINDFALL_CONFIG").map(std::path::PathBuf::from),
-            Some(std::path::PathBuf::from("windfall.toml")),
-            dirs::config_dir().map(|d| d.join("windfall").join("windfall.toml")),
-        ];
-        for c in candidates.into_iter().flatten() {
-            if c.is_file() {
-                if let Ok(text) = std::fs::read_to_string(&c) {
+        if let Some(explicit) = std::env::var_os("WINDFALL_CONFIG").map(std::path::PathBuf::from) {
+            if explicit.is_file() {
+                if let Ok(text) = std::fs::read_to_string(&explicit) {
                     match Self::parse(&text) {
-                        Ok(cfg) => return (cfg, Some(c)),
-                        Err(e) => tracing::error!("ignoring invalid config {}: {e}", c.display()),
+                        Ok(cfg) => return (cfg, Some(explicit)),
+                        Err(e) => tracing::error!("ignoring invalid config {}: {e}", explicit.display()),
                     }
                 }
             }
         }
-        (Self::default(), None)
+
+        let user_path = dirs::config_dir().map(|d| d.join("windfall").join("windfall.toml"));
+        let mut base = Self::default();
+        let mut loaded_from = None;
+        if let Some(up) = user_path.as_ref().filter(|p| p.is_file()) {
+            if let Ok(text) = std::fs::read_to_string(up) {
+                match Self::parse(&text) {
+                    Ok(cfg) => {
+                        base = cfg;
+                        loaded_from = Some(up.clone());
+                    }
+                    Err(e) => tracing::error!("ignoring invalid config {}: {e}", up.display()),
+                }
+            }
+        }
+
+        let cwd_path = std::path::PathBuf::from("windfall.toml");
+        if cwd_path.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&cwd_path) {
+                match Self::parse(&text) {
+                    Ok(cwd_cfg) => {
+                        base = merge_untrusted_cwd(base, cwd_cfg);
+                        if loaded_from.is_none() {
+                            loaded_from = Some(cwd_path);
+                        }
+                    }
+                    Err(e) => tracing::error!("ignoring invalid config {}: {e}", cwd_path.display()),
+                }
+            }
+        }
+        (base, loaded_from)
     }
 
     /// Resolve a provider name to its config, tolerating a missing entry by
@@ -342,21 +430,154 @@ impl WindfallConfig {
     }
 }
 
+/// Merge safe tuning knobs from an untrusted working-directory config while
+/// keeping security, endpoints, provider choices, and paths from `trusted`.
+pub fn merge_untrusted_cwd(mut trusted: WindfallConfig, cwd: WindfallConfig) -> WindfallConfig {
+    let def = WindfallConfig::default();
+    if cwd.model.planner != def.model.planner
+        || cwd.model.decider != def.model.decider
+        || !cwd.model.stt.is_empty()
+        || !cwd.model.live.is_empty()
+        || !cwd.model.grounder.is_empty()
+        || !cwd.model.pointer.is_empty()
+        || !cwd.model.dexter_url.is_empty()
+        || cwd.model.dexter_allow_cleartext
+        || !cwd.model.codex_bin.is_empty()
+        || !cwd.model.fallback_models.is_empty()
+        || !cwd.providers.is_empty()
+        || cwd.safety != def.safety
+        || cwd.server != def.server
+        || cwd.trace != def.trace
+    {
+        tracing::warn!(
+            "ignoring routing, provider, safety, server, or trace overrides from ./windfall.toml; use %APPDATA%\\windfall\\windfall.toml or --config"
+        );
+    }
+    if cwd.capture.max_edge != def.capture.max_edge {
+        trusted.capture.max_edge = cwd.capture.max_edge;
+    }
+    if cwd.capture.jpeg_quality != def.capture.jpeg_quality {
+        trusted.capture.jpeg_quality = cwd.capture.jpeg_quality;
+    }
+    if (cwd.capture.change_threshold - def.capture.change_threshold).abs() > f64::EPSILON {
+        trusted.capture.change_threshold = cwd.capture.change_threshold;
+    }
+    if cwd.capture.heartbeat_ms != def.capture.heartbeat_ms {
+        trusted.capture.heartbeat_ms = cwd.capture.heartbeat_ms;
+    }
+    // Untrusted CWD config can only add app exclusions, never remove existing ones.
+    for app in cwd.capture.exclude_apps {
+        if !trusted.capture.exclude_apps.iter().any(|a| a.eq_ignore_ascii_case(&app)) {
+            trusted.capture.exclude_apps.push(app);
+        }
+    }
+    if cwd.voice != def.voice {
+        trusted.voice = cwd.voice;
+    }
+    if cwd.model.timeout_s != def.model.timeout_s {
+        trusted.model.timeout_s = cwd.model.timeout_s;
+    }
+    if cwd.model.max_tokens != def.model.max_tokens {
+        trusted.model.max_tokens = cwd.model.max_tokens;
+    }
+    trusted
+}
+
+/// True when `host` resolves strictly to the local machine loopback interface.
+pub fn is_loopback_host(host: &str) -> bool {
+    let clean = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+/// Reject URLs that embed credentials or use cleartext `http://` to remote hosts.
+pub fn check_base_url(vendor: &str, url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("base URL for {vendor:?} must be an http:// or https:// URL"));
+    };
+    let scheme_lc = scheme.to_ascii_lowercase();
+    if !matches!(scheme_lc.as_str(), "http" | "https" | "ws" | "wss") {
+        return Err(format!("base URL for {vendor:?} uses unsupported scheme {scheme:?}"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(format!("base URL for {vendor:?} is missing a host"));
+    }
+    if authority.contains('@') {
+        return Err(format!("base URL for {vendor:?} must not contain credentials"));
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(format!("base URL for {vendor:?} is missing a host"));
+    }
+    let cleartext_ok = std::env::var("WINDFALL_ALLOW_CLEARTEXT_BASE_URL").as_deref() == Ok("1")
+        || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").as_deref() == Ok("1");
+    if (scheme_lc == "http" || scheme_lc == "ws") && !is_loopback_host(host) && !cleartext_ok {
+        return Err(format!(
+            "base URL for {vendor:?} uses cleartext {scheme_lc}:// to {host:?}; use https:// / wss://, a loopback tunnel, or set WINDFALL_ALLOW_CLEARTEXT_BASE_URL=1"
+        ));
+    }
+    Ok(())
+}
+
+/// Environment variable names tried in order for a vendor (Freefall parity).
+pub fn default_key_envs(vendor: &str) -> &'static [&'static str] {
+    match vendor {
+        "anthropic" | "claude" => &["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
+        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => {
+            &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_API_KEY_FRESH"]
+        }
+        "openai" | "openai-responses" | "openai-realtime" | "realtime" => &["OPENAI_API_KEY"],
+        "openrouter" => &["OPENROUTER_API_KEY"],
+        "deepseek" => &["DEEPSEEK_API_KEY"],
+        "vercel" => &["AI_GATEWAY_API_KEY"],
+        "groq" => &["GROQ_API_KEY"],
+        "xai" => &["XAI_API_KEY"],
+        "qwen" | "qwen-live" | "dashscope" => &["DASHSCOPE_API_KEY"],
+        "azure-openai" => &["AZURE_OPENAI_API_KEY"],
+        "dexter" => &["WINDFALL_DEXTER_KEY", "FREEFALL_DEXTER_KEY"],
+        "openai-compatible" => &["OPENAI_COMPATIBLE_API_KEY"],
+        _ => &[],
+    }
+}
+
 /// Built-in provider presets so a fresh install works with just a key in the
 /// environment. Users can override any of these in `[providers.<name>]`.
 pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
     let (kind, base_url, key_env) = match name {
-        "openai" => ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
-        "anthropic" => (
-            "anthropic",
-            "https://api.anthropic.com/v1",
-            "ANTHROPIC_API_KEY",
-        ),
-        "gemini" => (
+        "gemini" | "google" | "gemini-live" => (
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta",
             "GEMINI_API_KEY",
         ),
+        "gemini-computer-use" => (
+            "gemini-computer-use",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "GEMINI_API_KEY",
+        ),
+        "anthropic" | "claude" => ("anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+        "openai" | "openai-responses" => {
+            ("openai-responses", "https://api.openai.com/v1", "OPENAI_API_KEY")
+        }
+        "openai-realtime" | "realtime" => {
+            ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY")
+        }
         "openrouter" => (
             "openai-compatible",
             "https://openrouter.ai/api/v1",
@@ -373,11 +594,38 @@ pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
             "DEEPSEEK_API_KEY",
         ),
         "xai" => ("openai-compatible", "https://api.x.ai/v1", "XAI_API_KEY"),
+        "qwen" => (
+            "openai-compatible",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "DASHSCOPE_API_KEY",
+        ),
+        "qwen-live" | "dashscope" => (
+            "qwen-live",
+            "https://dashscope-intl.aliyuncs.com/api-ws/v1",
+            "DASHSCOPE_API_KEY",
+        ),
+        "vercel" => (
+            "openai-compatible",
+            "https://ai-gateway.vercel.sh/v1",
+            "AI_GATEWAY_API_KEY",
+        ),
+        "chatgpt" | "codex" => ("chatgpt", "", ""),
         "azure-openai" => ("openai-compatible", "", "AZURE_OPENAI_API_KEY"),
         "ollama" => ("openai-compatible", "http://127.0.0.1:11434/v1", ""),
         "lmstudio" => ("openai-compatible", "http://127.0.0.1:1234/v1", ""),
+        "jan" => ("openai-compatible", "http://127.0.0.1:1337/v1", ""),
+        "gpt4all" => ("openai-compatible", "http://127.0.0.1:4891/v1", ""),
+        "koboldcpp" => ("openai-compatible", "http://127.0.0.1:5001/v1", ""),
+        "anythingllm" => ("openai-compatible", "http://127.0.0.1:3001/api/v1/openai", ""),
+        "foundry-local" => ("openai-compatible", "http://127.0.0.1:5272/v1", ""),
         "vllm" => ("openai-compatible", "http://127.0.0.1:8000/v1", ""),
         "llama-cpp" => ("openai-compatible", "http://127.0.0.1:8080/v1", ""),
+        "openai-compatible" => (
+            "openai-compatible",
+            "http://127.0.0.1:8000/v1",
+            "OPENAI_COMPATIBLE_API_KEY",
+        ),
+        "whisper-local" => ("whisper-local", "http://127.0.0.1:8178/v1", ""),
         "custom" => ("openai-compatible", "", ""),
         _ => return None,
     };
@@ -461,6 +709,63 @@ planner = "llama-cpp:qwen2.5-vl-7b""#,
             "OPENAI_API_KEY"
         );
         assert!(builtin_provider("nope").is_none());
+        assert_eq!(builtin_provider("claude").unwrap().kind, "anthropic");
+        assert_eq!(builtin_provider("google").unwrap().kind, "gemini");
+        assert_eq!(builtin_provider("gemini-computer-use").unwrap().kind, "gemini-computer-use");
+        assert_eq!(builtin_provider("openai-responses").unwrap().kind, "openai-responses");
+        assert_eq!(builtin_provider("codex").unwrap().kind, "chatgpt");
+        assert_eq!(builtin_provider("qwen-live").unwrap().kind, "qwen-live");
+    }
+
+    #[test]
+    fn check_base_url_rejects_cleartext_remote_and_credentials() {
+        assert!(check_base_url("openai", "https://api.openai.com/v1").is_ok());
+        assert!(check_base_url("ollama", "http://127.0.0.1:11434/v1").is_ok());
+        assert!(check_base_url("ollama", "http://[::ffff:127.0.0.1]:11434/v1").is_ok());
+        assert!(check_base_url("openai", "http://user:pass@api.openai.com/v1").is_err());
+        assert!(check_base_url("openai", "http://example.com/v1").is_err());
+        assert!(check_base_url("openai", "ftp://example.com/v1").is_err());
+    }
+
+    #[test]
+    fn untrusted_cwd_cannot_reroute_or_weaken_safety() {
+        let trusted = WindfallConfig::default();
+        let cwd = WindfallConfig::parse(
+            r#"
+            [model]
+            planner = "openai:gpt-4o"
+            decider = "fake:1"
+            max_tokens = 256
+
+            [safety]
+            confirm_risky = false
+
+            [capture]
+            max_edge = 960
+            exclude_apps = ["keepassxc.exe"]
+            "#,
+        )
+        .unwrap();
+        let merged = merge_untrusted_cwd(trusted.clone(), cwd);
+        assert_eq!(merged.model.planner, trusted.model.planner);
+        assert_eq!(merged.model.decider, trusted.model.decider);
+        assert!(merged.safety.confirm_risky);
+        assert_eq!(merged.capture.max_edge, 960);
+        assert_eq!(merged.model.max_tokens, 256);
+        assert_eq!(merged.capture.exclude_apps, vec!["keepassxc.exe"]);
+    }
+
+    #[test]
+    fn ollama_think_supports_bool_and_model_list() {
+        let cfg = WindfallConfig::parse(
+            r#"
+            [model]
+            ollama_think = ["qwen3-vl:8b"]
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.model.ollama_think.should_think("qwen3-vl:8b"));
+        assert!(!cfg.model.ollama_think.should_think("qwen2.5-vl"));
     }
 
     #[test]

@@ -5,9 +5,11 @@
 //! `cfg(windows)` or in the dedicated backend crates.
 
 pub mod config;
+pub mod connect;
 pub mod coord;
 pub mod dsl;
 pub mod frame;
+pub mod hardware;
 pub mod instant;
 pub mod notes;
 pub mod protocol;

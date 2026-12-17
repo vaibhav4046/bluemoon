@@ -158,7 +158,7 @@ mod imp {
                 hwnd,
                 DWMWA_EXTENDED_FRAME_BOUNDS,
                 (&mut rect as *mut RECT).cast(),
-                4,
+                std::mem::size_of::<RECT>() as u32,
             )
             .is_err()
             {
