@@ -139,6 +139,19 @@ pub fn match_instant(text: &str, ctx: &InstantCtx, state: &mut InstantState, now
         _ => {}
     }
 
+    // ---- media transport ----
+    match t.as_str() {
+        "pause" | "pause music" | "pause the music" | "resume music" | "resume the music"
+        | "play music" | "play the music" => return Some(vec!["press playpause".to_string()]),
+        "next song" | "next track" | "skip song" | "skip track" => {
+            return Some(vec!["press nexttrack".to_string()])
+        }
+        "previous song" | "previous track" | "last song" => {
+            return Some(vec!["press prevtrack".to_string()])
+        }
+        _ => {}
+    }
+
     // ---- windows ----
     for (verb, action) in [
         ("switch to ", "switch"),
@@ -371,6 +384,23 @@ mod tests {
         assert_eq!(
             match_instant("switch to the window", &ctx(), &mut st, 0).unwrap(),
             vec!["window switch"]
+        );
+    }
+
+    #[test]
+    fn media_phrases_map_to_transport_keys() {
+        let mut st = InstantState::default();
+        assert_eq!(
+            match_instant("pause the music", &ctx(), &mut st, 0).unwrap(),
+            vec!["press playpause"]
+        );
+        assert_eq!(
+            match_instant("next track", &ctx(), &mut st, 0).unwrap(),
+            vec!["press nexttrack"]
+        );
+        assert_eq!(
+            match_instant("previous song", &ctx(), &mut st, 0).unwrap(),
+            vec!["press prevtrack"]
         );
     }
 

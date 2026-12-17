@@ -15,7 +15,7 @@ pub struct Vk {
 /// Keys that must be sent with KEYEVENTF_EXTENDEDKEY.
 const EXTENDED: &[u16] = &[
     0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3,
-    0xA5,
+    0xA5, 0xB0, 0xB1, 0xB2, 0xB3,
 ];
 
 /// Normalize a key name the way the shared grammar does.
@@ -94,6 +94,11 @@ pub fn vk(name: &str) -> Option<Vk> {
         "volumeup" => 0xAF,
         "volumedown" => 0xAE,
         "mute" => 0xAD,
+        // Media transport: play/pause is one toggle key on Windows.
+        "playpause" | "mediaplaypause" | "play" | "pause" => 0xB3,
+        "nexttrack" | "medianext" => 0xB0,
+        "prevtrack" | "mediaprev" => 0xB1,
+        "stopmedia" | "mediastop" => 0xB2,
         "cmd" => 0x5B,
         "rightcmd" => 0x5C,
         "shift" => 0xA0,
@@ -149,6 +154,18 @@ mod tests {
         assert_eq!(vk("f1").unwrap().code, 0x70);
         assert_eq!(vk("f12").unwrap().code, 0x7B);
         assert!(vk("f25").is_none());
+    }
+
+    #[test]
+    fn media_transport_keys() {
+        assert_eq!(vk("playpause").unwrap().code, 0xB3);
+        assert_eq!(vk("play").unwrap().code, 0xB3);
+        assert_eq!(vk("pause").unwrap().code, 0xB3);
+        assert_eq!(vk("nexttrack").unwrap().code, 0xB0);
+        assert_eq!(vk("prevtrack").unwrap().code, 0xB1);
+        assert_eq!(vk("stopmedia").unwrap().code, 0xB2);
+        assert!(vk("playpause").unwrap().extended);
+        assert_eq!(vk("volumeup").unwrap().code, 0xAF);
     }
 
     #[test]

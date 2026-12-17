@@ -10,7 +10,7 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Reference architecture mapped (3 explorer passes over the Freefall repo:
   protocol/DSL, brain/safety/decisions, capture/providers/CLI/app) and written
   up in `docs/FREEFALL_PARITY_SPEC.md`.
-- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (370 tests passed, 0 failed across all unit + integration suites),
+- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (372 tests passed, 0 failed across all unit + integration suites),
   `cargo clippy --workspace --all-targets -- -D warnings` green (0 errors, 0 warnings).
 - [x] Shipped config guard (`crates/windfall-cli/tests/configs.rs`): the
   canonical `windfall.template.toml` and `windfall.example.toml` plus all four

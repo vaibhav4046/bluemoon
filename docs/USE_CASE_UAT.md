@@ -27,7 +27,7 @@ Summary: **5 implemented, 71 partial, 4 gap** out of 80.
 | 4 | Point-and-teach any UI ("point only, circle it") | implemented | Guide mode allows only Point/Circle/Arrow/Highlight/Clear (`crates/windfall-cli/src/executor.rs`), overlay ink board (`crates/windfall-overlay/src/ink.rs`, `overlay.rs::set_ink`). Tests: `executor::tests::guide_refuses_acting_commands`, `overlay::tests::overlay_shows_ink_and_clears`, `ink::tests::ink_commands_map`. |
 | 5 | Full voice control with limited mobility | partial | Full-duplex live voice with mic pump and barge-in (`crates/windfall-cli/src/brain.rs::pump_mic`, `crates/windfall-llm/src/live.rs`), STT/TTS, Drive mode and the safety gate. No app-specific browse/message automation. |
 | 6 | Gesture/snap triggers via camera/screen | gap | No camera capture and no gesture recognition anywhere in `crates/`; WGC captures the screen only. |
-| 7 | Music/media: playlist, pause, skip, volume, DJ | partial | Volume/mute keys are mapped (`crates/windfall-input/src/keys.rs`: `volumeup`, `volumedown`, `mute`) and `press` sends any chord. No play/pause/skip media keys, playlist or DJ code. |
+| 7 | Music/media: playlist, pause, skip, volume, DJ | partial | Volume/mute and media transport keys (playpause, nexttrack, prevtrack, stopmedia) are mapped in `crates/windfall-input/src/keys.rs`; instant phrases ("pause the music", "next track") map to them. No playlist or DJ automation. |
 | 8 | Timers, reminders, calendar check/reschedule | gap | No timer, reminder or calendar module; only generic open/type primitives. |
 
 ## B. Inbox, messages, calendar
@@ -95,7 +95,7 @@ email/calendar/messaging connector or app-specific automation, and no test.
 | 43 | Premiere/Final Cut editing by voice | partial | Generic app control; no video-editing pipeline. |
 | 44 | Frame.io review with timestamped comments | partial | Generic app control. |
 | 45 | Best clip moment, trim, caption, thumbnail, draft post | partial | Generic app control; no media analysis. |
-| 46 | Guitar/music apps, DJ set, playlist curation | partial | Volume keys only (`keys.rs`); no DJ/playlist code. |
+| 46 | Guitar/music apps, DJ set, playlist curation | partial | Volume and media transport keys (`keys.rs`); no DJ/playlist code. |
 | 47 | Screen-record a 3-second proof clip and attach | gap | No screen recording or video encoding code in `crates/` (WGC captures still frames; there is no encoder). |
 | 48 | Live annotation for streamers/teachers | partial | Overlay ink exists, but the overlay window is `EXCLUDEFROMCAPTURE`, so it is not composited into a stream or recording. |
 
