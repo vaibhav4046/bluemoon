@@ -35,6 +35,60 @@ enum TtsCmd {
     Quit,
 }
 
+/// Return installed Windows SAPI voice display names (no COM leaks).
+pub fn list_voices() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Media::Speech::{
+            ISpObjectTokenCategory, SpObjectTokenCategory, SPCAT_VOICES,
+        };
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+            COINIT_MULTITHREADED,
+        };
+        let inited = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let mut names = Vec::new();
+        if let Ok(cat) = unsafe {
+            CoCreateInstance::<_, ISpObjectTokenCategory>(&SpObjectTokenCategory, None, CLSCTX_ALL)
+        } {
+            if unsafe { cat.SetId(SPCAT_VOICES, false) }.is_ok() {
+                if let Ok(tokens) = unsafe { cat.EnumTokens(PCWSTR::null(), PCWSTR::null()) } {
+                    loop {
+                        let mut tok = [None];
+                        let mut fetched = 0u32;
+                        if unsafe { tokens.Next(1, tok.as_mut_ptr(), Some(&mut fetched)) }.is_err()
+                            || fetched == 0
+                        {
+                            break;
+                        }
+                        if let Some(t) = tok[0].take() {
+                            if let Ok(pw) = unsafe { t.GetStringValue(PCWSTR::null()) } {
+                                if !pw.is_null() {
+                                    if let Ok(s) = unsafe { pw.to_string() } {
+                                        if !s.is_empty() {
+                                            names.push(s);
+                                        }
+                                    }
+                                    unsafe { CoTaskMemFree(Some(pw.as_ptr().cast())) };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if inited {
+            unsafe { CoUninitialize() };
+        }
+        names
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// The Windows SAPI speaker.
 pub struct WindowsTts {
     tx: crossbeam_channel::Sender<TtsCmd>,
@@ -42,13 +96,18 @@ pub struct WindowsTts {
 }
 
 impl WindowsTts {
-    /// Start the speech thread. Fails only if the thread cannot start; a
-    /// machine without a voice reports the error on the first `speak`.
+    /// Start the speech thread with default Windows voice and rate.
     pub fn start() -> Result<Self, String> {
+        Self::start_with_options(None, 0)
+    }
+
+    /// Start the speech thread with an optional voice substring match and `-10..=10` rate.
+    pub fn start_with_options(voice_filter: Option<String>, rate: i32) -> Result<Self, String> {
         let (tx, rx) = crossbeam_channel::bounded::<TtsCmd>(16);
+        let rate_clamped = rate.clamp(-10, 10);
         let join = std::thread::Builder::new()
             .name("windfall-tts".into())
-            .spawn(move || speech_thread(rx))
+            .spawn(move || speech_thread(rx, voice_filter, rate_clamped))
             .map_err(|e| e.to_string())?;
         Ok(Self { tx, join: parking_lot::Mutex::new(Some(join)) })
     }
@@ -89,15 +148,71 @@ impl Drop for WindowsTts {
     }
 }
 
-fn speech_thread(rx: crossbeam_channel::Receiver<TtsCmd>) {
+fn speech_thread(
+    rx: crossbeam_channel::Receiver<TtsCmd>,
+    voice_filter: Option<String>,
+    rate: i32,
+) {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
-        use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
-        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+        use windows::Win32::Media::Speech::{
+            ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory, SpVoice, SPCAT_VOICES,
+            SPF_ASYNC, SPF_PURGEBEFORESPEAK,
+        };
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+            COINIT_MULTITHREADED,
+        };
         // SAFETY: COM on this dedicated thread, balanced below.
         let inited = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         let voice: Option<ISpVoice> = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok() };
+        if let Some(v) = &voice {
+            if rate != 0 {
+                let _ = unsafe { v.SetRate(rate) };
+            }
+            if let Some(filter) = voice_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let needle = filter.to_ascii_lowercase();
+                if let Ok(cat) = unsafe {
+                    CoCreateInstance::<_, ISpObjectTokenCategory>(
+                        &SpObjectTokenCategory,
+                        None,
+                        CLSCTX_ALL,
+                    )
+                } {
+                    if unsafe { cat.SetId(SPCAT_VOICES, false) }.is_ok() {
+                        if let Ok(tokens) = unsafe { cat.EnumTokens(PCWSTR::null(), PCWSTR::null()) }
+                        {
+                            loop {
+                                let mut tok = [None];
+                                let mut fetched = 0u32;
+                                if unsafe { tokens.Next(1, tok.as_mut_ptr(), Some(&mut fetched)) }
+                                    .is_err()
+                                    || fetched == 0
+                                {
+                                    break;
+                                }
+                                if let Some(t) = tok[0].take() {
+                                    let mut matched = false;
+                                    if let Ok(pw) = unsafe { t.GetStringValue(PCWSTR::null()) } {
+                                        if !pw.is_null() {
+                                            if let Ok(desc) = unsafe { pw.to_string() } {
+                                                matched = desc.to_ascii_lowercase().contains(&needle);
+                                            }
+                                            unsafe { CoTaskMemFree(Some(pw.as_ptr().cast())) };
+                                        }
+                                    }
+                                    if matched {
+                                        let _ = unsafe { v.SetVoice(&t) };
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for cmd in rx {
             match cmd {
                 TtsCmd::Speak(text) => {

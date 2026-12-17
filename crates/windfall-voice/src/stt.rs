@@ -15,12 +15,55 @@ pub enum SttError {
     KeyMissing(String),
     #[error("refusing non-loopback URL for local speech: {0}")]
     NotLoopback(String),
+    #[error("audio too long ({seconds:.0} s, limit {limit_s:.0} s) for {vendor}")]
+    AudioTooLong {
+        vendor: String,
+        seconds: f64,
+        limit_s: f64,
+    },
     #[error("HTTP {status}: {message}")]
     Http { status: u16, message: String },
     #[error("transport: {0}")]
     Transport(String),
     #[error("bad response: {0}")]
     BadResponse(String),
+}
+
+/// Normalize `"pt-BR"` / `"pt_BR"` -> `"pt"`, `""` / `"auto"` / `"detect"` -> `""`.
+pub fn normalize_language(code: Option<&str>) -> Result<String, String> {
+    let raw = code.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
+    if matches!(raw.as_str(), "" | "auto" | "detect") {
+        return Ok(String::new());
+    }
+    let base = raw.split('-').next().unwrap_or("");
+    if !(2..=3).contains(&base.len()) || !base.chars().all(|c| c.is_ascii_lowercase()) {
+        return Err(format!(
+            "unknown language {code:?}: use an ISO 639-1 code such as en, es, fr, or auto"
+        ));
+    }
+    Ok(base.to_string())
+}
+
+pub fn language_name(code: &str) -> &str {
+    match code {
+        "en" => "English",
+        "es" => "Spanish",
+        "fr" => "French",
+        "de" => "German",
+        "pt" => "Portuguese",
+        "ar" => "Arabic",
+        "hi" => "Hindi",
+        "zh" => "Chinese",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "ru" => "Russian",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "tr" => "Turkish",
+        "uk" => "Ukrainian",
+        other => other,
+    }
 }
 
 /// A boxed transcribe future, keeping the trait object-safe.
@@ -45,8 +88,31 @@ fn host_of(url: &str) -> &str {
     }
 }
 
-fn is_loopback(url: &str) -> bool {
-    matches!(host_of(url), "127.0.0.1" | "localhost" | "::1" | "[::1]")
+/// Strict loopback check for local whisper servers: only literal `127.0.0.0/8`
+/// or `::1` pass (never DNS names like `localhost` that hosts files can reroute).
+pub fn is_loopback_ip(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.contains('@') {
+        return false;
+    }
+    let host = host_of(trimmed);
+    let clean = host.trim_start_matches('[').trim_end_matches(']');
+    match clean.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+fn build_client(loopback_only: bool) -> reqwest::Client {
+    if loopback_only {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    } else {
+        reqwest::Client::new()
+    }
 }
 
 /// Clean a raw transcript: drop `[tags]`, `(noise)`, `*actions*` and music notes.
@@ -92,7 +158,7 @@ impl OpenAiCompatStt {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             key,
             model: model.into(),
-            client: reqwest::Client::new(),
+            client: build_client(loopback_only),
             loopback_only,
             language: None,
         }
@@ -116,10 +182,19 @@ impl SttProvider for OpenAiCompatStt {
 
     fn transcribe<'a>(&'a self, samples: &'a [i16], rate: u32) -> SttFuture<'a> {
         Box::pin(async move {
-            if self.loopback_only && !is_loopback(&self.base_url) {
+            if self.loopback_only && !is_loopback_ip(&self.base_url) {
                 return Err(SttError::NotLoopback(self.base_url.clone()));
             }
-            let wav = crate::wav::write_wav_bytes(samples, rate);
+            let effective_samples: std::borrow::Cow<'_, [i16]>;
+            let effective_rate: u32;
+            if self.loopback_only && rate != 16_000 && rate > 0 {
+                effective_samples = std::borrow::Cow::Owned(crate::mic::resample(samples, rate, 16_000));
+                effective_rate = 16_000;
+            } else {
+                effective_samples = std::borrow::Cow::Borrowed(samples);
+                effective_rate = rate;
+            }
+            let wav = crate::wav::write_wav_bytes(&effective_samples, effective_rate);
             let mut form = reqwest::multipart::Form::new()
                 .text("model", self.model.clone())
                 .text("response_format", "json")
@@ -163,6 +238,289 @@ impl SttProvider for OpenAiCompatStt {
     }
 }
 
+/// Probe a local loopback Whisper server (`/models` or `/`) without sending audio.
+pub async fn probe_local(base_url: &str) -> String {
+    if !is_loopback_ip(base_url) {
+        return format!("REFUSED: {base_url} must listen on 127.0.0.1 or ::1 only");
+    }
+    let clean = base_url.trim().trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let origin = if let Some((scheme, rest)) = clean.split_once("://") {
+        let auth = rest.split('/').next().unwrap_or("");
+        format!("{scheme}://{auth}/")
+    } else {
+        clean.to_string()
+    };
+    for url in [format!("{clean}/models"), origin] {
+        match client.get(&url).send().await {
+            Ok(r) if r.status().is_redirection() => {
+                return format!("REFUSED: {url} redirects elsewhere");
+            }
+            Ok(r) if r.status().as_u16() < 400 => {
+                return format!("answers at {clean}");
+            }
+            Ok(_) => {}
+            Err(_) => return format!("not running ({clean})"),
+        }
+    }
+    format!("answers at {clean} (GET model list failed)")
+}
+
+/// Google Gemini audio transcription (`generateContent` with inline `audio/wav`).
+pub struct GeminiStt {
+    name: String,
+    model: String,
+    base_url: String,
+    key: String,
+    language: Option<String>,
+    client: reqwest::Client,
+}
+
+impl GeminiStt {
+    pub fn new(
+        model: impl Into<String>,
+        base_url: impl Into<String>,
+        key: String,
+        language: Option<String>,
+    ) -> Self {
+        let raw_model = model.into();
+        let clean_model = raw_model
+            .trim()
+            .trim_start_matches("models/")
+            .to_string();
+        let m = if clean_model.is_empty() {
+            "gemini-2.5-flash".to_string()
+        } else {
+            clean_model
+        };
+        Self {
+            name: format!("gemini:{m}"),
+            model: m,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            key,
+            language,
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+impl SttProvider for GeminiStt {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn transcribe<'a>(&'a self, samples: &'a [i16], rate: u32) -> SttFuture<'a> {
+        Box::pin(async move {
+            use base64::Engine as _;
+            let wav = crate::wav::write_wav_bytes(samples, rate);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(wav);
+            let prompt = match self.language.as_deref().filter(|s| !s.is_empty()) {
+                Some(code) => format!(
+                    "The speaker uses {}. Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech.",
+                    language_name(code)
+                ),
+                None => "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech.".to_string(),
+            };
+            let payload = serde_json::json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "inline_data": { "mime_type": "audio/wav", "data": b64 } },
+                        { "text": prompt }
+                    ]
+                }],
+                "generationConfig": { "temperature": 0.0, "maxOutputTokens": 256 }
+            });
+            let url = format!("{}/models/{}:generateContent", self.base_url, self.model);
+            let resp = self
+                .client
+                .post(url)
+                .header("x-goog-api-key", &self.key)
+                .json(&payload)
+                .timeout(std::time::Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(|e| SttError::Transport(e.to_string()))?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let message = resp.text().await.unwrap_or_default();
+                return Err(SttError::Http {
+                    status,
+                    message: windfall_llm::redact::scrub(&message),
+                });
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SttError::BadResponse(e.to_string()))?;
+            let mut out = String::new();
+            if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
+                for p in parts {
+                    if p["thought"] == true {
+                        continue;
+                    }
+                    if let Some(t) = p["text"].as_str() {
+                        out.push_str(t);
+                    }
+                }
+            }
+            Ok(clean_transcript(&out))
+        })
+    }
+}
+
+/// DeepSeek `/tools/asr` transcription (enforces 120 s max audio length).
+pub struct DeepSeekStt {
+    base_url: String,
+    key: String,
+    client: reqwest::Client,
+}
+
+impl DeepSeekStt {
+    pub fn new(base_url: impl Into<String>, key: String) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            key,
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+impl SttProvider for DeepSeekStt {
+    fn name(&self) -> &str {
+        "deepseek:asr"
+    }
+
+    fn transcribe<'a>(&'a self, samples: &'a [i16], rate: u32) -> SttFuture<'a> {
+        Box::pin(async move {
+            let secs = samples.len() as f64 / f64::from(rate.max(1));
+            if secs > 120.0 {
+                return Err(SttError::AudioTooLong {
+                    vendor: "DeepSeek".into(),
+                    seconds: secs,
+                    limit_s: 120.0,
+                });
+            }
+            let wav = crate::wav::write_wav_bytes(samples, rate);
+            let form = reqwest::multipart::Form::new().part(
+                "file",
+                reqwest::multipart::Part::bytes(wav)
+                    .file_name("audio.wav")
+                    .mime_str("audio/wav")
+                    .map_err(|e| SttError::Transport(e.to_string()))?,
+            );
+            let resp = self
+                .client
+                .post(format!("{}/tools/asr", self.base_url))
+                .bearer_auth(&self.key)
+                .multipart(form)
+                .timeout(std::time::Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(|e| SttError::Transport(e.to_string()))?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let message = resp.text().await.unwrap_or_default();
+                return Err(SttError::Http {
+                    status,
+                    message: windfall_llm::redact::scrub(&message),
+                });
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SttError::BadResponse(e.to_string()))?;
+            let text = v["text"].as_str().unwrap_or_default();
+            Ok(clean_transcript(text))
+        })
+    }
+}
+
+/// Resolve any Freefall/Windfall STT spec (`native`, `windows:sapi`, `whisper-local`,
+/// `openai:<model>`, `groq:<model>`, `gemini:<model>`, `deepseek:asr`,
+/// `openai-compatible:<model>`, `mock:<text>`). Uses Vault + env keys via `windfall_llm::key_for`.
+pub fn resolve_stt(
+    spec: &str,
+    cfg: &windfall_core::config::WindfallConfig,
+) -> Result<Box<dyn SttProvider>, SttError> {
+    let trimmed = spec.trim();
+    let lang = normalize_language(Some(&cfg.voice.language))
+        .ok()
+        .filter(|s| !s.is_empty());
+
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("native")
+        || trimmed.eq_ignore_ascii_case("windows:sapi")
+    {
+        return Ok(Box::new(crate::native_stt::WindowsNativeStt::new(lang)));
+    }
+    if let Some(rest) = trimmed.strip_prefix("mock:").or_else(|| trimmed.strip_prefix("fake:")) {
+        return Ok(Box::new(MockStt {
+            text: rest.to_string(),
+        }));
+    }
+    if trimmed == "whisper-local" || trimmed.starts_with("whisper-local:") {
+        let model = trimmed
+            .split_once(':')
+            .map(|(_, m)| m)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("whisper-1");
+        let base = std::env::var("WINDFALL_WHISPER_URL")
+            .or_else(|_| std::env::var("FREEFALL_WHISPER_URL"))
+            .unwrap_or_else(|_| cfg.provider("whisper-local").base_url);
+        let base = if base.trim().is_empty() {
+            "http://127.0.0.1:8178/v1".to_string()
+        } else {
+            base
+        };
+        if !is_loopback_ip(&base) {
+            return Err(SttError::NotLoopback(base));
+        }
+        return Ok(Box::new(
+            OpenAiCompatStt::new("whisper-local", base, None, model, true).with_language(lang),
+        ));
+    }
+    if crate::local_speech::is_local_spec(trimmed) {
+        return Err(SttError::Transport(format!(
+            "local speech model {trimmed:?} weights managed via `windfall speech-model`; pair with `whisper-local` server or `native` Windows SAPI for inference"
+        )));
+    }
+    let (provider_name, model) = trimmed.split_once(':').unwrap_or(("openai", trimmed));
+    let p = cfg.provider(provider_name);
+    if p.base_url.is_empty() {
+        return Err(SttError::BadResponse(format!(
+            "unknown STT provider {provider_name:?}"
+        )));
+    }
+    windfall_core::config::check_base_url(provider_name, &p.base_url)
+        .map_err(SttError::BadResponse)?;
+    let key = windfall_llm::key_for(cfg, provider_name).map_err(|e| match e {
+        windfall_llm::ProviderError::KeyMissing(k) => SttError::KeyMissing(k),
+        other => SttError::Transport(other.to_string()),
+    })?;
+    if provider_name == "gemini" || provider_name == "google" {
+        let k = key.ok_or_else(|| SttError::KeyMissing("GEMINI_API_KEY".into()))?;
+        return Ok(Box::new(GeminiStt::new(model, p.base_url, k, lang)));
+    }
+    if provider_name == "deepseek" {
+        let k = key.ok_or_else(|| SttError::KeyMissing("DEEPSEEK_API_KEY".into()))?;
+        return Ok(Box::new(DeepSeekStt::new(p.base_url, k)));
+    }
+    let full_name = if trimmed.contains(':') {
+        trimmed.to_string()
+    } else {
+        format!("{provider_name}:{model}")
+    };
+    Ok(Box::new(
+        OpenAiCompatStt::new(full_name, p.base_url, key, model, false).with_language(lang),
+    ))
+}
+
 /// Scripted STT for tests.
 pub struct MockStt {
     pub text: String,
@@ -184,11 +542,26 @@ mod tests {
 
     #[test]
     fn loopback_detection() {
-        assert!(is_loopback("http://127.0.0.1:8178/v1"));
-        assert!(is_loopback("http://localhost:8178/v1"));
-        assert!(is_loopback("http://[::1]:8178/v1"));
-        assert!(!is_loopback("http://192.168.1.10:8178/v1"));
-        assert!(!is_loopback("https://api.openai.com/v1"));
+        assert!(is_loopback_ip("http://127.0.0.1:8178/v1"));
+        assert!(is_loopback_ip("http://[::1]:8178/v1"));
+        assert!(!is_loopback_ip("http://localhost:8178/v1"));
+        assert!(!is_loopback_ip("http://192.168.1.10:8178/v1"));
+        assert!(!is_loopback_ip("https://api.openai.com/v1"));
+    }
+
+    #[test]
+    fn language_normalization_matches_freefall() {
+        assert_eq!(normalize_language(Some("pt-BR")).unwrap(), "pt");
+        assert_eq!(normalize_language(Some("auto")).unwrap(), "");
+        assert!(normalize_language(Some("english-us-long")).is_err());
+    }
+
+    #[test]
+    fn resolve_stt_supports_native_whisper_and_mock() {
+        let cfg = windfall_core::config::WindfallConfig::default();
+        assert_eq!(resolve_stt("native", &cfg).unwrap().name(), "windows:sapi");
+        assert_eq!(resolve_stt("whisper-local", &cfg).unwrap().name(), "whisper-local");
+        assert_eq!(resolve_stt("mock:hi", &cfg).unwrap().name(), "mock:stt");
     }
 
     #[test]
