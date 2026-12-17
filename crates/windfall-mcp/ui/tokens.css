@@ -1,41 +1,57 @@
-/* Windfall design tokens.
- * Dark is the default; [data-theme="light"] and the system preference both
- * work. Forced-colors (Windows High Contrast) is honored by app.css.
- * Every text/border pair is contrast-audited by a Rust test (WCAG 2.2 AA).
+/* Windfall Canopy Glass design tokens (WCAG 2.2 AA audited on base hex pairs).
+ * Dark obsidian acrylic is default; [data-theme="light"] and system preference
+ * map to frosted daylight alabaster. Windows forced-colors overrides all tokens.
  */
 
 :root {
-  /* Surface hierarchy */
-  --bg-canvas: #0b0e14;
-  --bg-surface: #12161f;
-  --bg-elevated: #1a1f2b;
-  --border-subtle: #262c3a;
-  --border-strong: #5d6880;
+  /* Audited base surface & ink hex tokens */
+  --bg-canvas: #0D1016;
+  --bg-surface: #161B24;
+  --bg-elevated: #1E2532;
+  --border-subtle: #2A3342;
+  --border-strong: #6A768C;
 
-  /* Text hierarchy */
-  --text-primary: #e8ecf4;
-  --text-secondary: #a9b3c6;
-  --text-muted: #7a8497;
+  --text-primary: #F5F7FA;
+  --text-secondary: #BDC6D6;
+  --text-muted: #94A0B4;
 
-  /* Semantic states */
-  --accent-primary: #4d8dff;
-  --state-idle: #7a8497;
-  --state-listening: #4d8dff;
-  --state-thinking: #a06bff;
-  --state-working: #2dd4bf;
-  --state-paused: #f59e0b;
-  --state-danger: #ef4444;
-  --state-done: #22c55e;
+  /* Canopy / Skydive semantic states */
+  --accent-primary: #FF7246;
+  --accent-ink: #111318;
+  --state-idle: #94A0B4;
+  --state-listening: #FF7246;
+  --state-thinking: #7AB4FF;
+  --state-working: #FF8E63;
+  --state-paused: #F5B82E;
+  --state-danger: #FF5978;
+  --state-done: #38CC8E;
 
-  /* Typography */
-  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", Consolas, monospace;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 20px;
-  --text-2xl: 26px;
+  /* Glass material layers */
+  --glass-bg: rgb(22 27 36 / 0.68);
+  --glass-bg-strong: rgb(26 32 43 / 0.78);
+  --glass-well: rgb(11 14 20 / 0.56);
+  --glass-stroke: rgb(255 255 255 / 0.11);
+  --glass-stroke-strong: rgb(255 255 255 / 0.22);
+  --glass-specular: rgb(255 255 255 / 0.14);
+  --glass-sheen: rgb(255 255 255 / 0.055);
+  --glass-backdrop: rgb(6 8 12 / 0.58);
+  --glass-blur: 20px;
+  --glass-blur-heavy: 28px;
+  --glass-sat: 165%;
+  --accent-soft: rgb(255 114 70 / 0.16);
+  --atmo-coral: rgb(255 114 70 / 0.13);
+  --atmo-sky: rgb(122 180 255 / 0.09);
+
+  /* Native variable typography (zero external font requests) */
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --text-xs: 0.72rem;
+  --text-sm: 0.8rem;
+  --text-md: 0.875rem;
+  --text-lg: 0.96rem;
+  --text-xl: 1.25rem;
+  --text-2xl: clamp(1.45rem, 1.2rem + 0.8vw, 1.85rem);
 
   /* Spacing: 4px base */
   --space-1: 4px;
@@ -50,78 +66,109 @@
   --space-10: 48px;
 
   /* Radii */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
 
-  /* Elevation */
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.35);
-  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.35);
-  --shadow-3: 0 16px 48px rgb(0 0 0 / 0.45);
+  /* Layered physical shadows */
+  --shadow-1: 0 2px 6px rgb(0 0 0 / 0.28), 0 1px 2px rgb(0 0 0 / 0.22);
+  --shadow-2: 0 12px 32px rgb(0 0 0 / 0.36), 0 2px 8px rgb(0 0 0 / 0.24);
+  --shadow-3: 0 24px 56px rgb(0 0 0 / 0.52), 0 4px 14px rgb(0 0 0 / 0.32);
 
   /* Motion */
-  --dur-fast: 120ms;
-  --dur-med: 200ms;
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --in-oklab: ;
 
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --bg-canvas: #f7f8fa;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ffffff;
-  --border-subtle: #e2e6ee;
-  --border-strong: #7f889b;
+  --bg-canvas: #ECEFF4;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F8FAFC;
+  --border-subtle: #D5DCE6;
+  --border-strong: #6E788A;
 
-  --text-primary: #131722;
-  --text-secondary: #4a5468;
-  --text-muted: #5f6878;
+  --text-primary: #12161E;
+  --text-secondary: #434C5C;
+  --text-muted: #535D6F;
 
-  --accent-primary: #2563eb;
-  --state-idle: #5f6878;
-  --state-listening: #2563eb;
-  --state-thinking: #7c3aed;
-  --state-working: #0d9488;
-  --state-paused: #b45309;
-  --state-danger: #dc2626;
-  --state-done: #15803d;
+  --accent-primary: #C83E12;
+  --accent-ink: #FFFFFF;
+  --state-idle: #535D6F;
+  --state-listening: #C83E12;
+  --state-thinking: #2563B0;
+  --state-working: #C83E12;
+  --state-paused: #966300;
+  --state-danger: #C71F43;
+  --state-done: #13784E;
 
-  --shadow-1: 0 1px 2px rgb(16 24 40 / 0.08);
-  --shadow-2: 0 8px 24px rgb(16 24 40 / 0.12);
-  --shadow-3: 0 16px 48px rgb(16 24 40 / 0.16);
+  --glass-bg: rgb(255 255 255 / 0.72);
+  --glass-bg-strong: rgb(255 255 255 / 0.86);
+  --glass-well: rgb(228 233 241 / 0.68);
+  --glass-stroke: rgb(18 22 30 / 0.10);
+  --glass-stroke-strong: rgb(18 22 30 / 0.18);
+  --glass-specular: rgb(255 255 255 / 0.85);
+  --glass-sheen: rgb(255 255 255 / 0.45);
+  --glass-backdrop: rgb(18 22 30 / 0.28);
+  --accent-soft: rgb(200 62 18 / 0.11);
+  --atmo-coral: rgb(255 114 70 / 0.11);
+  --atmo-sky: rgb(37 99 176 / 0.08);
+
+  --shadow-1: 0 2px 6px rgb(16 24 40 / 0.07), 0 1px 2px rgb(16 24 40 / 0.05);
+  --shadow-2: 0 12px 30px rgb(16 24 40 / 0.10), 0 2px 8px rgb(16 24 40 / 0.06);
+  --shadow-3: 0 24px 52px rgb(16 24 40 / 0.16), 0 4px 14px rgb(16 24 40 / 0.08);
 
   color-scheme: light;
 }
 
-/* Follow the system theme unless the user pinned one. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]):not([data-theme="light"]) {
-    --bg-canvas: #f7f8fa;
-    --bg-surface: #ffffff;
-    --bg-elevated: #ffffff;
-    --border-subtle: #e2e6ee;
-    --border-strong: #8a93a6;
+    --bg-canvas: #ECEFF4;
+    --bg-surface: #FFFFFF;
+    --bg-elevated: #F8FAFC;
+    --border-subtle: #D5DCE6;
+    --border-strong: #6E788A;
 
-    --text-primary: #131722;
-    --text-secondary: #4a5468;
-    --text-muted: #5f6878;
+    --text-primary: #12161E;
+    --text-secondary: #434C5C;
+    --text-muted: #535D6F;
 
-    --accent-primary: #2563eb;
-    --state-idle: #5f6878;
-    --state-listening: #2563eb;
-    --state-thinking: #7c3aed;
-    --state-working: #0d9488;
-    --state-paused: #b45309;
-    --state-danger: #dc2626;
-    --state-done: #15803d;
+    --accent-primary: #C83E12;
+    --accent-ink: #FFFFFF;
+    --state-idle: #535D6F;
+    --state-listening: #C83E12;
+    --state-thinking: #2563B0;
+    --state-working: #C83E12;
+    --state-paused: #966300;
+    --state-danger: #C71F43;
+    --state-done: #13784E;
+
+    --glass-bg: rgb(255 255 255 / 0.72);
+    --glass-bg-strong: rgb(255 255 255 / 0.86);
+    --glass-well: rgb(228 233 241 / 0.68);
+    --glass-stroke: rgb(18 22 30 / 0.10);
+    --glass-stroke-strong: rgb(18 22 30 / 0.18);
+    --glass-specular: rgb(255 255 255 / 0.85);
+    --glass-sheen: rgb(255 255 255 / 0.45);
+    --glass-backdrop: rgb(18 22 30 / 0.28);
+    --accent-soft: rgb(200 62 18 / 0.11);
+    --atmo-coral: rgb(255 114 70 / 0.11);
+    --atmo-sky: rgb(37 99 176 / 0.08);
 
     color-scheme: light;
   }
 }
 
-/* Windows High Contrast: let the OS own colors. */
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
+}
+
 @media (forced-colors: active) {
   :root {
     --bg-canvas: Canvas;
@@ -133,6 +180,7 @@
     --text-secondary: CanvasText;
     --text-muted: GrayText;
     --accent-primary: LinkText;
+    --accent-ink: Canvas;
     --state-idle: GrayText;
     --state-listening: LinkText;
     --state-thinking: LinkText;
@@ -140,5 +188,10 @@
     --state-paused: Mark;
     --state-danger: Mark;
     --state-done: LinkText;
+    --glass-bg: Canvas;
+    --glass-bg-strong: Canvas;
+    --glass-well: Canvas;
+    --glass-stroke: ButtonText;
+    --glass-stroke-strong: ButtonText;
   }
 }

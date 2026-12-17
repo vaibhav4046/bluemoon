@@ -54,6 +54,10 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/assets/{*file}", get(asset))
         .route("/api/status", get(api_status))
         .route("/api/config", get(api_config))
+        .route("/api/apps", get(api_apps))
+        .route("/api/models", get(api_models))
+        .route("/api/speech", get(api_speech))
+        .route("/api/connect", post(api_connect))
         .route("/api/runs", get(api_runs))
         .route("/api/replay/{id}", get(api_replay))
         .route("/api/metrics", get(api_metrics))
@@ -61,6 +65,7 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/compare", get(api_compare))
         .route("/api/act", post(api_act))
         .route("/api/task", post(api_task))
+        .route("/api/voice", post(api_voice))
         .route("/api/stop", post(api_stop))
         .route("/api/mode", post(api_mode))
         .route("/ws", get(ws))
@@ -153,7 +158,18 @@ pub fn disclosure(cfg: &WindfallConfig, mode: Mode, private_app: Option<&str>, a
             "private",
         );
     }
-    if matches!(provider, "ollama" | "lmstudio" | "vllm" | "llama-cpp") {
+    if matches!(
+        provider,
+        "ollama"
+            | "lmstudio"
+            | "vllm"
+            | "llama-cpp"
+            | "jan"
+            | "gpt4all"
+            | "koboldcpp"
+            | "anythingllm"
+            | "foundry-local"
+    ) {
         return (
             format!("Local only -> {} ({model_short})", title(provider)),
             "local",
@@ -186,38 +202,151 @@ fn title(s: &str) -> String {
     }
 }
 
-async fn api_status(State(s): State<Arc<DashboardState>>) -> Json<Value> {
-    let obs = s.desktop.observe().ok();
-    let mode = obs
-        .as_ref()
-        .and_then(|o| o.mode.parse::<Mode>().ok())
+fn status_snapshot(s: &DashboardState) -> Value {
+    let mode = s
+        .desktop
+        .current_mode_str()
+        .parse::<Mode>()
         .unwrap_or(Mode::DryRun);
-    let active = mode != Mode::DryRun;
+    let mut recent_tasks = s.desktop.tasks().unwrap_or_default();
+    recent_tasks.sort_by_key(|a| std::cmp::Reverse(a.id));
+    let working = recent_tasks.iter().any(|t| t.status == "running");
+    recent_tasks.truncate(5);
+
+    let active = working || mode != Mode::DryRun;
     let private_app = if mode == Mode::Background { Some("target app") } else { None };
     let (text, vis) = disclosure(&s.cfg, mode, private_app, active);
+    let label = if working {
+        "Working"
+    } else {
+        match mode {
+            Mode::Drive => "Ready",
+            Mode::Background => "Ready (Background)",
+            Mode::Guide => "Guide Ready",
+            Mode::DryRun => "Preview Only",
+        }
+    };
     let clocks = latest_clocks(&s.runs_dir);
-    Json(json!({
-        "label": obs.as_ref().map(|o| o.label.clone()).unwrap_or_else(|| "Idle".into()),
-        "state": if active { "working" } else { "idle" },
+    let hw = windfall_core::hardware::HardwareProfile::detect();
+    json!({
+        "label": label,
+        "state": if working { "working" } else { "idle" },
         "disclosure": text,
         "visibility": vis,
         "mode": mode.as_str(),
         "planner": s.cfg.model.planner,
         "decider": s.cfg.model.decider,
+        "grounder": if s.cfg.model.grounder.is_empty() { Value::Null } else { json!(s.cfg.model.grounder) },
+        "pointer": if s.cfg.model.pointer.is_empty() { Value::Null } else { json!(s.cfg.model.pointer) },
+        "routing": s.cfg.model.routing,
+        "fallback_models": s.cfg.model.fallback_models,
         "stt": if s.cfg.model.stt.is_empty() { Value::Null } else { json!(s.cfg.model.stt) },
+        "live": if s.cfg.model.live.is_empty() { Value::Null } else { json!(s.cfg.model.live) },
         "exclusions": s.cfg.capture.exclude_apps,
+        "hardware": hw,
         "clocks": clocks,
+        "tasks": recent_tasks,
+    })
+}
+
+async fn api_status(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    Json(status_snapshot(&s))
+}
+
+async fn api_apps() -> Json<Value> {
+    Json(json!({
+        "hardware": windfall_core::hardware::HardwareProfile::detect(),
+        "clients": windfall_core::connect::detect_clients(),
+        "local_servers": windfall_core::connect::discover_local_servers(),
+        "cloud_providers": windfall_core::connect::discover_cloud_providers(),
     }))
+}
+
+async fn api_models(
+    State(s): State<Arc<DashboardState>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let refresh = params.get("refresh").is_some_and(|v| v == "1" || v == "true");
+    let mut catalogs = serde_json::Map::new();
+    for vendor in windfall_llm::catalog::CATALOG_VENDORS {
+        let entry = if refresh {
+            match windfall_llm::catalog::load(vendor, &s.cfg, true) {
+                Ok(c) => {
+                    let capable: Vec<_> = c.filtered(true, true).into_iter().take(40).collect();
+                    json!({ "source": c.source, "total": c.models.len(), "capable_count": capable.len(), "models": capable })
+                }
+                Err(e) => json!({ "error": e }),
+            }
+        } else {
+            match windfall_llm::catalog::load_cached(vendor) {
+                Some(c) => {
+                    let capable: Vec<_> = c.filtered(true, true).into_iter().take(40).collect();
+                    json!({ "source": c.source, "total": c.models.len(), "capable_count": capable.len(), "models": capable })
+                }
+                None => json!({ "source": "uncached", "total": 0, "capable_count": 0, "models": [] }),
+            }
+        };
+        catalogs.insert((*vendor).to_string(), entry);
+    }
+    Json(Value::Object(catalogs))
+}
+
+async fn api_speech() -> Json<Value> {
+    let recognizer = windfall_voice::recognizer_available();
+    let voices = windfall_voice::list_voices();
+    let local_models = windfall_voice::local_speech::list_models();
+    Json(json!({
+        "native_stt": match recognizer {
+            Ok(name) => json!({ "available": true, "recognizer": name }),
+            Err(reason) => json!({ "available": false, "reason": reason }),
+        },
+        "voices": voices,
+        "local_models": local_models,
+    }))
+}
+
+async fn api_connect(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("windfall.exe"));
+    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    if body.get("all").and_then(Value::as_bool) == Some(true) {
+        let mut outcomes = Vec::new();
+        for res in windfall_core::connect::connect_detected_clients(&exe, dry_run) {
+            match res {
+                Ok(o) => outcomes.push(o),
+                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+            }
+        }
+        return Json(json!({"ok": true, "outcomes": outcomes})).into_response();
+    }
+    let client = body.get("client").and_then(Value::as_str).unwrap_or_default();
+    if client.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "missing client or all=true"}))).into_response();
+    }
+    match windfall_core::connect::connect_client(client, &exe, dry_run) {
+        Ok(o) => Json(json!({"ok": true, "outcome": o})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
 }
 
 async fn api_config(State(s): State<Arc<DashboardState>>) -> Json<Value> {
     Json(json!({
         "planner": s.cfg.model.planner,
         "decider": s.cfg.model.decider,
+        "grounder": s.cfg.model.grounder,
+        "pointer": s.cfg.model.pointer,
         "stt": s.cfg.model.stt,
         "live": s.cfg.model.live,
         "routing": s.cfg.model.routing,
-        "mode": "dry-run",
+        "coordinate_space": s.cfg.model.coordinate_space,
+        "fallback_models": s.cfg.model.fallback_models,
+        "mode": s.desktop.current_mode_str(),
         "exclude_apps": s.cfg.capture.exclude_apps,
         "providers": s.cfg.providers.keys().collect::<Vec<_>>(),
     }))
@@ -557,6 +686,133 @@ async fn api_task(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json
     }
 }
 
+async fn api_voice(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let max_seconds = body
+        .get("max_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(2, 20);
+    let auto_run = body
+        .get("auto_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mode = body.get("mode").and_then(Value::as_str).map(str::to_string);
+
+    let stt_spec = if s.cfg.model.stt.trim().is_empty() {
+        "native"
+    } else {
+        s.cfg.model.stt.trim()
+    };
+    let stt = match windfall_voice::resolve_stt(stt_spec, &s.cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Speech setup error ({stt_spec}): {e}")})),
+            )
+                .into_response();
+        }
+    };
+
+    let rec = tokio::task::spawn_blocking(move || -> Result<(Vec<i16>, u32), String> {
+        let mic = windfall_voice::MicCapture::start()
+            .map_err(|e| format!("Microphone error: {e}"))?;
+        let rate = mic.rate();
+        let mut vad = windfall_voice::EnergyVad::new(rate);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(max_seconds);
+        let mut utterance: Vec<i16> = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let Some(chunk) = mic.next_chunk(std::time::Duration::from_millis(250)) else {
+                continue;
+            };
+            match vad.push(&chunk) {
+                windfall_voice::VadEvent::Start => {}
+                windfall_voice::VadEvent::Speech(u) => utterance = u,
+                windfall_voice::VadEvent::End(u) => {
+                    utterance = u;
+                    break;
+                }
+                windfall_voice::VadEvent::Idle => {}
+            }
+        }
+        if utterance.is_empty() {
+            if let Some(u) = vad.flush() {
+                utterance = u;
+            }
+        }
+        Ok((utterance, rate))
+    })
+    .await;
+
+    let (utterance, rate) = match rec {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("Voice capture task failed: {e}")})),
+            )
+                .into_response();
+        }
+    };
+
+    if utterance.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "No speech heard. Check microphone and speak clearly."})),
+        )
+            .into_response();
+    }
+
+    let transcript = match stt.transcribe(&utterance, rate).await {
+        Ok(t) => t.trim().to_string(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Speech recognition failed: {e}")})),
+            )
+                .into_response();
+        }
+    };
+
+    if transcript.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "Could not hear clear words. Try speaking again."})),
+        )
+            .into_response();
+    }
+
+    let task_id = if auto_run {
+        match s.desktop.run_task(&transcript, mode, None) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e})))
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    Json(json!({
+        "ok": true,
+        "transcript": transcript,
+        "task_id": task_id,
+    }))
+    .into_response()
+}
+
 async fn api_stop(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
@@ -585,15 +841,10 @@ async fn ws(ws: WebSocketUpgrade, State(s): State<Arc<DashboardState>>) -> Respo
 
 async fn ws_loop(mut socket: WebSocket, s: Arc<DashboardState>) {
     loop {
-        let obs = s.desktop.observe().ok();
-        let (text, vis) = disclosure(&s.cfg, Mode::DryRun, None, false);
+        let snap = status_snapshot(&s);
         let payload = json!({
             "kind": "status",
-            "data": {
-                "label": obs.map(|o| o.label).unwrap_or_else(|| "Idle".into()),
-                "disclosure": text,
-                "visibility": vis,
-            }
+            "data": snap,
         });
         if socket.send(WsMessage::Text(payload.to_string().into())).await.is_err() {
             return;
@@ -942,6 +1193,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        let voice_unauth = router(state(dir.path()))
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/voice")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(voice_unauth.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

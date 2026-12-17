@@ -1,17 +1,40 @@
-// Windfall dashboard. Zero dependencies, zero external requests.
+// Windfall Companion & Studio UI (Canopy Glass). Zero dependencies, zero external requests.
 // High-frequency updates are batched into one requestAnimationFrame paint.
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+const params = new URLSearchParams(location.search);
+const hashMatch = location.hash.match(/(?:^#|&)token=([^&]+)/);
+if (hashMatch) {
+  localStorage.setItem("windfall_token", decodeURIComponent(hashMatch[1]));
+  history.replaceState(null, "", location.pathname + location.search);
+}
 const state = {
   token: localStorage.getItem("windfall_token") || "",
   theme: localStorage.getItem("windfall_theme") || "dark",
-  mode: "dry-run",
+  view: params.get("view") === "popover" ? "popover" : (localStorage.getItem("windfall_view") || "studio"),
+  mode: "drive",
+  live: false,
+  listening: false,
   status: null,
   runs: [],
   replay: null,
   scrubAt: 0,
+  nowTask: null,
+  nowTimer: 0,
+  activeTaskId: null,
+  finishedTasks: {},
+};
+
+const stateGlyphs = {
+  idle: "\u25CB",
+  listening: "\u25CF",
+  thinking: "\u25D4",
+  working: "\u25B6",
+  paused: "\u275A\u275A",
+  error: "!",
+  done: "\u2713",
 };
 
 // ---------- render batching ----------
@@ -28,6 +51,68 @@ function schedule(render) {
       for (const fn of work) fn();
     });
   }
+}
+
+// ---------- glass specular pointer refraction ----------
+
+if (!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+  let pendingGlass = null;
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      const card = e.target.closest?.(".wf-glass-panel, .wf-glass-hero");
+      if (!card) return;
+      pendingGlass = { card, x: e.clientX, y: e.clientY };
+      schedule(() => {
+        if (!pendingGlass) return;
+        const { card: target, x, y } = pendingGlass;
+        pendingGlass = null;
+        const r = target.getBoundingClientRect();
+        target.style.setProperty("--mx", `${(x - r.left).toFixed(0)}px`);
+        target.style.setProperty("--my", `${(y - r.top).toFixed(0)}px`);
+      });
+    },
+    { passive: true },
+  );
+}
+
+// ---------- top-layer dialog exit fallback ----------
+
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+    return false;
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = "none";
+  supportsDisplayTransition = getComputedStyle(probe).display === "block";
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+function supportsTopLayerExit() {
+  return Boolean(window.CSS?.supports?.("overlay", "auto")) && canTransitionDisplay();
+}
+
+async function closeTopLayer(element) {
+  if (!element.open) return;
+  if (!supportsTopLayerExit()) {
+    element.setAttribute("data-closing", "");
+    const animations = element.getAnimations?.({ subtree: true }) || [];
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.allSettled(animations.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 400)),
+      ]);
+    }
+    if (!element.hasAttribute("data-closing")) return;
+    element.removeAttribute("data-closing");
+  }
+  element.close();
 }
 
 // ---------- api ----------
@@ -56,7 +141,7 @@ function toast(message, tone = "info") {
   toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
 }
 
-// ---------- theme ----------
+// ---------- theme & view ----------
 
 function applyTheme() {
   const root = document.documentElement;
@@ -64,6 +149,37 @@ function applyTheme() {
   else root.setAttribute("data-theme", state.theme);
 }
 applyTheme();
+
+function applyView() {
+  document.documentElement.dataset.view = state.view;
+  $("#view-toggle").textContent = state.view === "popover" ? "Studio" : "Popover";
+}
+applyView();
+
+$("#view-toggle").addEventListener("click", () => {
+  state.view = state.view === "popover" ? "studio" : "popover";
+  localStorage.setItem("windfall_view", state.view);
+  applyView();
+  if (state.view === "studio") showTab("overview");
+});
+
+$("#open-studio-link").addEventListener("click", () => {
+  state.view = "studio";
+  localStorage.setItem("windfall_view", "studio");
+  applyView();
+});
+
+$("#open-settings-link").addEventListener("click", () => {
+  state.view = "studio";
+  applyView();
+  showTab("settings");
+});
+
+$("#recent-see-all").addEventListener("click", () => {
+  state.view = "studio";
+  applyView();
+  showTab("replay");
+});
 
 $("#theme-toggle").addEventListener("click", () => {
   state.theme = state.theme === "dark" ? "light" : state.theme === "light" ? "system" : "dark";
@@ -84,6 +200,7 @@ function showTab(name) {
   if (name === "replay") loadRuns();
   if (name === "metrics") loadMetrics();
   if (name === "compare") loadCompare();
+  if (name === "settings") loadApps();
 }
 $$(".wf-nav-item").forEach((btn, _i, all) => {
   btn.addEventListener("click", () => showTab(btn.dataset.tab));
@@ -101,10 +218,10 @@ $$(".wf-nav-item").forEach((btn, _i, all) => {
 // ---------- segmented mode control (roving tabindex) ----------
 
 const modeNotes = {
-  "dry-run": "Shows what it would do. Nothing is clicked.",
-  background: "Acts inside the target app. Your pointer stays put.",
-  drive: "Uses your real mouse and keyboard. Move them to take over.",
-  guide: "Explains, points and draws. Never acts.",
+  "dry-run": "Preview only: shows what it would do without clicking.",
+  background: "Works silently inside background apps while your mouse stays free.",
+  drive: "Full control: opens apps, clicks, and types for you. Press Esc twice to stop.",
+  guide: "Highlights what to click next without acting on its own.",
 };
 const modeTabs = $$("#mode-switch [role=tab]");
 function selectMode(mode, focus = false) {
@@ -145,30 +262,163 @@ async function saveMode(mode) {
   }
 }
 
+// ---------- live switch & mic hint ----------
+
+$("#live-toggle").addEventListener("click", () => {
+  state.live = !state.live;
+  $("#live-toggle").setAttribute("aria-checked", String(state.live));
+  $("#live-dot").dataset.on = String(state.live);
+  const liveModel = state.status?.live;
+  $("#live-sub").textContent = state.live
+    ? (liveModel ? `Live session: ${liveModel}` : "Set model.live in windfall.toml or use --live")
+    : (liveModel ? `Ready: ${liveModel}` : "Gemini Live or OpenAI Realtime");
+  if (state.live) {
+    toast(liveModel ? `Live selected (${liveModel})` : "Live selected; run `windfall run --live`");
+  }
+});
+
+let micBusy = false;
+$("#mic-btn").addEventListener("click", async () => {
+  if (micBusy) return;
+  micBusy = true;
+  state.listening = true;
+  const btn = $("#mic-btn");
+  btn.setAttribute("aria-pressed", "true");
+  $("#status-badge").dataset.state = "listening";
+  $("#status-glyph").textContent = stateGlyphs.listening;
+  $("#status-text").textContent = "Listening...";
+  toast("Listening... speak now");
+  try {
+    const r = await api("/api/voice", {
+      method: "POST",
+      body: { max_seconds: 10, auto_run: true, mode: state.mode },
+    });
+    if (r.transcript) {
+      $("#ask-input").value = "";
+      startNow(r.transcript, r.task_id || null);
+      pushFeed({ kind: "ran", text: `voice: "${r.transcript}"` });
+      toast(`Heard: "${r.transcript}"`);
+      setTimeout(loadStatus, 600);
+    }
+  } catch (e) {
+    pushFeed({ kind: "blocked", text: e.message });
+    toast(e.message, "error");
+  } finally {
+    micBusy = false;
+    state.listening = false;
+    btn.setAttribute("aria-pressed", "false");
+    schedule(renderStatus);
+  }
+});
+
 // ---------- stop ----------
 
-$("#stop-btn").addEventListener("click", async () => {
+async function stopAll() {
   try {
     await api("/api/stop", { method: "POST", body: {} });
+    if (state.nowTask) {
+      state.nowTask.steps.push({ kind: "blocked", text: "Stopped by user" });
+      renderNow();
+    }
     toast("Stopped");
   } catch (e) {
     toast(`Could not stop: ${e.message}`, "error");
   }
-});
+}
+$("#stop-btn").addEventListener("click", stopAll);
+$("#now-stop").addEventListener("click", stopAll);
 
-// ---------- ask / dry run ----------
+// ---------- ask & Now live timeline ----------
+
+function startNow(title, taskId = null) {
+  state.activeTaskId = taskId;
+  state.nowTask = { title, started: Date.now(), steps: [{ kind: "command", text: `Running: ${title}` }] };
+  clearInterval(state.nowTimer);
+  state.nowTimer = setInterval(updateElapsed, 500);
+  renderNow();
+}
+
+function updateElapsed() {
+  if (!state.nowTask) return;
+  const s = Math.floor((Date.now() - state.nowTask.started) / 1000);
+  $("#now-elapsed").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function renderNow() {
+  const card = $("#now-card");
+  if (!state.nowTask) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  $("#now-title").textContent = state.nowTask.title;
+  updateElapsed();
+  const ul = $("#now-steps");
+  ul.replaceChildren(
+    ...state.nowTask.steps.slice(-6).map((st) => {
+      const li = document.createElement("li");
+      li.dataset.kind = st.kind || "command";
+      li.textContent = st.text;
+      return li;
+    }),
+  );
+}
+
+async function submitTask(text) {
+  if (!text) return;
+  try {
+    startNow(text);
+    const r = await api("/api/task", { method: "POST", body: { text, mode: state.mode } });
+    if (r.id) state.activeTaskId = r.id;
+    toast(r.message || "Task started");
+    pushFeed({ kind: "ran", text: `task: ${text}` });
+    setTimeout(loadStatus, 600);
+    loadRecent();
+  } catch (err) {
+    if (state.nowTask) {
+      state.nowTask.steps.push({ kind: "blocked", text: err.message });
+      renderNow();
+    }
+    toast(`Could not start: ${err.message}`, "error");
+  }
+}
 
 $("#ask-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("#ask-input").value.trim();
   if (!text) return;
+  $("#ask-input").value = "";
+  await submitTask(text);
+});
+
+$$(".wf-instant-chip").forEach((chip) => {
+  chip.addEventListener("click", () => submitTask(chip.dataset.instant || chip.textContent.trim()));
+});
+
+// ---------- Answer card ----------
+
+function showAnswer(text) {
+  $("#answer-body").textContent = text;
+  $("#answer-card").hidden = false;
+}
+$("#answer-dismiss").addEventListener("click", () => { $("#answer-card").hidden = true; });
+$("#answer-copy").addEventListener("click", async () => {
+  const text = $("#answer-body").textContent;
   try {
-    const r = await api("/api/task", { method: "POST", body: { text, mode: state.mode } });
-    toast(r.message || "Task started");
-    $("#ask-input").value = "";
-    pushFeed({ kind: "ran", text: `task: ${text}` });
-  } catch (err) {
-    toast(`Could not start: ${err.message}`, "error");
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    toast("Clipboard unavailable", "error");
+  }
+});
+$("#answer-insert").addEventListener("click", async () => {
+  const text = $("#answer-body").textContent;
+  if (!text) return;
+  try {
+    await api("/api/act", { method: "POST", body: { lines: [`type ${JSON.stringify(text)}`] } });
+    toast("Insert sent through safety gate");
+  } catch (e) {
+    toast(`Could not insert: ${e.message}`, "error");
   }
 });
 
@@ -178,6 +428,10 @@ const feedItems = [];
 function pushFeed(item) {
   feedItems.unshift({ ...item, at: Date.now() });
   while (feedItems.length > 40) feedItems.pop();
+  if (state.nowTask && item && item.text) {
+    state.nowTask.steps.push({ kind: item.kind === "blocked" ? "blocked" : "command", text: item.text });
+    schedule(renderNow);
+  }
   schedule(renderFeed);
 }
 function renderFeed() {
@@ -218,7 +472,7 @@ function renderClocks(clocks) {
     const fill = $(`.wf-waterfall .fill[data-clock="${name}"]`);
     const num = fill && fill.parentElement.parentElement.querySelector(".num");
     if (fill) fill.style.width = `${Math.min(100, (ms / max) * 100)}%`;
-    if (num) num.textContent = ms >= 1 ? `${ms.toFixed(0)} ms` : `${(ms * 1000).toFixed(0)} µs`;
+    if (num) num.textContent = ms >= 1 ? `${ms.toFixed(0)} ms` : `${(ms * 1000).toFixed(0)} us`;
   }
 }
 
@@ -239,14 +493,39 @@ async function loadStatus() {
 function renderStatus() {
   const s = state.status || {};
   const badge = $("#status-badge");
-  badge.textContent = s.label || "Idle";
-  badge.dataset.state = s.state || "idle";
+  const st = state.listening ? "listening" : (s.state || "idle");
+  badge.dataset.state = st;
+  $("#status-glyph").textContent = stateGlyphs[st] || stateGlyphs.idle;
+  $("#status-text").textContent = state.listening ? "Listening..." : (s.label || "Ready");
+
   const pill = $("#privacy-pill");
   pill.textContent = s.disclosure || "Ready (nothing sent)";
   pill.dataset.vis = s.visibility || "none";
   if (s.planner) $("#model-planner").textContent = s.planner;
   if (s.decider) $("#model-decider").textContent = s.decider;
-  $("#model-stt").textContent = s.stt || "off";
+  $("#model-stt").textContent = s.stt || "native";
+  $("#model-live").textContent = s.live || "off";
+  if (s.live && !state.live) {
+    $("#live-sub").textContent = `Ready: ${s.live}`;
+  }
+  if (Array.isArray(s.tasks) && state.activeTaskId != null) {
+    const active = s.tasks.find((t) => t.id === state.activeTaskId);
+    if (active && active.status !== "running" && !state.finishedTasks[active.id]) {
+      state.finishedTasks[active.id] = true;
+      clearInterval(state.nowTimer);
+      const msg = active.summary || active.status;
+      if (state.nowTask) {
+        state.nowTask.steps.push({
+          kind: active.status === "done" ? "command" : "blocked",
+          text: `${active.status}: ${msg}`,
+        });
+        renderNow();
+      }
+      pushFeed({ kind: active.status === "done" ? "ran" : "blocked", text: `${active.status}: ${msg}` });
+      if (msg) showAnswer(msg);
+      loadRecent();
+    }
+  }
   if (Array.isArray(s.exclusions)) {
     $("#exclusions").replaceChildren(
       ...s.exclusions.map((name) => {
@@ -275,6 +554,8 @@ function connectSocket() {
       pushFeed(msg.data);
     } else if (msg.kind === "safety") {
       pushSafety(msg.data.text, msg.data.kind);
+    } else if (msg.kind === "answer" && msg.data?.text) {
+      showAnswer(msg.data.text);
     } else if (msg.kind === "clocks") {
       schedule(() => renderClocks(msg.data));
     }
@@ -282,7 +563,40 @@ function connectSocket() {
   ws.addEventListener("close", () => setTimeout(connectSocket, 3000));
 }
 
-// ---------- replay ----------
+// ---------- recent & replay ----------
+
+async function loadRecent() {
+  try {
+    const r = await api("/api/runs");
+    state.runs = r.runs || [];
+    const ul = $("#recent-list");
+    if (!state.runs.length) {
+      ul.innerHTML = '<li class="wf-meta">Nothing yet. Ask for something above.</li>';
+      return;
+    }
+    ul.replaceChildren(
+      ...state.runs.slice(0, 4).map((run) => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const name = document.createElement("span");
+        name.textContent = run.id;
+        const meta = document.createElement("span");
+        meta.className = "wf-meta wf-mono";
+        meta.textContent = `${run.events} ev`;
+        btn.append(name, meta);
+        btn.addEventListener("click", () => {
+          state.view = "studio";
+          applyView();
+          showTab("replay");
+          loadReplay(run.id);
+        });
+        li.append(btn);
+        return li;
+      }),
+    );
+  } catch { /* offline / initial load */ }
+}
 
 async function loadRuns() {
   try {
@@ -377,7 +691,6 @@ async function loadMetrics() {
       ["Refused", m.refused],
       ["Median TTFA", m.median_ttfa_ms != null ? `${m.median_ttfa_ms.toFixed(0)} ms` : "-"],
       ["p95 TTFA", m.p95_ttfa_ms != null ? `${m.p95_ttfa_ms.toFixed(0)} ms` : "-"],
-      ["Hours saved", "-"],
     ];
     grid.replaceChildren(
       ...cards.map(([label, value]) => {
@@ -443,32 +756,123 @@ $("#save-notes").addEventListener("click", async () => {
   }
 });
 
-// ---------- safety confirmation modal ----------
+async function loadApps() {
+  try {
+    const data = await api("/api/apps");
+    if (data.hardware) {
+      const h = data.hardware;
+      $("#hardware-summary").textContent = `${h.tier} (${h.arch}, ${h.cpu_cores} cores, ${(h.total_ram_mb / 1024).toFixed(1)} GB RAM, ${h.tuning.fps} fps / ${h.tuning.max_edge} px)`;
+    }
+    const statusRes = await api("/api/status").catch(() => null);
+    if (statusRes && $("#byom-roles-summary")) {
+      const roles = [
+        `planner: ${statusRes.planner}`,
+        `decider: ${statusRes.decider}`,
+        statusRes.grounder ? `grounder: ${statusRes.grounder}` : null,
+        statusRes.pointer ? `pointer: ${statusRes.pointer}` : null,
+        `stt: ${statusRes.stt || "native"}`,
+        `live: ${statusRes.live || "off"}`,
+      ].filter(Boolean);
+      $("#byom-roles-summary").textContent = roles.join(" · ");
+    }
+    const speechRes = await api("/api/speech").catch(() => null);
+    if (speechRes && $("#speech-summary")) {
+      const ns = speechRes.native_stt?.available
+        ? `Windows SAPI STT ready (${speechRes.native_stt.recognizer})`
+        : `Windows SAPI STT: ${speechRes.native_stt?.reason || "unavailable"}`;
+      const vc = Array.isArray(speechRes.voices) ? speechRes.voices.length : 0;
+      const lm = Array.isArray(speechRes.local_models)
+        ? speechRes.local_models.filter((m) => m.installed).length
+        : 0;
+      $("#speech-summary").textContent = `${ns} · ${vc} offline TTS voice(s) · ${lm}/4 local ONNX speech models installed`;
+    }
+    const apps = $("#apps-list");
+    apps.replaceChildren(
+      ...(data.clients || []).map((c) => {
+        const li = document.createElement("li");
+        li.className = "wf-app-row";
+        const left = document.createElement("div");
+        const title = document.createElement("div");
+        title.textContent = c.display_name;
+        const sub = document.createElement("div");
+        sub.className = "wf-meta";
+        sub.textContent = c.connected ? "Connected (MCP)" : (c.detected ? "Installed" : "Not installed");
+        left.append(title, sub);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = c.connected ? "wf-button ghost" : "wf-button";
+        btn.textContent = c.connected ? "Synced" : "Connect";
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api("/api/connect", { method: "POST", body: { client: c.id } });
+            toast(res.outcome?.message || `Connected ${c.display_name}`);
+            loadApps();
+          } catch (e) {
+            toast(`Connect failed: ${e.message}`, "error");
+          }
+        });
+        li.append(left, btn);
+        return li;
+      }),
+    );
+    const running = (data.local_servers || []).filter((s) => s.running);
+    const servers = $("#servers-list");
+    if (!running.length) {
+      servers.innerHTML = '<li class="wf-meta">No local inference servers detected on localhost right now.</li>';
+    } else {
+      servers.replaceChildren(
+        ...running.map((s) => {
+          const li = document.createElement("li");
+          li.className = "wf-app-row";
+          li.innerHTML = `<span>${s.display_name}</span><code class="wf-meta">${s.example_spec}</code>`;
+          return li;
+        }),
+      );
+    }
+  } catch { /* ignore if offline */ }
+}
+$("#refresh-apps").addEventListener("click", loadApps);
+
+// ---------- safety ConfirmPill modal (hover pauses countdown) ----------
 
 const modal = $("#confirm-modal");
 let confirmTimer = 0;
 let confirmResolve = null;
+let confirmHover = false;
+const RING_LEN = 81.68;
+
+modal.addEventListener("mouseenter", () => { confirmHover = true; });
+modal.addEventListener("mouseleave", () => { confirmHover = false; });
 
 function askConfirm({ action, reason, countdown = 30 }) {
   return new Promise((resolve) => {
     confirmResolve = resolve;
+    confirmHover = false;
     $("#confirm-action").textContent = action;
     $("#confirm-reason").textContent = reason;
-    let left = countdown;
-    $("#confirm-count").textContent = String(left);
+    const total = Math.max(1, countdown);
+    let left = total;
+    const paintRing = () => {
+      const n = String(Math.max(0, left));
+      $("#confirm-count").textContent = n;
+      $("#confirm-ring-num").textContent = n;
+      $("#confirm-ring").style.strokeDashoffset = String(RING_LEN * (1 - left / total));
+    };
+    paintRing();
     modal.showModal();
     $("#confirm-run").focus();
     clearInterval(confirmTimer);
     confirmTimer = setInterval(() => {
+      if (confirmHover) return;
       left -= 1;
-      $("#confirm-count").textContent = String(Math.max(0, left));
+      paintRing();
       if (left <= 0) answer(false);
     }, 1000);
   });
 }
 function answer(yes) {
   clearInterval(confirmTimer);
-  if (modal.open) modal.close();
+  closeTopLayer(modal);
   if (confirmResolve) confirmResolve(yes);
   confirmResolve = null;
 }
@@ -485,62 +889,88 @@ modal.addEventListener("keydown", (e) => {
   }
 });
 
-// ---------- onboarding ----------
+// ---------- 7-step Freefall onboarding (Share & Permissions gates) ----------
 
 const onboarding = $("#onboarding");
+let consentAccepted = false;
 const steps = [
   {
-    title: "How Windfall acts",
-    html: `
-      <p>Four modes, one rule: <strong>Esc twice stops everything.</strong></p>
-      <ul class="wf-timeline">
-        <li><strong>Dry-Run</strong> - shows what it would do, clicks nothing.</li>
-        <li><strong>Background</strong> (default) - acts inside the app through accessibility; your pointer stays yours.</li>
-        <li><strong>Drive</strong> - real mouse and keyboard, with instant takeover.</li>
-        <li><strong>Guide</strong> - explains, points and draws. Never acts.</li>
-      </ul>`,
+    title: "Windfall",
+    nextLabel: "Get started",
+    skippable: false,
+    html: `<p class="wf-copy">Say what you want done. Windfall sees your screen and acts in your apps.</p><p class="wf-meta">Seven short steps. Change anything later in Settings.</p>`,
   },
   {
-    title: "Pick your brain",
+    title: "Pick a model",
+    nextLabel: "Continue",
+    skippable: true,
     html: `
-      <p>Any model: cloud, local, or none at all.</p>
+      <p class="wf-copy">Any model: cloud, local Ollama/LM Studio, or offline Demo.</p>
       <div class="wf-field">
-        <label for="wiz-model">Planner model</label>
-        <input class="wf-input" id="wiz-model" placeholder="ollama:qwen2.5-vl">
+        <label for="wiz-model">Planner or Live model</label>
+        <input class="wf-input" id="wiz-model" placeholder="ollama:qwen2.5-vl or gemini-live:gemini-2.5-flash">
       </div>
       <div class="wf-field">
-        <label for="wiz-key">API key (saved in Windows Credential Manager)</label>
+        <label for="wiz-key">API key (Credential Manager / env)</label>
         <input class="wf-input" id="wiz-key" type="password" autocomplete="off" placeholder="only for cloud models">
       </div>
-      <p class="wf-meta">Detected local servers appear here as chips. No key? The demo runs offline.</p>
-      <button class="wf-button" type="button" id="wiz-demo">Try Offline Demo (No Key Needed)</button>`,
+      <button class="wf-button" type="button" id="wiz-demo">Use Demo Model (Offline)</button>`,
   },
   {
     title: "What leaves this PC",
+    nextLabel: "I understand",
+    skippable: false,
+    gate: "share",
     html: `
-      <p>Only what the model you picked needs to see:</p>
+      <p class="wf-copy">Nothing is sent before you confirm below:</p>
       <ul class="wf-timeline">
-        <li>Screen frames and the text of the app in use go to <em>your</em> model.</li>
-        <li>Password fields are never read. Password managers are masked.</li>
-        <li>Private Mode sends one app's windows only - and fails closed.</li>
+        <li>Screen frames and the foreground element table go only to <em>your</em> chosen model.</li>
+        <li>Password fields are never read, and password managers are masked.</li>
+        <li>Logs and six-clock timings stay in JSONL on this disk.</li>
       </ul>
-      <p class="wf-meta">No telemetry. Runs and timings stay on this disk.</p>`,
+      <label class="wf-row" style="margin-top: var(--space-3); cursor: pointer;">
+        <input type="checkbox" id="wiz-consent">
+        <span>I understand what is sent and to whom</span>
+      </label>`,
   },
   {
-    title: "Voice and hotkey",
+    title: "Windows permissions",
+    nextLabel: "Continue",
+    skippable: false,
     html: `
-      <p>Hold <kbd>Ctrl+Space</kbd> to talk, or type. Voice is optional.</p>
+      <p class="wf-copy">Windfall uses Windows Graphics Capture, UI Automation, and a listen-only hook for Esc-twice.</p>
+      <p class="wf-meta">Run <code>windfall doctor</code> in a terminal at any time to verify capture and audio devices.</p>`,
+  },
+  {
+    title: "Voice & Live",
+    nextLabel: "Continue",
+    skippable: true,
+    html: `
+      <p class="wf-copy">Hold <kbd class="wf-keycap">Ctrl+Shift+Space</kbd> from any app, or run <code>windfall run --live</code> for WebSocket streaming.</p>
       <div class="wf-field">
-        <label for="wiz-ptt">Push-to-talk vs hands-free</label>
-        <select class="wf-input" id="wiz-ptt"><option>push-to-talk</option><option>vad</option></select>
-      </div>
-      <p class="wf-meta">A local Whisper server (loopback only) keeps voice on this PC. Skip for text-only.</p>`,
+        <label for="wiz-ptt">Voice mode</label>
+        <select class="wf-input" id="wiz-ptt"><option>push-to-talk</option><option>whisper-local (loopback only)</option></select>
+      </div>`,
   },
   {
-    title: "Safe first run",
+    title: "Four modes",
+    nextLabel: "Continue",
+    skippable: true,
     html: `
-      <p>One real dry-run step: Windfall plans on your screen and clicks nothing.</p>
-      <button class="wf-button primary" type="button" id="wiz-try">Run the dry-run</button>
+      <ul class="wf-timeline">
+        <li><strong>Dry-run</strong>: shows what it would do, clicks nothing.</li>
+        <li><strong>Background</strong>: acts through UI Automation while your pointer stays put.</li>
+        <li><strong>Drive</strong>: uses real mouse and keyboard; move to take over.</li>
+        <li><strong>Guide</strong>: explains, points and draws; never acts.</li>
+      </ul>`,
+  },
+  {
+    title: "Safe first try",
+    nextLabel: "Done",
+    skippable: false,
+    html: `
+      <p class="wf-copy">Run one dry-run check: Windfall plans on your screen and touches nothing.</p>
+      <button class="wf-button primary" type="button" id="wiz-try">Run dry-run</button>
       <pre class="wf-mono" id="wiz-output" aria-live="polite"></pre>`,
   },
 ];
@@ -548,12 +978,24 @@ const steps = [
 let step = 0;
 function renderStep() {
   const s = steps[step];
+  $("#onboard-pos").textContent = `Step ${step + 1} of ${steps.length}`;
   $("#onboard-title").textContent = s.title;
   $("#onboard-step").innerHTML = s.html;
   $("#onboard-back").disabled = step === 0;
-  $("#onboard-next").textContent = step === steps.length - 1 ? "Finish" : "Next";
+  $("#onboard-skip").hidden = !s.skippable;
+  $("#onboard-next").textContent = s.nextLabel;
+  $("#onboard-next").disabled = s.gate === "share" && !consentAccepted;
+
+  const consent = $("#wiz-consent", $("#onboard-step"));
+  if (consent) {
+    consent.checked = consentAccepted;
+    consent.addEventListener("change", () => {
+      consentAccepted = consent.checked;
+      $("#onboard-next").disabled = !consentAccepted;
+    });
+  }
   const demo = $("#wiz-demo", $("#onboard-step"));
-  if (demo) demo.addEventListener("click", () => { $("#wiz-model").value = "fake:demo"; toast("Offline demo selected"); });
+  if (demo) demo.addEventListener("click", () => { $("#wiz-model").value = "fake:demo"; toast("Demo model selected"); });
   const tryBtn = $("#wiz-try", $("#onboard-step"));
   if (tryBtn) {
     tryBtn.addEventListener("click", async () => {
@@ -568,13 +1010,14 @@ function renderStep() {
 }
 
 $("#onboard-next").addEventListener("click", () => {
+  if (steps[step].gate === "share" && !consentAccepted) return;
   if (step < steps.length - 1) {
     step += 1;
     renderStep();
   } else {
     localStorage.setItem("windfall_onboarded", "1");
-    onboarding.close();
-    toast("You're ready");
+    closeTopLayer(onboarding);
+    toast("Ready");
   }
 });
 $("#onboard-back").addEventListener("click", () => {
@@ -584,8 +1027,13 @@ $("#onboard-back").addEventListener("click", () => {
   }
 });
 $("#onboard-skip").addEventListener("click", () => {
-  localStorage.setItem("windfall_onboarded", "1");
-  onboarding.close();
+  const gateIdx = steps.findIndex((s, i) => i > step && s.gate === "share");
+  step = gateIdx >= 0 ? gateIdx : steps.length - 1;
+  renderStep();
+});
+onboarding.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  closeTopLayer(onboarding);
 });
 
 // ---------- boot ----------
@@ -595,6 +1043,11 @@ async function boot() {
   if (cfg) {
     if (cfg.planner) $("#model-planner").textContent = cfg.planner;
     if (cfg.decider) $("#model-decider").textContent = cfg.decider;
+    if (cfg.stt) $("#model-stt").textContent = cfg.stt;
+    if (cfg.live) {
+      $("#model-live").textContent = cfg.live;
+      $("#live-sub").textContent = `Ready: ${cfg.live}`;
+    }
     if (cfg.mode) selectMode(cfg.mode);
     if (Array.isArray(cfg.exclude_apps)) {
       $("#exclusions").replaceChildren(
@@ -606,10 +1059,10 @@ async function boot() {
       );
     }
   }
-  await loadStatus();
+  await Promise.all([loadStatus(), loadRecent()]);
   connectSocket();
   setInterval(loadStatus, 5000);
-  if (!localStorage.getItem("windfall_onboarded")) {
+  if (!localStorage.getItem("windfall_onboarded") && state.view !== "popover") {
     renderStep();
     onboarding.showModal();
   }

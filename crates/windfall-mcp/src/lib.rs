@@ -85,6 +85,9 @@ pub trait DesktopControl: Send + Sync {
     fn act(&self, lines: &[String]) -> Result<Vec<String>, String>;
     fn stop(&self) -> Result<(), String>;
     fn set_mode(&self, mode: &str) -> Result<String, String>;
+    fn current_mode_str(&self) -> String {
+        self.observe().map(|o| o.mode).unwrap_or_else(|_| "dry-run".into())
+    }
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String>;
 }
 
