@@ -68,8 +68,9 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 
 ## Known limitations (honest list)
 
-- [~] Drive mode injects real input; automated tests only plan it (real
-  injection needs `WINDFALL_REAL_INPUT=1` and a human at the desk).
+- [~] Drive mode injects real input through `DriveBackend::execute`
+  (`SendInput` in `crates/windfall-input/src/backend.rs`); automated tests only
+  plan it, so a human at the desk is still needed to exercise real injection.
 - [x] Cloud & fake Live-mode WebSocket backends wired into the brain (`run_live`
   and `windfall run --live`): `GeminiLiveBackend` (`BidiGenerateContent`, context
   compression, session resumption, thought skipping, `toolResponse`) and

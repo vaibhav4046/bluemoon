@@ -108,4 +108,4 @@ same app.
 | Password privacy | fixture test scans the whole table |
 | Overlay | test opens, draws, clears, closes |
 | Hooks | doctor installs and unhooks them |
-| SendInput | planned and unit-tested; real injection is opt-in only |
+| SendInput | planned and unit-tested; Drive mode injects for real via `backend.rs`, so tests stay on planning |
