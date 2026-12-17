@@ -32,12 +32,27 @@ DPI v2.
 ```powershell
 cargo build --release
 .\target\release\windfall.exe demo      # scripted dry run: no key, nothing touched
-.\target\release\windfall.exe doctor    # what this machine has, and fixes in plain words
+.\target\release\windfall.exe doctor    # checks OS, hardware tier, displays, capture, UIA, hooks, models
+.\target\release\windfall.exe discover  # lists installed AI apps, running local servers, configured keys
+.\target\release\windfall.exe connect --all   # connects Windfall MCP to Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode
 .\target\release\windfall.exe bench     # real measured timings on this machine
+.\target\release\windfall.exe tray      # single-instance system tray + dashboard + overlay
 .\target\release\windfall.exe serve     # the local dashboard (web UI + JSON API)
 .\target\release\windfall.exe voice     # talk instead of typing (needs model.stt)
 .\target\release\windfall.exe replay    # six-clock latency table of the newest run
 .\target\release\windfall.exe notes add Notepad "Use short lines"
+```
+
+Pass `--overlay` to `windfall run` to show the Direct2D Drop companion (arc
+flight, trail, speech bubble), status pill, and on-screen countdown modal during
+a CLI run. In `windfall tray`, left-clicking the tray icon or pressing
+`Ctrl+Shift+Space` opens the compact Skydive Companion Popover (`?view=popover`)
+with Live switch, 4-mode track, Answer card, and live `Now` step timeline. To
+build and verify the release binary (and package `target\release\windfall.msi`
+when WiX v4 is installed):
+
+```powershell
+.\scripts\build-release.ps1
 ```
 
 Try it on your desktop (dry run is the default, and it injects nothing):
@@ -60,11 +75,21 @@ instantly, Esc twice stops everything:
 .\target\release\windfall.exe run "fill the form" --mode drive --provider openai:gpt-4o
 ```
 
+Live WebSocket mode streams frames and audio over Gemini Live or OpenAI Realtime.
+The session is full duplex: your microphone streams in (resampled to the model's input rate)
+while replies play through WASAPI, and speaking over the agent cuts its audio instantly (barge-in):
+
+```powershell
+.\target\release\windfall.exe run "watch the browser and summarize errors" --live --provider gemini-live:gemini-2.5-flash
+.\target\release\windfall.exe run "help me fill this form" --live --mode background --provider openai-realtime:gpt-4o-realtime-preview
+```
+
 ## Bring your own model
 
-Every role is independent. Built-in presets: `openai`, `anthropic`, `gemini`,
-`openrouter`, `groq`, `deepseek`, `xai`, `azure-openai`, `ollama`, `lmstudio`,
-`vllm`, `llama-cpp`, `custom`.
+Every role is independent. Built-in presets: `openai`, `openai-realtime`,
+`anthropic`, `gemini`, `gemini-live`, `openrouter`, `groq`, `deepseek`, `xai`,
+`qwen`, `vercel`, `azure-openai`, `ollama`, `lmstudio`, `jan`, `gpt4all`,
+`koboldcpp`, `anythingllm`, `foundry-local`, `vllm`, `llama-cpp`, `custom`.
 
 ```toml
 [model]
@@ -117,8 +142,8 @@ instant human takeover), **guide** (explains, points and draws, never acts).
 | JPEG encode 1280x720 | 10.1 ms |
 | Change gate (thumb + diff) | 0.007 ms |
 | Input plan (click) | 0.001 ms |
-| Live capture (full screen) | 14.8 fps, 67 ms/frame |
-| UIA tree (foreground window) | 998 ms, 150 elements |
+| Live capture (full screen) | 13.5 fps, 74.1 ms/frame |
+| UIA tree (foreground window) | 486.9 ms, 150 elements |
 
 Full methodology: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 

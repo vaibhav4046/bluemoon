@@ -10,16 +10,22 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Reference architecture mapped (3 explorer passes over the Freefall repo:
   protocol/DSL, brain/safety/decisions, capture/providers/CLI/app) and written
   up in `docs/FREEFALL_PARITY_SPEC.md`.
-- [x] Workspace: 10 crates. `cargo test --workspace` green (251 tests),
-  `cargo clippy --workspace --all-targets -- -D warnings` green.
+- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (362 tests passed, 0 failed across all unit + integration suites),
+  `cargo clippy --workspace --all-targets -- -D warnings` green (0 errors, 0 warnings).
+- [x] Shipped config guard (`crates/windfall-cli/tests/configs.rs`): the
+  canonical `windfall.template.toml` and `windfall.example.toml` plus all four
+  documented presets (Cloud Dual, 6 GB VRAM Local Single, Hybrid-Local,
+  Offline Demo) parse through the real `WindfallConfig::parse` with their
+  documented planner/routing wiring.
 - [x] Real Windows Graphics Capture (WGC): D3D11 -> WinRT interop ->
   Direct3D11CaptureFramePool -> staging readback. First frame verified.
 - [x] GDI BitBlt fallback verified.
 - [x] Change-gated capture session (thumbnail diff + heartbeat) verified live.
 - [x] Real COM UI Automation engine on a dedicated MTA thread: cached subtree
-  walk with the control-view condition, cheap-pass/enrich split, `#N` table,
-  runtime-id re-location. UIA walk of the foreground window: 998 ms (was
-  3547 ms before the redesign) for 150 elements.
+  walk with `ControlViewCondition` + `IsOffscreen == false` pruning, single
+  cached `ValuePattern` + `RuntimeId` property, cheap-pass/enrich split, `#N`
+  table, runtime-id re-location. UIA walk of the foreground window: 486.9 ms
+  (was 998 ms, and 3547 ms before the redesign) for 150 elements.
 - [x] Background-mode proof against a real Win32 fixture window: UIA pressed
   its button (WM_COMMAND fired), the password field's value never appeared,
   the cursor never moved.
@@ -57,34 +63,91 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   API integration over real JSONL fixtures, 401 without the token.
 - [x] `windfall doctor` and `windfall bench` measure this machine for real.
 - [x] UIA element-table cache in the live frame source: a table is reused for
-  400 ms for the same window, so one turn never pays the walk twice.
+  400 ms or while the capture frame sequence (`CapturedFrame::seq`) has not
+  advanced for the same window, so one turn never pays the walk twice.
 
 ## Known limitations (honest list)
 
 - [~] Drive mode injects real input; automated tests only plan it (real
   injection needs `WINDFALL_REAL_INPUT=1` and a human at the desk).
-- [x] Live-mode event loop wired into the brain (`run_live`): realtime
-  events (transcripts, tool calls, turn completion, errors) feed the same
-  safety gate and executor as the planner; `act` and `say` tools; tested with
-  the offline `FakeLive` backend.
-- [~] The real Gemini Live / OpenAI Realtime WebSocket backends are not
-  implemented: only the backend trait and the offline fake exist.
+- [x] Cloud & fake Live-mode WebSocket backends wired into the brain (`run_live`
+  and `windfall run --live`): `GeminiLiveBackend` (`BidiGenerateContent`, context
+  compression, session resumption, thought skipping, `toolResponse`) and
+  `OpenAiRealtimeBackend` (`session.update`, server VAD, max 2 image item
+  pruning, `function_call_output`) over `tokio-tungstenite` (`rustls`), plus
+  `FakeLive`; verified end-to-end against loopback WebSocket servers in
+  `crates/windfall-llm/tests/live_ws.rs` (including API-key redaction).
 - [x] 7-state companion orb in the overlay (Idle, Listening, Thinking,
   Working, Paused, Error, Done): state colors, ring and one-word label, drawn
   live on the layered window; the ring only appears when Windows allows
   animations (`SPI_GETCLIENTAREAANIMATION`).
-- [~] The overlay has no animated transitions (shimmer, trail, shake): states
-  switch instantly. The status pill and confirmation modal live in the web
-  dashboard, not the overlay yet.
-- [x] Offline Windows TTS (`windfall-voice::tts`): SAPI `SpVoice` on a
-  dedicated COM thread; `Speaker` trait + `MockSpeaker`; async `speak` and
-  blocking `speak_blocking` (edge `WaitUntilDone`); `windfall say "text"` and
-  `windfall run --speak` speak the outcome. No key, no network. Silence with a
-  one-line note when no voice is installed.
-- [~] STT is HTTP-based (cloud or a local whisper server); no bundled model.
+- [x] Interactive status pill (with Stop square), native safety confirmation
+  modal with Hold-Amber circular countdown ring, Freefall Drop silhouette with
+  quadratic Bézier arc `Flight` + 12-dot trail + landing `ClickRipple`, type-on
+  `SpeechBubble`, and `OrbAnimator` motion (16 ms timer, stopped when idle,
+  gated by `SPI_GETCLIENTAREAANIMATION`) in `windfall-overlay`.
+- [x] Offline & BYOM Windows Speech (`windfall-voice`):
+  - Native Windows offline TTS (`windfall-voice::tts`): SAPI `SpVoice` on a
+    dedicated COM thread with `list_voices()`, voice filter, and speech rate
+    (`windfall say --list-voices --voice --rate`, `windfall run --speak`).
+  - Native Windows offline STT (`windfall-voice::native_stt`): Win32 SAPI 5.4
+    `SpInprocRecognizer` + `SpStream::BindToFile` on a dedicated MTA COM thread;
+    `windfall voice` defaults to offline `"native"` when `voice.stt` is empty.
+  - Pinned Freefall ONNX speech model catalog (`windfall-voice::local_speech`
+    + `windfall speech-model`): `parakeet:v3` (639 MB), `canary:180m-flash`
+    (555 MB), `whisper:small` (239 MB), and `whisper:turbo` (1036 MB) with
+    atomic SHA-256 verified downloads.
+  - `AudioPlayer` (`windfall-voice::audio_out`) via `cpal` WASAPI output with
+    resampling and barge-in `stop()` for live PCM16 voice responses.
+  - Cloud & local HTTP STT (`windfall-voice::stt`): OpenAI-compatible,
+    `GeminiStt`, `DeepSeekStt`, and strict IP-literal `is_loopback_ip` /
+    `probe_local` (`whisper-local`) plus Freefall-compatible `normalize_language`.
+- [x] Freefall BYOM Parity Architecture (`windfall-core`, `windfall-llm`,
+  `windfall-cli`, `windfall-mcp`):
+  - Role routing & untrusted-cwd hardening (`windfall-core::config`): `planner`,
+    `decider`, `grounder`, `live`, `pointer`, `dexter_url`,
+    `dexter_allow_cleartext`, `codex_bin`/`codex_effort`, `coordinate_space`,
+    `ollama_think`, Freefall presets/aliases (`anthropic`/`claude`,
+    `gemini`/`google`/`gemini-live`, `gemini-computer-use`,
+    `openai`/`openai-responses`, `openai-realtime`/`realtime`,
+    `qwen-live`/`dashscope`, `chatgpt`/`codex`, `openai-compatible`,
+    `whisper-local`), `check_base_url`, and `merge_untrusted_cwd`.
+  - Expanded BYOM providers (`windfall-llm`): `OpenAiResponses` (`/responses`
+    SSE, `store: false`), `OpenAiCompat::with_think`, `GeminiComputerUse`
+    (`computerUse` + 0..999 grid + fail-closed `safety_decision`),
+    `ChatGptCodexProvider` (`chatgpt:`/`codex:`, read-only `codex app-server`
+    with stripped env), OpenRouter & Vercel public `/models` catalog (`windfall
+    models`, 24h cache + stale fallback), and unified `key_for` (env ->
+    `key_env` -> `default_key_envs` -> Credential Manager vault + canonical
+    aliases, managed via `windfall vault`).
+  - Bounded Decider (`windfall-llm::decide`, `windfall-cli::brain`):
+    `LocalDecider`, `StructuredDecider`, `OpenAiDecider`, `FakeDecider`,
+    `DeciderRiskScorer`, and real `step_done` goal verification on `done`.
+  - Dexter Protocol 106 sub-frame pointer lane (`windfall-llm::dexter*`):
+    pure-Rust MessagePack Protocol 106 client (`dexter_wire`,
+    `dexter_gestures`, `DexterPointer`) wired to `Command::Point`
+    described-target commands.
+  - 6-Tool Live Multimodal Agent & 3-Tier Resolver (`windfall-llm::live*`,
+    `windfall-cli::resolve`, `windfall-cli::brain`): `GeminiLiveBackend`,
+    `OpenAiRealtimeBackend`, `QwenOmniBackend` + PCM16 `AudioOut` playback,
+    3-tier `Resolver` (UIA -> Decider -> grounder) with `@"target"` / `@tN`
+    refs, and all 6 live tools (`act` fail-closed batch stop, `find`, `check`,
+    `say`, `draw`, `task`).
+  - Full-duplex voice in live sessions: `windfall run --live` starts
+    `MicCapture` (`Brain::with_mic`, text-only fallback if no input device),
+    `Brain::run_live` polls backend events and mic chunks together
+    (`LiveBackend::{try_next_event, is_closed, input_sample_rate}`),
+    `pump_mic` forwards every chunk resampled via `resample_pcm16` to the
+    backend's input rate, and `EnergyVad` speech onset cuts agent speech
+    through `AudioPlayer::stop()` (barge-in); verified by
+    `live_duplex_streams_mic_resamples_to_backend_and_barges_in`.
+  - Dashboard & CLI surfacing (`windfall-cli`, `windfall-mcp`): `windfall
+    models`, `windfall speech-model`, `windfall vault`, `doctor` BYOM +
+    Windows Speech probes, `/api/models`, `/api/speech`, extended
+    `/api/status` & `/api/config`, and Settings "BYOM Roles & Native Speech" UI.
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
-- [~] UIA cost still grows with the target app's tree (998 ms on a huge
-  foreground window).
+- [~] UIA cost still grows with the target app's tree (486.9 ms on a large
+  foreground window for 150 elements, down from 998 ms).
 - [x] Combined E2E harness (`crates/windfall-cli/tests/e2e_fixture.rs`): a real
   Win32 fixture window on a pumped thread, a mock SSE model over loopback HTTP,
   real WGC capture of its region, the real UIA tree, the safety gate and the
@@ -104,13 +167,58 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   cropped (clamped to the frame), re-encoded and attached as an extra image to
   the next planner request. Unit-tested for bounds; a brain test proves turn 2
   carries one extra image.
-- [ ] System tray, native companion orb animation, MSI packaging, signed
-  releases.
+- [x] Companion overlay wired into `windfall run --overlay`: `OverlayConfirmer`
+  routes risky-action confirmation to the native Direct2D modal (`ask_modal`),
+  and `Brain::run` / `Brain::run_live` drive the 7-state orb and status pill.
+- [x] Canopy Glass Companion Popover & Studio UI (`crates/windfall-mcp/ui/` +
+  `DESIGN.md`): frosted glassmorphism surfaces (`backdrop-filter: blur(...)
+  saturate(165%)`, specular 1px rims, recessed wells) over atmospheric dark
+  obsidian and daylight alabaster themes (WCAG 2.2 AA verified in both themes),
+  Windows 11 variable display/text typography + `Cascadia Code` with
+  `tabular-nums`, DropMark header, `?view=popover` compact mode, mic + instant
+  command chips, Live WebSocket switch, 4-segment Mode track, Answer card
+  (Copy/Insert/Dismiss), live `Now` step timeline, hover-pausable ConfirmPill
+  countdown modal with `@starting-style` + `allow-discrete` top-layer motion,
+  and 7-step gated onboarding.
+- [x] System tray + single-instance daemon (`windfall tray`): Win32 named mutex
+  (`Local\WindfallSingleInstance`), hidden `HWND_MESSAGE` window +
+  `Shell_NotifyIconW` tray icon (left-click opens `?view=popover` in a
+  chromeless 392x700 window, right-click menu with Popover, Studio, 4 modes,
+  Stop tasks, Companion overlay toggle, Quit) and global `Ctrl+Shift+Space`
+  hotkey (`RegisterHotKey`), running the local dashboard and Direct2D overlay
+  together.
+- [x] Windows x64 MSI installer & live system install (`packaging/windfall.wxs` +
+  `scripts/build-release.ps1` + WiX v4 `4.0.6`): `--locked` release build of
+  `target\release\windfall.exe` (SHA-256
+  `5b1dcfe9dfc1a271b92f64cf323d62bf7322c59bdf3150fd64ba6405d3ab1294`),
+  cross-process `WINDFALL_RELEASE_BIN` E2E test (3/3 passed), `-arch x64`
+  `target\release\windfall.msi` (`Template=x64;1033`, SHA-256
+  `0facbf387cf4c40746e119879054a7035a1aa61f7abb55641a61adb0c6f544f0`),
+  verified installed via `msiexec` to `C:\Program Files\Windfall\windfall.exe`,
+  wired to `POST /api/voice` + `#token=` auto-pairing + plain-English Control UI,
+  connected to Antigravity MCP (`mcp_config.json`), configured with `gemini:gemini-2.5-flash`
+  via Windows Credential Manager (`GOOGLE_API_KEY_FRESH`), and running live via
+  `windfall tray` + `http://127.0.0.1:8765/`.
+- [x] Native all-device Windows hardware & power adaptation
+  (`windfall-core::hardware`): probes CPU cores, architecture (`x86_64` /
+  `aarch64`), `GlobalMemoryStatusEx`, and `GetSystemPowerStatus` into
+  `EcoLaptop` / `Balanced` / `Workstation` tiers to tune capture FPS, resolution,
+  JPEG quality, and local model recommendations; surfaced in `windfall doctor`
+  and `/api/apps`.
+- [x] Universal AI app MCP connector & BYOM discovery
+  (`windfall-core::connect`, `windfall connect`, `windfall discover`,
+  `/api/apps`, `/api/connect`, and Settings UI): non-destructive JSON merging for
+  Claude Desktop, Claude Code, Cursor, Windsurf, Antigravity, Gemini CLI, VS
+  Code, and OpenCode, plus parallel loopback probing of 9 local runtimes
+  (Ollama, LM Studio, Jan, llama.cpp, vLLM, KoboldCpp, GPT4All, Microsoft
+  Foundry Local, AnythingLLM) and cloud BYOM env/vault key detection.
+- [x] Model fallback chain (`windfall-llm::fallback::FallbackProvider` via
+  `resolve_with_fallbacks`) plus working-memory `TaskBoard` (`task add` /
+  `task activate` / `task done`), persistent per-app notes (`note "..."`), and
+  live cursor coordinates injected into every turn of `Brain::run`.
+- [~] Authenticode code-signing requires an organization certificate.
 
 ## Next actions
 
-1. Wire Live mode into the brain (realtime audio in, tool calls out).
-2. Overlay: animated state transitions, hit-testable pill and modal.
-3. Tray icon + single-instance daemon.
-4. Extend the combined harness to drive the release binary.
-5. Tune UIA further (per-window cache keyed by frame seq).
+1. Optionally download a pinned ONNX model (`windfall speech-model download parakeet:v3`) + wire local ONNX inference runtime if offline ASR beyond Windows SAPI 5.4 is desired without a local `whisper-local` server.
+2. Obtain an Authenticode certificate on CI for signed `.msi` and `.exe` releases.

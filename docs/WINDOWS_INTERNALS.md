@@ -34,12 +34,17 @@ The **session** (`session.rs`) runs on its own thread: grab -> crop to region
 
 - COM lives on one MTA thread (`CoInitializeEx(MULTITHREADED)`); callers send
   `UiaRequest`s and await replies.
-- One `IUIAutomationCacheRequest` carries 8 properties for the whole subtree,
-  so the walk is a single cross-process round trip.
+- One `IUIAutomationCacheRequest` carries 9 properties (including `RuntimeId`)
+  and `ValuePattern` for the whole subtree, so the walk is a single cross-process
+  round trip.
 - **Cheap pass, then enrich**: every walked element costs only cached property
-  reads; the expensive calls (`GetRuntimeId`, value pattern) happen only for
-  the at most 150 elements kept, in reading order.
-- `ControlViewCondition` prunes the raw node set.
+  reads; `CachedValue` runs only for value-bearing roles (`Edit`, `ComboBox`,
+  `Document`, `Slider`, `Spinner`), and `CachedRuntimeId` avoids live
+  `GetRuntimeId` RPCs.
+- `ControlViewCondition` AND `IsOffscreen == false` prunes hidden nodes
+  in-process before COM marshaling (with fallback to `ControlViewCondition`).
+- `LiveFrames` caches the element table by `(hwnd, frame_seq)` (or 400 ms TTL)
+  so unchanged frames never re-walk UIA.
 - Acting re-walks, narrows by cheap cached identity (role, name,
   automation-id, rect), then requires an exact runtime-id match. A changed app
   yields `StaleTarget`, never a misclick. Patterns are probed only for that
@@ -76,12 +81,21 @@ own drawings. Drawing is Direct2D on an `ID2D1HwndRenderTarget` (casting to the
 base `ID2D1RenderTarget` for brushes and primitives), DirectWrite for labels.
 Ink lives in a shared mutex; a private `WM_APP` message wakes the pump.
 
+## System tray & single instance (`windfall-cli/src/tray.rs`)
+
+`windfall tray` acquires a named Win32 mutex (`Local\WindfallSingleInstance` via
+`CreateMutexW` + `ERROR_ALREADY_EXISTS`), starts the loopback dashboard server
+and optional Direct2D companion overlay, and registers a notification-area icon
+via `Shell_NotifyIconW` on a hidden `HWND_MESSAGE` window (`WM_APP + 1`
+callback, `TrackPopupMenu` with `TPM_RETURNCMD`).
+
 ## Window and process identity (`windfall-core/src/winlist.rs`)
 
 `EnumWindows` with `IsWindowVisible`, `IsIconic` and `DWMWA_CLOAKED` filtering,
-`DWMWA_EXTENDED_FRAME_BOUNDS` for what the user actually sees, and process
-identity as (pid, creation time) from `OpenProcess` + `GetProcessTimes` so a
-recycled pid is never mistaken for the same app.
+`DWMWA_EXTENDED_FRAME_BOUNDS` (with full `size_of::<RECT>()` buffer) for what
+the user actually sees, and process identity as (pid, creation time) from
+`OpenProcess` + `GetProcessTimes` so a recycled pid is never mistaken for the
+same app.
 
 ## What has run for real on this machine
 

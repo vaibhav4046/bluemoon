@@ -182,15 +182,15 @@ blocks fenced by `windfall-safety/src/injection.rs`.
 | CGEvent post for input | SendInput with `dwExtraInfo` tag |
 | Accessibility API (AXUIElement) | UI Automation (IUIAutomation, COM MTA) |
 | NSWindow overlay / SwiftUI | Direct2D layered Win32 window |
-| Keychain key storage | environment variables (`key_env`) |
+| Keychain key storage | Windows Credential Manager vault + environment variables (`key_env`) |
 | Carbon hotkeys | low-level hooks + configured combos |
 | `cmd` shortcuts | `ctrl` shortcuts (`cmd` = Windows key) |
 | `fn` key | not available |
 | Spotlight `cmd+space` | Start via `win`, `win+s` search |
 | CoreAudio / AVFoundation | WASAPI via cpal |
 | app bundle ids for exclusion | exe names for exclusion |
-| VM-based speech models | HTTP STT (cloud or local whisper server) |
-| Swift menu-bar app | Rust CLI/daemon (tray planned) |
+| VM-based speech models | Native Windows Speech (SAPI offline STT/TTS) + HTTP STT (cloud or local whisper server) |
+| Swift menu-bar app | Rust CLI/daemon + system tray (`windfall tray`) |
 | Private mode: one app's windows | same: target app windows, others masked |
 
 Windows-only advantages Windfall adds: true background UIA actuation across
