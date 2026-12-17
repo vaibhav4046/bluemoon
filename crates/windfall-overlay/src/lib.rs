@@ -1,6 +1,7 @@
 //! Windfall overlay: the click-through Direct2D layer - teach-mode ink, the
 //! status pill and the safety confirmation modal.
 
+pub mod flight;
 pub mod ink;
 pub mod motion;
 pub mod widgets;
@@ -10,6 +11,7 @@ pub mod overlay;
 #[cfg(windows)]
 pub use overlay::Overlay;
 
+pub use flight::{ClickRipple, Flight, FlightPose, SpeechBubble, TrailDot};
 pub use ink::{CompanionState, InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
 pub use motion::{OrbAnimator, OrbFrame, Rgb};
 pub use widgets::{

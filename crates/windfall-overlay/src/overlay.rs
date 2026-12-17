@@ -14,13 +14,14 @@
 //!   thread; callers send ink/state through a shared model and wake it with a
 //!   message.
 
+use crate::flight::{drop_outline, ClickRipple, Flight, FlightPose, SpeechBubble};
 use crate::ink::{CompanionState, InkItem};
 use crate::widgets::{ModalRequest, StatusPill};
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The overlay handle.
 pub struct Overlay {
@@ -33,18 +34,26 @@ struct Model {
     orb: Option<CompanionState>,
     pill: Option<StatusPill>,
     modal: Option<PendingModal>,
+    flight: Option<Flight>,
+    ripple: Option<ClickRipple>,
+    bubble: Option<SpeechBubble>,
+    stop_flag: Option<Arc<AtomicBool>>,
+    last_pos: Option<(f32, f32)>,
 }
 
 struct PendingModal {
     id: u64,
     request: ModalRequest,
     reply: Sender<bool>,
+    started: Instant,
+    timeout: Duration,
 }
 
 struct OverlayShared {
     hwnd: AtomicIsize,
     model: Mutex<Model>,
     next_modal_id: AtomicU64,
+    epoch: Instant,
 }
 
 impl OverlayShared {
@@ -56,9 +65,19 @@ impl OverlayShared {
                 orb: None,
                 pill: None,
                 modal: None,
+                flight: None,
+                ripple: None,
+                bubble: None,
+                stop_flag: None,
+                last_pos: None,
             }),
             next_modal_id: AtomicU64::new(0),
+            epoch: Instant::now(),
         }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
     }
 
     fn wake(&self) {
@@ -162,6 +181,52 @@ impl Overlay {
         self.shared.wake();
     }
 
+    /// Fly the Drop companion along a quadratic Bézier arc to desktop pixels
+    /// `(x, y)` (converted to overlay window coordinates).
+    pub fn fly_to(&self, x: f32, y: f32) {
+        let vd = windfall_core::coord::VirtualDesktop::current();
+        let lx = x - vd.origin.x as f32;
+        let ly = y - vd.origin.y as f32;
+        let now = self.shared.elapsed_ms();
+        {
+            let mut m = self.shared.model.lock();
+            let start = m
+                .flight
+                .map(|f| {
+                    let p = f.pose(now);
+                    (p.x, p.y)
+                })
+                .or(m.last_pos)
+                .unwrap_or_else(|| crate::widgets::orb_center(vd.width.max(1) as f32));
+            m.flight = Some(Flight::plan(start, (lx, ly), now));
+            m.last_pos = Some((lx, ly));
+            if m.orb.is_none() {
+                m.orb = Some(CompanionState::Working);
+            }
+        }
+        self.shared.wake();
+    }
+
+    /// Show a type-on speech bubble beside the Drop companion.
+    pub fn say(&self, text: impl Into<String>) {
+        let now = self.shared.elapsed_ms();
+        {
+            let mut m = self.shared.model.lock();
+            m.bubble = Some(SpeechBubble::new(text, now));
+            if m.orb.is_none() {
+                m.orb = Some(CompanionState::Working);
+            }
+        }
+        self.shared.wake();
+    }
+
+    /// Wire a stop flag so clicking the status pill's Stop square halts the
+    /// active run immediately.
+    pub fn set_stop_flag(&self, stop: Arc<AtomicBool>) {
+        self.shared.model.lock().stop_flag = Some(stop);
+        self.shared.wake();
+    }
+
     /// Show the safety confirmation modal and wait for a click, up to
     /// `timeout`. Returns `true` only for an explicit Confirm click; Cancel,
     /// timeout and overlay shutdown all answer `false` (fail closed).
@@ -174,6 +239,8 @@ impl Overlay {
                 id,
                 request,
                 reply: tx,
+                started: Instant::now(),
+                timeout,
             });
         }
         self.shared.wake();
@@ -237,15 +304,15 @@ mod win {
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
     use std::time::Instant;
-    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::core::{w, Interface, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F as D2D1_POINT_2F,
-        D2D_RECT_F as D2D1_RECT_F,
+        D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+        D2D1_PIXEL_FORMAT, D2D_POINT_2F as D2D1_POINT_2F, D2D_RECT_F as D2D1_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-        ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1CreateFactory, ID2D1Brush, ID2D1Factory, ID2D1Geometry, ID2D1HwndRenderTarget,
+        ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
         D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
     };
@@ -266,18 +333,18 @@ mod win {
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
-    /// Token colors shared with `ui/tokens.css`.
-    const BG_ELEVATED: &str = "#1a1f2b";
-    const BG_SURFACE: &str = "#12161f";
-    const BORDER_SUBTLE: &str = "#262c3a";
-    const BORDER_STRONG: &str = "#5d6880";
-    const TEXT_PRIMARY: &str = "#e8ecf4";
-    const TEXT_SECONDARY: &str = "#a9b3c6";
-    const DANGER: &str = "#ef4444";
-    /// Darker red for the confirm button so white text clears WCAG AA.
-    const CONFIRM_FILL: &str = "#b42318";
+    /// Token colors shared with `ui/tokens.css` (Canopy / Skydive dark tokens).
+    const BG_ELEVATED: &str = "#21252E";
+    const BG_SURFACE: &str = "#191C23";
+    const BORDER_SUBTLE: &str = "#2B303C";
+    const BORDER_STRONG: &str = "#646C7E";
+    const TEXT_PRIMARY: &str = "#F3F4F7";
+    const TEXT_SECONDARY: &str = "#B4BAC6";
+    const HOLD_AMBER: &str = "#FFBB2E";
+    /// Canopy Deep for Confirm CTA so white text clears WCAG AA.
+    const CONFIRM_FILL: &str = "#C83E12";
 
-    const ORB_RADIUS: f32 = 10.0;
+    const ORB_RADIUS: f32 = 11.0;
     const TIMER_ANIM: usize = 1;
     const ANIM_INTERVAL_MS: u32 = 16;
 
@@ -290,6 +357,7 @@ mod win {
 
     struct RenderState {
         hwnd: HWND,
+        factory: ID2D1Factory,
         target: ID2D1HwndRenderTarget,
         format: Option<IDWriteTextFormat>,
         title: Option<IDWriteTextFormat>,
@@ -301,14 +369,14 @@ mod win {
         static SHARED: RefCell<Option<Arc<OverlayShared>>> = const { RefCell::new(None) };
         static ANIM: RefCell<OrbAnimator> =
             RefCell::new(OrbAnimator::new(CompanionState::Idle, 0));
-        static START: RefCell<Option<Instant>> = const { RefCell::new(None) };
         static TIMER_ON: Cell<bool> = const { Cell::new(false) };
     }
 
     fn now_ms() -> u64 {
-        START.with(|s| {
+        SHARED.with(|s| {
             s.borrow()
-                .map(|t: Instant| t.elapsed().as_millis() as u64)
+                .as_ref()
+                .map(|sh| sh.elapsed_ms())
                 .unwrap_or(0)
         })
     }
@@ -429,6 +497,7 @@ mod win {
             STATE.with(|s| {
                 *s.borrow_mut() = Some(RenderState {
                     hwnd,
+                    factory,
                     target,
                     format,
                     title,
@@ -436,7 +505,6 @@ mod win {
                 });
             });
             SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
-            START.with(|s| *s.borrow_mut() = Some(Instant::now()));
             ANIM.with(|a| *a.borrow_mut() = OrbAnimator::new(CompanionState::Idle, 0));
 
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -593,9 +661,25 @@ mod win {
                             }
                             ModalHit::Inside | ModalHit::Outside => {}
                         }
-                    } else if let Some(pill) = m.pill.as_mut() {
-                        if pill.hit(x, y, w) && pill.toggle() {
-                            changed = true;
+                    } else if m.pill.is_some() {
+                        let stop_flag = m.stop_flag.clone();
+                        let mut stopped = false;
+                        if let Some(pill) = m.pill.as_mut() {
+                            if pill.hit(x, y, w) {
+                                let r = pill.rect(w);
+                                if let Some(flag) = stop_flag.filter(|_| x >= (r.x + r.width - 26) as f32) {
+                                    flag.store(true, Ordering::SeqCst);
+                                    pill.state = CompanionState::Paused;
+                                    pill.detail = "Stopped".into();
+                                    stopped = true;
+                                    changed = true;
+                                } else if pill.toggle() {
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if stopped {
+                            m.orb = Some(CompanionState::Paused);
                         }
                     }
                 });
@@ -691,17 +775,41 @@ mod win {
             let Some(state) = state_ref.as_ref() else {
                 return;
             };
-            let (ink, orb, pill, modal) = SHARED.with(|sh| {
+            let now = now_ms();
+            let animate = animations_enabled();
+            let (ink, orb, pill, modal, flight, ripple, bubble, has_stop) = SHARED.with(|sh| {
                 let shared = sh.borrow();
                 let Some(shared) = shared.as_ref() else {
-                    return (Vec::new(), None, None, None);
+                    return (Vec::new(), None, None, None, None, None, None, false);
                 };
-                let m = shared.model.lock();
+                let mut m = shared.model.lock();
+                // Retire finished flight into a landing click ripple.
+                if let Some(f) = m.flight {
+                    if !animate || f.finished(now) {
+                        m.flight = None;
+                        m.last_pos = Some(f.end);
+                        if animate {
+                            m.ripple = Some(ClickRipple::new(f.end.0, f.end.1, now));
+                        }
+                    }
+                }
+                if m.ripple.is_some_and(|r| r.finished(now)) {
+                    m.ripple = None;
+                }
+                if m.bubble.as_ref().is_some_and(|b| b.expired(now)) {
+                    m.bubble = None;
+                }
                 (
                     m.ink.clone(),
                     m.orb,
                     m.pill.clone(),
-                    m.modal.as_ref().map(|p| p.request.clone()),
+                    m.modal
+                        .as_ref()
+                        .map(|p| (p.request.clone(), p.started, p.timeout)),
+                    m.flight,
+                    m.ripple,
+                    m.bubble.clone(),
+                    m.stop_flag.is_some(),
                 )
             });
             // SAFETY: D2D calls on this thread with the target alive.
@@ -711,12 +819,11 @@ mod win {
             };
             let size = unsafe { rt.GetSize() };
             let (win_w, win_h) = (size.width, size.height);
-            let animate = animations_enabled();
-            let now = now_ms();
             let orb_frame: Option<(CompanionState, OrbFrame)> = orb.map(|st| {
                 let frame = ANIM.with(|a| a.borrow().frame(now, animate));
                 (st, frame)
             });
+            let drop_pose: Option<FlightPose> = flight.map(|f| f.pose(now));
             unsafe {
                 rt.BeginDraw();
                 rt.Clear(Some(&D2D1_COLOR_F {
@@ -728,18 +835,57 @@ mod win {
                 for item in &ink {
                     draw_item(&rt, state, item);
                 }
+                if let (Some(f), true) = (flight, animate) {
+                    for dot in f.trail(now) {
+                        if let Some(b) = brush(&rt, color("#FF7246", dot.alpha)) {
+                            rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D1_POINT_2F { x: dot.x, y: dot.y },
+                                    radiusX: dot.diameter * 0.5,
+                                    radiusY: dot.diameter * 0.5,
+                                },
+                                &b,
+                            );
+                        }
+                    }
+                }
+                if let (Some(rip), true) = (ripple, animate) {
+                    if let Some((rad, alpha)) = rip.state(now) {
+                        if let Some(b) = brush(&rt, color("#FF7246", alpha)) {
+                            rt.DrawEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D1_POINT_2F { x: rip.x, y: rip.y },
+                                    radiusX: rad,
+                                    radiusY: rad,
+                                },
+                                &b,
+                                2.0,
+                                None,
+                            );
+                        }
+                    }
+                }
                 if let Some((st, frame)) = orb_frame {
-                    draw_orb(&rt, state, st, frame, win_w);
+                    draw_orb(&rt, state, st, frame, drop_pose, win_w);
+                    if let Some(bub) = &bubble {
+                        let (ox, oy) = drop_pose
+                            .map(|p| (p.x, p.y))
+                            .unwrap_or_else(|| orb_center(win_w));
+                        draw_speech_bubble(&rt, state, bub, now, ox, oy, win_w);
+                    }
                 }
                 if let Some(p) = &pill {
-                    draw_pill(&rt, state, p, win_w);
+                    draw_pill(&rt, state, p, win_w, has_stop);
                 }
-                if let Some(req) = &modal {
-                    draw_modal(&rt, state, req, win_w, win_h);
+                if let Some((req, started, timeout)) = &modal {
+                    draw_modal(&rt, state, req, *started, *timeout, win_w, win_h);
                 }
                 let _ = rt.EndDraw(None, None);
             }
-            let tick = orb.is_some() && ANIM.with(|a| a.borrow().needs_animation(now, animate));
+            let tick = (orb.is_some() && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
+                || (animate && (flight.is_some() || ripple.is_some()))
+                || bubble.is_some()
+                || modal.is_some();
             update_timer(state.hwnd, tick);
         });
     }
@@ -769,12 +915,17 @@ mod win {
         state: &RenderState,
         orb: CompanionState,
         frame: OrbFrame,
+        flight_pose: Option<FlightPose>,
         win_w: f32,
     ) {
-        let (cx0, cy0) = orb_center(win_w);
+        let (cx0, cy0) = flight_pose
+            .map(|p| (p.x, p.y))
+            .unwrap_or_else(|| orb_center(win_w));
         let cx = cx0 + frame.offset_x;
         let cy = cy0 + frame.offset_y;
-        let r = ORB_RADIUS * frame.radius_scale;
+        let fscale = flight_pose.map(|p| p.scale).unwrap_or(1.0);
+        let tilt = flight_pose.map(|p| p.tilt_deg).unwrap_or(0.0);
+        let r = ORB_RADIUS * frame.radius_scale * fscale;
 
         // Trailing / transition shockwave ring.
         if frame.trail_alpha > 0.0 {
@@ -826,27 +977,183 @@ mod win {
                 }
             }
         }
-        // Disc.
-        if let Some(b) = brush(rt, rgb_color(frame.color, 1.0)) {
+        // The Drop silhouette (Freefall's tangent teardrop + white rim + specular).
+        let pts: Vec<D2D1_POINT_2F> = drop_outline(cx, cy, r, tilt)
+            .into_iter()
+            .map(|(x, y)| D2D1_POINT_2F { x, y })
+            .collect();
+        let mut drew_drop = false;
+        if pts.len() >= 3 {
+            if let Ok(path) = state.factory.CreatePathGeometry() {
+                if let Ok(sink) = path.Open() {
+                    sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLines(&pts[1..]);
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    let _ = sink.Close();
+                    if let Ok(geo) = path.cast::<ID2D1Geometry>() {
+                        if let Some(b) = brush(rt, rgb_color(frame.color, 1.0)) {
+                            if let Ok(db) = b.cast::<ID2D1Brush>() {
+                                rt.FillGeometry(&geo, &db, None);
+                                drew_drop = true;
+                            }
+                        }
+                        if let Some(rim) = brush(rt, color("#FFFFFF", 0.95)) {
+                            if let Ok(rb) = rim.cast::<ID2D1Brush>() {
+                                rt.DrawGeometry(&geo, &rb, 1.6, None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !drew_drop {
+            if let Some(b) = brush(rt, rgb_color(frame.color, 1.0)) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D1_POINT_2F { x: cx, y: cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &b,
+                );
+            }
+        }
+        // Specular highlight.
+        if let Some(spec) = brush(rt, color("#FFFFFF", 0.35)) {
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
-                    point: D2D1_POINT_2F { x: cx, y: cy },
-                    radiusX: r,
-                    radiusY: r,
+                    point: D2D1_POINT_2F {
+                        x: cx - r * 0.28,
+                        y: cy - r * 0.28,
+                    },
+                    radiusX: r * 0.26,
+                    radiusY: r * 0.18,
                 },
-                &b,
+                &spec,
             );
         }
-        // The one-word state label under the orb.
-        if let Some(b) = brush(rt, color(orb.color(), 1.0)) {
+        // Semantic inner glyph (Paused ||, Error !, Done check).
+        if let Some(g) = brush(rt, color("#FFFFFF", 0.98)) {
+            match orb {
+                CompanionState::Paused => {
+                    rt.DrawLine(
+                        D2D1_POINT_2F { x: cx - 2.4, y: cy - 3.6 },
+                        D2D1_POINT_2F { x: cx - 2.4, y: cy + 3.6 },
+                        &g,
+                        2.0,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D1_POINT_2F { x: cx + 2.4, y: cy - 3.6 },
+                        D2D1_POINT_2F { x: cx + 2.4, y: cy + 3.6 },
+                        &g,
+                        2.0,
+                        None,
+                    );
+                }
+                CompanionState::Error => {
+                    rt.DrawLine(
+                        D2D1_POINT_2F { x: cx, y: cy - 4.2 },
+                        D2D1_POINT_2F { x: cx, y: cy + 1.2 },
+                        &g,
+                        2.2,
+                        None,
+                    );
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D1_POINT_2F { x: cx, y: cy + 4.0 },
+                            radiusX: 1.2,
+                            radiusY: 1.2,
+                        },
+                        &g,
+                    );
+                }
+                CompanionState::Done => {
+                    rt.DrawLine(
+                        D2D1_POINT_2F { x: cx - 3.8, y: cy + 0.4 },
+                        D2D1_POINT_2F { x: cx - 1.0, y: cy + 3.2 },
+                        &g,
+                        2.0,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D1_POINT_2F { x: cx - 1.0, y: cy + 3.2 },
+                        D2D1_POINT_2F { x: cx + 4.2, y: cy - 2.8 },
+                        &g,
+                        2.0,
+                        None,
+                    );
+                }
+                _ => {}
+            }
+        }
+        // The one-word state label under the Drop (hidden during mid-flight).
+        if flight_pose.is_none() {
+            if let Some(b) = brush(rt, color(orb.color(), 1.0)) {
+                draw_text(
+                    rt,
+                    state.center.as_ref(),
+                    orb.label(),
+                    cx - 60.0,
+                    cy + ORB_RADIUS + 8.0,
+                    cx + 60.0,
+                    cy + ORB_RADIUS + 30.0,
+                    &b,
+                );
+            }
+        }
+    }
+
+    unsafe fn draw_speech_bubble(
+        rt: &ID2D1RenderTarget,
+        state: &RenderState,
+        bubble: &SpeechBubble,
+        now_ms: u64,
+        ox: f32,
+        oy: f32,
+        win_w: f32,
+    ) {
+        let alpha = bubble.opacity(now_ms);
+        if alpha <= 0.01 {
+            return;
+        }
+        let shown = bubble.visible_text(now_ms);
+        if shown.is_empty() {
+            return;
+        }
+        let bw = 236.0f32;
+        let bh = 68.0f32;
+        let bx = if ox + 28.0 + bw > win_w - 12.0 {
+            (ox - 28.0 - bw).max(12.0)
+        } else {
+            ox + 28.0
+        };
+        let by = (oy - bh * 0.5).max(12.0);
+        let round = D2D1_ROUNDED_RECT {
+            rect: D2D1_RECT_F {
+                left: bx,
+                top: by,
+                right: bx + bw,
+                bottom: by + bh,
+            },
+            radiusX: 14.0,
+            radiusY: 14.0,
+        };
+        if let Some(b) = brush(rt, color(BG_ELEVATED, 0.96 * alpha)) {
+            rt.FillRoundedRectangle(&round, &b);
+        }
+        if let Some(b) = brush(rt, color(BORDER_STRONG, 0.9 * alpha)) {
+            rt.DrawRoundedRectangle(&round, &b, 1.0, None);
+        }
+        if let Some(b) = brush(rt, color(TEXT_PRIMARY, alpha)) {
             draw_text(
                 rt,
-                state.center.as_ref(),
-                orb.label(),
-                cx - 60.0,
-                cy + ORB_RADIUS + 8.0,
-                cx + 60.0,
-                cy + ORB_RADIUS + 30.0,
+                state.format.as_ref(),
+                &shown,
+                bx + 12.0,
+                by + 8.0,
+                bx + bw - 12.0,
+                by + bh - 8.0,
                 &b,
             );
         }
@@ -857,6 +1164,7 @@ mod win {
         state: &RenderState,
         pill: &StatusPill,
         win_w: f32,
+        has_stop: bool,
     ) {
         let r = pill.rect(win_w);
         let (x, y) = (r.x as f32, r.y as f32);
@@ -868,8 +1176,8 @@ mod win {
                 right: x + w,
                 bottom: y + h,
             },
-            radiusX: 12.0,
-            radiusY: 12.0,
+            radiusX: 18.0,
+            radiusY: 18.0,
         };
         if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
@@ -882,21 +1190,22 @@ mod win {
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D1_POINT_2F { x: x + 18.0, y: y + 22.0 },
-                    radiusX: 5.0,
-                    radiusY: 5.0,
+                    radiusX: 4.5,
+                    radiusY: 4.5,
                 },
                 &b,
             );
         }
         // Headline (the state's one-word label).
+        let right_pad = if has_stop { 48.0 } else { 30.0 };
         if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
             draw_text(
                 rt,
                 state.title.as_ref(),
                 pill.title(),
-                x + 32.0,
+                x + 30.0,
                 y + 11.0,
-                x + w - 30.0,
+                x + w - right_pad,
                 y + 35.0,
                 &b,
             );
@@ -919,14 +1228,42 @@ mod win {
         // Chevron hint when there is a detail to reveal.
         if pill.has_detail() {
             if let Some(b) = brush(rt, color(TEXT_SECONDARY, 1.0)) {
-                let cx = x + w - 20.0;
+                let cx = x + w - if has_stop { 38.0 } else { 20.0 };
                 let cy = y + 22.0;
                 let dir = if pill.expanded { 3.0 } else { -3.0 };
-                let p1 = D2D1_POINT_2F { x: cx - 4.5, y: cy - dir };
+                let p1 = D2D1_POINT_2F { x: cx - 4.0, y: cy - dir };
                 let p2 = D2D1_POINT_2F { x: cx, y: cy + dir };
-                let p3 = D2D1_POINT_2F { x: cx + 4.5, y: cy - dir };
+                let p3 = D2D1_POINT_2F { x: cx + 4.0, y: cy - dir };
                 rt.DrawLine(p1, p2, &b, 1.6, None);
                 rt.DrawLine(p2, p3, &b, 1.6, None);
+            }
+        }
+        // Stop square button on the right of the capsule when a stop flag is wired.
+        if has_stop {
+            let sx = x + w - 16.0;
+            let sy = y + 22.0;
+            if let Some(bg) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D1_POINT_2F { x: sx, y: sy },
+                        radiusX: 9.0,
+                        radiusY: 9.0,
+                    },
+                    &bg,
+                );
+            }
+            if let Some(sq) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
+                let srect = D2D1_ROUNDED_RECT {
+                    rect: D2D1_RECT_F {
+                        left: sx - 3.5,
+                        top: sy - 3.5,
+                        right: sx + 3.5,
+                        bottom: sy + 3.5,
+                    },
+                    radiusX: 1.5,
+                    radiusY: 1.5,
+                };
+                rt.FillRoundedRectangle(&srect, &sq);
             }
         }
     }
@@ -935,6 +1272,8 @@ mod win {
         rt: &ID2D1RenderTarget,
         state: &RenderState,
         req: &ModalRequest,
+        started: Instant,
+        timeout: Duration,
         win_w: f32,
         win_h: f32,
     ) {
@@ -959,18 +1298,67 @@ mod win {
         if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
         }
-        if let Some(b) = brush(rt, color(DANGER, 1.0)) {
+        if let Some(b) = brush(rt, color(HOLD_AMBER, 1.0)) {
             rt.DrawRoundedRectangle(&round, &b, 1.5, None);
         }
         let pad = 20.0f32;
+        // Circular Hold-Amber countdown ring on top-right of the modal header.
+        let total_s = timeout.as_secs_f32().max(0.1);
+        let rem_s = timeout.saturating_sub(started.elapsed()).as_secs_f32().max(0.0);
+        let frac = (rem_s / total_s).clamp(0.0, 1.0);
+        let secs_ceil = rem_s.ceil() as u64;
+        let ring_cx = x + w - pad - 14.0;
+        let ring_cy = y + 28.0;
+        let ring_r = 12.0;
+        if let Some(track) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D1_POINT_2F { x: ring_cx, y: ring_cy },
+                    radiusX: ring_r,
+                    radiusY: ring_r,
+                },
+                &track,
+                2.4,
+                None,
+            );
+        }
+        if frac > 0.01 {
+            if let Some(arc_b) = brush(rt, color(HOLD_AMBER, 1.0)) {
+                let segs = 24;
+                let max_i = ((segs as f32) * frac).ceil() as usize;
+                let start_a = -std::f32::consts::FRAC_PI_2;
+                let mut prev: Option<D2D1_POINT_2F> = None;
+                for i in 0..=max_i.min(segs) {
+                    let a = start_a + std::f32::consts::TAU * (i as f32 / segs as f32);
+                    let pt = D2D1_POINT_2F {
+                        x: ring_cx + ring_r * a.cos(),
+                        y: ring_cy + ring_r * a.sin(),
+                    };
+                    if let Some(p0) = prev {
+                        rt.DrawLine(p0, pt, &arc_b, 2.4, None);
+                    }
+                    prev = Some(pt);
+                }
+            }
+        }
         if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
+            draw_text(
+                rt,
+                state.center.as_ref(),
+                &secs_ceil.to_string(),
+                ring_cx - 12.0,
+                ring_cy - 12.0,
+                ring_cx + 12.0,
+                ring_cy + 12.0,
+                &b,
+            );
             draw_text(
                 rt,
                 state.title.as_ref(),
                 &req.title,
                 x + pad,
                 y + 16.0,
-                x + w - pad,
+                x + w - pad - 36.0,
                 y + 40.0,
                 &b,
             );
@@ -1014,7 +1402,7 @@ mod win {
             &layout.confirm,
             &req.confirm_label,
             CONFIRM_FILL,
-            DANGER,
+            CONFIRM_FILL,
             "#ffffff",
         );
     }

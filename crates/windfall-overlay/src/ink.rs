@@ -74,16 +74,16 @@ impl CompanionState {
         }
     }
 
-    /// The state color - the same hex as the corresponding token.
+    /// The state color - matching `ui/tokens.css` Canopy/Skydive palette.
     pub fn color(self) -> &'static str {
         match self {
-            CompanionState::Idle => "#7a8497",      // --state-idle
-            CompanionState::Listening => "#4d8dff", // --state-listening
-            CompanionState::Thinking => "#a06bff",  // --state-thinking
-            CompanionState::Working => "#2dd4bf",   // --state-working
-            CompanionState::Paused => "#f59e0b",    // --state-paused
-            CompanionState::Error => "#ef4444",     // --state-danger
-            CompanionState::Done => "#22c55e",      // --state-done
+            CompanionState::Idle => "#8E95A4",      // --state-idle
+            CompanionState::Listening => "#FF7246", // --state-listening (Canopy Coral)
+            CompanionState::Thinking => "#7EAFFF",  // --state-thinking (Sky)
+            CompanionState::Working => "#FF8F61",   // --state-working (Canopy Hi)
+            CompanionState::Paused => "#FFBB2E",    // --state-paused (Hold Amber)
+            CompanionState::Error => "#FF5577",     // --state-danger (Cutaway Crimson)
+            CompanionState::Done => "#38C98B",      // --state-done (Landed Emerald)
         }
     }
 
