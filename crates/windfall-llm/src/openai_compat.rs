@@ -12,6 +12,17 @@ use tokio::sync::mpsc;
 
 /// Build the JSON body for a Chat Completions request.
 pub fn chat_body(model: &str, req: &ChatRequest, stream: bool) -> Value {
+    chat_body_with_think(model, req, stream, None)
+}
+
+/// Build the JSON body for a Chat Completions request, optionally setting
+/// Ollama's `think` knob so reasoning models emit DSL commands immediately.
+pub fn chat_body_with_think(
+    model: &str,
+    req: &ChatRequest,
+    stream: bool,
+    think: Option<bool>,
+) -> Value {
     let messages: Vec<Value> = req
         .messages
         .iter()
@@ -52,6 +63,9 @@ pub fn chat_body(model: &str, req: &ChatRequest, stream: bool) -> Value {
     if req.max_tokens > 0 {
         body["max_tokens"] = json!(req.max_tokens);
     }
+    if let Some(t) = think {
+        body["think"] = json!(t);
+    }
     body
 }
 
@@ -74,6 +88,7 @@ pub struct OpenAiCompat {
     headers: Vec<(String, String)>,
     client: reqwest::Client,
     timeout_s: u64,
+    think: Option<bool>,
 }
 
 impl OpenAiCompat {
@@ -91,7 +106,14 @@ impl OpenAiCompat {
             headers,
             client: reqwest::Client::new(),
             timeout_s,
+            think: None,
         }
+    }
+
+    /// Explicitly control the Ollama `think` parameter on requests.
+    pub fn with_think(mut self, think: bool) -> Self {
+        self.think = Some(think);
+        self
     }
 }
 
@@ -111,7 +133,7 @@ impl ModelProvider for OpenAiCompat {
         let mut req = self
             .client
             .post(&url)
-            .json(&chat_body(&model, &request, true));
+            .json(&chat_body_with_think(&model, &request, true, self.think));
         if let Some(key) = &self.key {
             req = req.bearer_auth(key);
         }
