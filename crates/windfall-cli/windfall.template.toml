@@ -1,21 +1,35 @@
-# Windfall configuration - every model role is bring-your-own-model.
+# Windfall configuration - every model role is bring-your-own-model (100% Freefall parity + native Windows).
 # Docs: README.md. Check this file with `windfall doctor`.
 
 [model]
 # The vision model that plans. Any `provider:model`:
-#   openrouter:anthropic/claude-sonnet-4.6   openai:gpt-4o
+#   openrouter:anthropic/claude-sonnet-4.6   openai:gpt-4o (Responses API)
 #   anthropic:claude-sonnet-4-6              gemini:gemini-2.5-flash
+#   gemini-computer-use:gemini-2.5-flash     chatgpt: (uses your signed-in Codex CLI)
 #   ollama:qwen2.5-vl                        lmstudio:qwen2.5-vl-7b
 #   llama-cpp:qwen2.5-vl-7b                  vllm:qwen2.5-vl
 planner = "ollama:qwen2.5-vl"
-# Fast bounded judgments: `local` needs no model at all.
+# Bounded decision model (`local`, `openai:<model>`, `structured:<provider:model>`, or `<provider:model>`).
 decider = "local"
-# Speech to text, or empty to disable voice.
-#   openai:gpt-4o-mini-transcribe   groq:whisper-large-v3
-#   whisper-local (a local OpenAI-compatible whisper server on 127.0.0.1)
-stt = ""
-# Realtime multimodal model for Live mode, or empty.
+# Speech to text: `native` (offline Windows SAPI), `whisper-local` (127.0.0.1 server),
+# `openai:gpt-4o-mini-transcribe`, `groq:whisper-large-v3`, `gemini:gemini-2.5-flash`, `deepseek:asr`, or empty.
+stt = "native"
+# Realtime multimodal model for Live mode: `gemini-live:gemini-2.5-flash`,
+# `openai-realtime:gpt-4o-realtime-preview`, or `qwen-live:qwen3.8-omni-flash-realtime`.
 live = ""
+# Visual element grounder for Live `@"target"` when Windows UIA misses (`gemini-computer-use:...` or any vision model).
+grounder = ""
+# Sub-frame Dexter pointer lane (`""` | `"dexter"` | `"dexter:ws://127.0.0.1:8766/ws"`).
+pointer = ""
+dexter_url = ""
+dexter_allow_cleartext = false
+# Codex CLI path for `chatgpt:` / `codex:` plan mode (empty = auto-discover trusted install).
+codex_bin = ""
+codex_effort = "low"
+# Pixel coordinates convention: `auto` | `pixels` | `norm1000`.
+coordinate_space = "auto"
+# Disable reasoning on Ollama VLMs by default so command lines stream fast (`true`, `false`, or ["model", ...]).
+ollama_think = false
 # Tried in order when the planner fails.
 fallback_models = []
 # dual (planner + decider), single (one model for everything - best on a

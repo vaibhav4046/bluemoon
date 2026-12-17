@@ -20,10 +20,11 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU, MSG,
-    PeekMessageW, PM_REMOVE, RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU,
+    HWND_BOTTOM, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TranslateMessage,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
@@ -65,6 +66,10 @@ struct Fixture {
 
 impl Fixture {
     fn start() -> Self {
+        CLICKED.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = CLICK_CURSOR.lock() {
+            *g = None;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<isize>();
         let stop_thread = stop.clone();
@@ -81,7 +86,7 @@ impl Fixture {
                 };
                 let _ = RegisterClassW(&wc);
                 let main = CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
+                    WS_EX_NOACTIVATE,
                     class,
                     w!("Windfall e2e fixture"),
                     WS_OVERLAPPEDWINDOW,
@@ -127,7 +132,16 @@ impl Fixture {
                 )
                 .unwrap();
                 let _ = SetWindowTextW(password, &windows::core::HSTRING::from(CANARY));
-                let _ = ShowWindow(main, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+                let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    main,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
                 let _ = tx.send(main.0 as isize);
                 let mut msg = MSG::default();
                 while !stop_thread.load(Ordering::SeqCst) {
@@ -213,6 +227,7 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
 #[test]
 fn fixture_window_end_to_end_background_run() {
     let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    windfall_core::coord::init_dpi_awareness();
     let fixture = Fixture::start();
     // Let the window settle.
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -253,7 +268,6 @@ fn fixture_window_end_to_end_background_run() {
     let provider = OpenAiCompat::new("mock-http:planner", base, None, Vec::new(), 30);
 
     // Real capture of the fixture's region, real UIA for its window.
-    windfall_core::coord::init_dpi_awareness();
     let region = windfall_core::types::Rect::new(150, 150, 420, 260);
     let capture = windfall_capture::CaptureSession::start(windfall_capture::CaptureOptions {
         region: Some(region),

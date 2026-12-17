@@ -7,3 +7,5 @@ pub mod desktop;
 pub mod doctor;
 pub mod executor;
 pub mod prompt;
+pub mod resolve;
+pub mod tray;

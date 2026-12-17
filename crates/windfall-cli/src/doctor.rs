@@ -26,7 +26,14 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
         },
     });
 
-    // Displays.
+    // Displays & adaptive hardware profile.
+    let hw = windfall_core::hardware::HardwareProfile::detect();
+    out.push(Check {
+        name: "Hardware",
+        ok: true,
+        detail: hw.summary(),
+        fix: None,
+    });
     let displays = windfall_capture::display::displays();
     out.push(Check {
         name: "Displays",
@@ -137,14 +144,30 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
         }),
     }
 
-    // Models: which role resolves to what, and is its key present.
-    let roles: [(&'static str, &str); 4] = [
+    // Native Windows Speech (offline SAPI TTS voices + SAPI STT recognizer).
+    let voices = windfall_voice::list_voices();
+    let reco = windfall_voice::recognizer_available();
+    out.push(Check {
+        name: "Windows Speech",
+        ok: !voices.is_empty() || reco.is_ok(),
+        detail: format!(
+            "{} SAPI voice(s); offline recognizer: {}",
+            voices.len(),
+            reco.as_deref().unwrap_or("not installed")
+        ),
+        fix: if voices.is_empty() && reco.is_err() {
+            Some("Install a Windows Speech language pack in Settings > Time & language > Speech.".into())
+        } else {
+            None
+        },
+    });
+
+    // Models: check Planner, Decider, Grounder, STT, Live, and Dexter Pointer.
+    for (name, spec) in [
         ("Planner", cfg.model.planner.as_str()),
         ("Decider", cfg.model.decider.as_str()),
-        ("STT", cfg.model.stt.as_str()),
-        ("Live", cfg.model.live.as_str()),
-    ];
-    for (name, spec) in roles {
+        ("Grounder", cfg.model.grounder.as_str()),
+    ] {
         if spec.is_empty() {
             out.push(Check {
                 name,
@@ -154,15 +177,146 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
             });
             continue;
         }
+        if name == "Decider" {
+            match windfall_llm::resolve_decider(spec, cfg) {
+                Ok(d) => out.push(Check {
+                    name,
+                    ok: true,
+                    detail: format!("{} ({})", d.name(), spec),
+                    fix: None,
+                }),
+                Err(e) => out.push(Check {
+                    name,
+                    ok: false,
+                    detail: format!("{spec}: {e}"),
+                    fix: Some("Set decider = \"local\" or provide the decider's API key via vault/env.".into()),
+                }),
+            }
+            continue;
+        }
         match windfall_llm::resolve(spec, cfg) {
-            Ok(p) => out.push(Check { name, ok: true, detail: format!("{} ({})", p.name(), spec), fix: None }),
+            Ok(p) => out.push(Check {
+                name,
+                ok: true,
+                detail: format!("{} ({})", p.name(), spec),
+                fix: None,
+            }),
             Err(e) => out.push(Check {
                 name,
                 ok: false,
                 detail: format!("{spec}: {e}"),
-                fix: Some("Set the provider's key in your environment, or point planner at a local server (ollama:...).".into()),
+                fix: Some("Store the key with `windfall vault set <provider>` or point planner at Ollama.".into()),
             }),
         }
+    }
+
+    // STT role check (supports `native`, `whisper-local`, cloud adapters, or empty -> native fallback).
+    if cfg.model.stt.is_empty() {
+        out.push(Check {
+            name: "STT",
+            ok: true,
+            detail: "default (native Windows SAPI on `windfall voice`)".into(),
+            fix: None,
+        });
+    } else if cfg.model.stt == "whisper-local" || cfg.model.stt.starts_with("whisper-local:") {
+        let base = std::env::var("WINDFALL_WHISPER_URL")
+            .unwrap_or_else(|_| cfg.provider("whisper-local").base_url);
+        let probe_msg = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|rt| rt.block_on(windfall_voice::probe_local(&base)))
+            .unwrap_or_else(|_| "probe unavailable".into());
+        out.push(Check {
+            name: "STT",
+            ok: probe_msg.starts_with("answers"),
+            detail: format!("whisper-local ({probe_msg})"),
+            fix: if probe_msg.starts_with("answers") {
+                None
+            } else {
+                Some("Start a local whisper.cpp / faster-whisper server on 127.0.0.1:8178 or use `stt = \"native\"`.".into())
+            },
+        });
+    } else {
+        match windfall_voice::resolve_stt(&cfg.model.stt, cfg) {
+            Ok(s) => out.push(Check {
+                name: "STT",
+                ok: true,
+                detail: format!("{} ({})", s.name(), cfg.model.stt),
+                fix: None,
+            }),
+            Err(e) => out.push(Check {
+                name: "STT",
+                ok: false,
+                detail: format!("{}: {e}", cfg.model.stt),
+                fix: Some("Set stt = \"native\" or configure the STT key via `windfall vault set`.".into()),
+            }),
+        }
+    }
+
+    // Live role check.
+    if cfg.model.live.is_empty() {
+        out.push(Check {
+            name: "Live",
+            ok: true,
+            detail: "not configured".into(),
+            fix: None,
+        });
+    } else {
+        let m_live: Result<windfall_core::config::ModelRef, _> = cfg.model.live.parse();
+        match m_live {
+            Ok(m) if matches!(m.provider.as_str(), "mock" | "fake") => out.push(Check {
+                name: "Live",
+                ok: true,
+                detail: format!("mock ({})", cfg.model.live),
+                fix: None,
+            }),
+            Ok(m) => match windfall_llm::key_for(cfg, &m.provider) {
+                Ok(_) => out.push(Check {
+                    name: "Live",
+                    ok: true,
+                    detail: format!("ready ({})", cfg.model.live),
+                    fix: None,
+                }),
+                Err(e) => out.push(Check {
+                    name: "Live",
+                    ok: false,
+                    detail: format!("{}: {e}", cfg.model.live),
+                    fix: Some("Set the Live backend key (GEMINI_API_KEY, OPENAI_API_KEY, or DASHSCOPE_API_KEY).".into()),
+                }),
+            },
+            Err(e) => out.push(Check {
+                name: "Live",
+                ok: false,
+                detail: format!("{}: {e}", cfg.model.live),
+                fix: Some("Expected provider:model for model.live.".into()),
+            }),
+        }
+    }
+
+    // Dexter pointer lane check.
+    match windfall_llm::dexter::configured_url(
+        &cfg.model.pointer,
+        &cfg.model.dexter_url,
+        cfg.model.dexter_allow_cleartext,
+    ) {
+        Ok(None) => out.push(Check {
+            name: "Pointer",
+            ok: true,
+            detail: "not configured".into(),
+            fix: None,
+        }),
+        Ok(Some(url)) => out.push(Check {
+            name: "Pointer",
+            ok: true,
+            detail: format!("dexter configured ({url})"),
+            fix: None,
+        }),
+        Err(e) => out.push(Check {
+            name: "Pointer",
+            ok: false,
+            detail: e.to_string(),
+            fix: Some("Check model.pointer / model.dexter_url URL format (/ws over ws://127.0.0.1 or wss://).".into()),
+        }),
     }
 
     out

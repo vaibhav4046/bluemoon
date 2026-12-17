@@ -55,6 +55,11 @@ impl LocalDesktop {
     fn gate(&self) -> Gate {
         Gate::new(self.cfg.safety.clone())
     }
+
+    /// Current execution mode shared with the MCP/dashboard server.
+    pub fn current_mode(&self) -> Mode {
+        *self.mode.lock()
+    }
 }
 
 impl DesktopControl for LocalDesktop {
@@ -104,7 +109,8 @@ impl DesktopControl for LocalDesktop {
             None => *self.mode.lock(),
         };
         let spec = provider.unwrap_or_else(|| self.cfg.model.planner.clone());
-        let provider = windfall_llm::resolve(&spec, &self.cfg).map_err(|e| e.to_string())?;
+        let provider =
+            windfall_llm::resolve_with_fallbacks(&spec, &self.cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.lock().insert(id, stop.clone());
         self.tasks.lock().insert(
@@ -163,7 +169,11 @@ impl DesktopControl for LocalDesktop {
             let mut tasks = tasks.lock();
             if let Some(t) = tasks.get_mut(&id) {
                 t.status = format!("{:?}", result.status).to_ascii_lowercase();
-                t.summary = result.summary;
+                t.summary = if !result.summary.is_empty() {
+                    result.summary
+                } else {
+                    result.error.unwrap_or_default()
+                };
             }
         });
         Ok(id)
@@ -228,6 +238,10 @@ impl DesktopControl for LocalDesktop {
         *self.mode.lock() = m;
         self.executor.lock().mode = m;
         Ok(format!("mode is now {}", m.as_str()))
+    }
+
+    fn current_mode_str(&self) -> String {
+        self.mode.lock().as_str().to_string()
     }
 
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String> {

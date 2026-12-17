@@ -47,6 +47,116 @@ enum Cmd {
     Init,
     /// Speak a sentence with the offline Windows voice (no network, no key)
     Say(SayArgs),
+    /// Start the single-instance system tray daemon (dashboard + optional companion overlay)
+    Tray(TrayArgs),
+    /// Register Windfall MCP into any installed AI app (Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode)
+    Connect(ConnectArgs),
+    /// Discover installed AI apps, running local AI servers, and configured BYOM cloud keys
+    Discover(DiscoverArgs),
+    /// Browse cached or live vision+tools model catalogs (OpenRouter, Vercel AI Gateway)
+    Models(ModelsArgs),
+    /// Manage Freefall-compatible local ONNX speech models (SHA-256 verified) + native SAPI status
+    SpeechModel(SpeechModelArgs),
+    /// Store, check, list, or delete API keys in Windows Credential Manager (never echoes secrets)
+    Vault(VaultArgs),
+}
+
+#[derive(clap::Args)]
+struct ModelsArgs {
+    /// Catalog vendor: `openrouter` or `vercel`
+    #[arg(long, default_value = "openrouter")]
+    vendor: String,
+    /// Bypass the 24-hour cache and fetch live
+    #[arg(long)]
+    refresh: bool,
+    /// Show every model instead of filtering to vision+tools
+    #[arg(long)]
+    all: bool,
+    /// Machine-readable JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct SpeechModelArgs {
+    #[command(subcommand)]
+    op: Option<SpeechModelOp>,
+    /// Machine-readable JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum SpeechModelOp {
+    /// List available local speech models and whether their files are installed
+    List,
+    /// Show Windows SAPI offline speech + local speech model status
+    Status,
+    /// Download and SHA-256 verify a local speech model (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`)
+    Install { spec: String },
+    /// Delete a downloaded speech model folder
+    Remove { spec: String },
+}
+
+#[derive(clap::Args)]
+struct VaultArgs {
+    #[command(subcommand)]
+    op: Option<VaultOp>,
+}
+
+#[derive(Subcommand)]
+enum VaultOp {
+    /// Save a key in Windows Credential Manager (reads stdin if `--value` is omitted)
+    Set {
+        provider: String,
+        #[arg(long)]
+        value: Option<String>,
+    },
+    /// Check whether a provider key is set in env or Credential Manager (never prints the secret)
+    Get { provider: String },
+    /// Delete a key from Windows Credential Manager
+    Delete { provider: String },
+    /// Show key status across built-in providers (never prints secrets)
+    List,
+}
+
+#[derive(clap::Args)]
+struct ConnectArgs {
+    /// Connect a single AI app (claude-desktop, claude-code, cursor, windsurf, antigravity, gemini-cli, vscode, opencode)
+    #[arg(long)]
+    client: Option<String>,
+    /// Connect every detected AI app on this PC
+    #[arg(long)]
+    all: bool,
+    /// List supported AI apps and whether they are installed/connected
+    #[arg(long)]
+    list: bool,
+    /// Preview changes without modifying config files
+    #[arg(long)]
+    dry_run: bool,
+    /// Machine-readable JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct DiscoverArgs {
+    /// Machine-readable JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct TrayArgs {
+    /// Loopback address for the dashboard
+    #[arg(long, default_value = "127.0.0.1:8765")]
+    bind: String,
+    /// Bearer token for actions (default: random, printed at startup)
+    #[arg(long)]
+    token: Option<String>,
+    /// Start without the Direct2D companion overlay
+    #[arg(long)]
+    no_overlay: bool,
 }
 
 #[derive(clap::Args)]
@@ -92,8 +202,17 @@ struct ReplayArgs {
 
 #[derive(clap::Args)]
 struct SayArgs {
+    /// List installed Windows offline SAPI voices
+    #[arg(long)]
+    list_voices: bool,
+    /// Substring of voice name to select
+    #[arg(long)]
+    voice: Option<String>,
+    /// Speaking rate adjustment (-10..=10)
+    #[arg(long, default_value_t = 0)]
+    rate: i32,
     /// The sentence to speak
-    text: String,
+    text: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -128,6 +247,12 @@ struct RunArgs {
     /// provider:model for fast decisions (default: offline heuristics)
     #[arg(long)]
     decider: Option<String>,
+    /// provider:model for visual element grounding when UIA misses
+    #[arg(long)]
+    grounder: Option<String>,
+    /// Dexter pointer lane (`dexter` or `dexter:ws://host:port/ws`)
+    #[arg(long)]
+    pointer: Option<String>,
     /// Bind to one app's windows (exe name, e.g. notepad)
     #[arg(long)]
     target_app: Option<String>,
@@ -146,6 +271,12 @@ struct RunArgs {
     /// Speak the outcome out loud with the offline Windows voice
     #[arg(long)]
     speak: bool,
+    /// Show the Direct2D companion overlay and confirm risky actions on-screen
+    #[arg(long)]
+    overlay: bool,
+    /// Connect a realtime WebSocket backend (Gemini Live or OpenAI Realtime)
+    #[arg(long)]
+    live: bool,
 }
 
 #[derive(clap::Args)]
@@ -183,6 +314,7 @@ fn load_config(path: Option<&std::path::Path>) -> WindfallConfig {
 
 fn main() {
     let cli = Cli::parse();
+    windfall_core::coord::init_dpi_awareness();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -190,22 +322,43 @@ fn main() {
         )
         .with_writer(std::io::stderr)
         .init();
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let config = cli.config;
-    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = i32>>> = match cli.cmd {
-        Cmd::Run(args) => Box::pin(run(args, config)),
-        Cmd::Demo => Box::pin(demo()),
-        Cmd::Doctor => Box::pin(async move { doctor(config) }),
-        Cmd::Bench(args) => Box::pin(async move { bench(args) }),
-        Cmd::Mcp(args) => Box::pin(mcp(args, config)),
-        Cmd::Voice(args) => Box::pin(voice(args, config)),
-        Cmd::Serve(args) => Box::pin(serve(args, config)),
-        Cmd::Notes(args) => Box::pin(async move { notes(args) }),
-        Cmd::Replay(args) => Box::pin(async move { replay(args) }),
-        Cmd::Say(args) => Box::pin(async move { say(args) }),
-        Cmd::Init => Box::pin(async move { init(config) }),
+    let code = match cli.cmd {
+        Cmd::Tray(args) => {
+            let cfg = load_config(config.as_deref());
+            windfall_cli::tray::run_tray(
+                windfall_cli::tray::TrayOptions {
+                    bind: args.bind,
+                    token: args.token,
+                    overlay: !args.no_overlay,
+                },
+                cfg,
+            )
+        }
+        other => {
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let fut: std::pin::Pin<Box<dyn std::future::Future<Output = i32>>> = match other {
+                Cmd::Run(args) => Box::pin(run(args, config)),
+                Cmd::Demo => Box::pin(demo()),
+                Cmd::Doctor => Box::pin(async move { doctor(config) }),
+                Cmd::Bench(args) => Box::pin(async move { bench(args) }),
+                Cmd::Mcp(args) => Box::pin(mcp(args, config)),
+                Cmd::Voice(args) => Box::pin(voice(args, config)),
+                Cmd::Serve(args) => Box::pin(serve(args, config)),
+                Cmd::Notes(args) => Box::pin(async move { notes(args) }),
+                Cmd::Replay(args) => Box::pin(async move { replay(args) }),
+                Cmd::Say(args) => Box::pin(async move { say(args) }),
+                Cmd::Init => Box::pin(async move { init(config) }),
+                Cmd::Connect(args) => Box::pin(async move { connect_cmd(args) }),
+                Cmd::Discover(args) => Box::pin(async move { discover_cmd(args) }),
+                Cmd::Models(args) => Box::pin(async move { models_cmd(args, config) }),
+                Cmd::SpeechModel(args) => Box::pin(speech_model_cmd(args)),
+                Cmd::Vault(args) => Box::pin(async move { vault_cmd(args, config) }),
+                Cmd::Tray(_) => unreachable!(),
+            };
+            rt.block_on(fut)
+        }
     };
-    let code = rt.block_on(fut);
     std::process::exit(code);
 }
 
@@ -218,17 +371,44 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             return 2;
         }
     };
-    let spec = args
-        .provider
-        .clone()
-        .unwrap_or_else(|| cfg.model.planner.clone());
-    let provider = match windfall_llm::resolve(&spec, &cfg) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("model {spec}: {e}");
-            eprintln!("hint: run `windfall doctor` for what is missing, or `windfall demo` for an offline run.");
-            return 2;
+    let spec = if args.live {
+        args.provider
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| cfg.model.live.clone())
+    } else {
+        args.provider
+            .clone()
+            .unwrap_or_else(|| cfg.model.planner.clone())
+    };
+    if args.live && spec.trim().is_empty() {
+        eprintln!("no live model configured: set model.live in windfall.toml or pass --provider gemini-live:gemini-2.5-flash / openai-realtime:gpt-4o-realtime-preview");
+        return 2;
+    }
+    let provider: Box<dyn windfall_llm::ModelProvider> = if args.live {
+        Box::new(windfall_llm::mock::MockProvider::demo())
+    } else {
+        match windfall_llm::resolve_with_fallbacks(&spec, &cfg) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("model {spec}: {e}");
+                eprintln!("hint: run `windfall doctor` for what is missing, or `windfall demo` for an offline run.");
+                return 2;
+            }
         }
+    };
+    let mut live_backend = if args.live {
+        let sys = windfall_cli::prompt::system_prompt(mode, "windows");
+        let tools = windfall_llm::live::default_live_tools();
+        match windfall_llm::resolve_live(&spec, &cfg, &sys, &tools) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!("live {spec}: {e}");
+                return 2;
+            }
+        }
+    } else {
+        None
     };
 
     // Bind to a target window: --target-app, else whatever is in front.
@@ -259,18 +439,40 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         println!("bound to {} (pid {})", w.exe, w.pid);
     }
 
-    // Frames: real capture unless told not to.
+    // Frames: real capture unless told not to, adaptively tuned per device.
+    let hw = windfall_core::hardware::HardwareProfile::detect();
+    let default_cap = windfall_core::config::CaptureConfig::default();
+    let tuned_edge = if cfg.capture.max_edge == default_cap.max_edge {
+        hw.tuning.max_edge
+    } else {
+        cfg.capture.max_edge
+    };
+    let tuned_quality = if cfg.capture.jpeg_quality == default_cap.jpeg_quality {
+        hw.tuning.jpeg_quality
+    } else {
+        cfg.capture.jpeg_quality
+    };
     #[cfg(windows)]
     let frames: Box<dyn windfall_cli::brain::FrameSource> = if args.no_capture {
         Box::new(windfall_cli::brain::NoFrames)
     } else {
         windfall_core::coord::init_dpi_awareness();
+        let mut excludes: Vec<String> = cfg
+            .capture
+            .exclude_apps
+            .iter()
+            .chain(args.exclude_app.iter())
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        excludes.sort();
+        excludes.dedup();
         let opts = windfall_capture::CaptureOptions {
-            exclude_apps: args
-                .exclude_app
-                .iter()
-                .map(|s| s.to_ascii_lowercase())
-                .collect(),
+            fps: hw.tuning.fps,
+            max_edge: tuned_edge,
+            jpeg_quality: tuned_quality,
+            change_threshold: cfg.capture.change_threshold,
+            heartbeat_ms: cfg.capture.heartbeat_ms,
+            exclude_apps: excludes,
             ..Default::default()
         };
         match windfall_capture::CaptureSession::start(opts) {
@@ -291,10 +493,34 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     #[cfg(not(windows))]
     let frames: Box<dyn windfall_cli::brain::FrameSource> = Box::new(windfall_cli::brain::NoFrames);
 
+    #[cfg(windows)]
+    let overlay_handle: Option<Arc<windfall_overlay::Overlay>> = if args.overlay {
+        match windfall_overlay::Overlay::start() {
+            Ok(ov) => Some(Arc::new(ov)),
+            Err(e) => {
+                eprintln!("overlay failed to start (falling back to terminal confirm): {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let confirm: Box<dyn windfall_cli::brain::Confirmer> = if args.yes {
         Box::new(ScriptedYes)
     } else {
-        Box::new(TerminalConfirmer)
+        #[cfg(windows)]
+        {
+            if let Some(ov) = &overlay_handle {
+                Box::new(windfall_cli::brain::OverlayConfirmer(ov.clone()))
+            } else {
+                Box::new(TerminalConfirmer)
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Box::new(TerminalConfirmer)
+        }
     };
 
     let trace_dir = windfall_core::trace::TraceStore::default_dir();
@@ -306,10 +532,72 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         println!("trace: {}", t.path().display());
     }
 
+    let decider_spec = args
+        .decider
+        .clone()
+        .unwrap_or_else(|| cfg.model.decider.clone());
+    let decider: Option<Arc<dyn windfall_llm::Decider>> =
+        match windfall_llm::resolve_decider(&decider_spec, &cfg) {
+            Ok(d) => Some(Arc::from(d)),
+            Err(e) => {
+                eprintln!("decider {decider_spec}: {e} (falling back to local heuristics)");
+                None
+            }
+        };
+    let scorer: Arc<dyn windfall_safety::scorer::RiskScorer> = match &decider {
+        Some(d) if !d.is_local() => Arc::new(windfall_cli::brain::DeciderRiskScorer::new(
+            d.clone(),
+            cfg.safety.risk_timeout_ms,
+        )),
+        _ => Arc::new(HeuristicScorer),
+    };
+
+    let grounder_spec = args
+        .grounder
+        .clone()
+        .unwrap_or_else(|| cfg.model.grounder.clone());
+    let grounder = if grounder_spec.trim().is_empty() {
+        None
+    } else {
+        match windfall_llm::resolve(&grounder_spec, &cfg) {
+            Ok(g) => Some(Arc::from(g)),
+            Err(e) => {
+                eprintln!("grounder {grounder_spec}: {e}");
+                return 2;
+            }
+        }
+    };
+
+    let ptr_spec = args
+        .pointer
+        .clone()
+        .unwrap_or_else(|| cfg.model.pointer.clone());
+    let pointer = match windfall_llm::dexter::configured_url(
+        &ptr_spec,
+        &cfg.model.dexter_url,
+        cfg.model.dexter_allow_cleartext,
+    ) {
+        Ok(Some(url)) => {
+            let key = windfall_llm::key_for(&cfg, "dexter").ok().flatten();
+            match windfall_llm::dexter::DexterPointer::new(&url, key) {
+                Ok(p) => Some(Arc::new(p)),
+                Err(e) => {
+                    eprintln!("pointer: {e}");
+                    return 2;
+                }
+            }
+        }
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("pointer: {e}");
+            return 2;
+        }
+    };
+
     let mut brain = Brain::new(
         Arc::from(provider),
         Gate::new(cfg.safety.clone()),
-        Some(Arc::new(HeuristicScorer)),
+        Some(scorer),
         executor,
         frames,
         trace,
@@ -319,8 +607,43 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         },
         confirm,
     );
+    if let Some(d) = decider {
+        brain = brain.with_decider(d);
+    }
+    if let Some(g) = grounder {
+        brain = brain.with_grounder(g);
+    }
+    if let Some(p) = pointer {
+        brain = brain.with_pointer(p);
+    }
+    if args.live {
+        if let Some(player) = windfall_voice::AudioPlayer::start() {
+            brain = brain.with_audio_out(Arc::new(player));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(ov) = overlay_handle {
+        brain = brain.with_overlay(ov);
+    }
+    if let Some(w) = &bound {
+        brain = brain.with_app_name(w.exe.clone());
+    }
     println!("windfall run [{}] with {spec}", mode.as_str());
-    let result = brain.run(&args.task).await;
+    let result = if let Some(mut live) = live_backend.take() {
+        // Full-duplex voice: stream the microphone alongside the live session.
+        // Without a usable input device the session still runs text-only.
+        match windfall_voice::MicCapture::start() {
+            Ok(mic) => brain = brain.with_mic(mic),
+            Err(e) => eprintln!("microphone unavailable ({e}); continuing text-only"),
+        }
+        if let Err(e) = live.send_text(&args.task) {
+            eprintln!("live send error: {e}");
+            return 1;
+        }
+        brain.run_live(live.as_mut()).await
+    } else {
+        brain.run(&args.task).await
+    };
     println!(
         "\n{}: {} ({} turn(s))",
         status_word(result.status),
@@ -380,16 +703,31 @@ fn speak_outcome(status: RunStatus, summary: &str, error: Option<&str>) {
     }
 }
 
-/// `windfall say "text"`: the offline voice, on demand.
+/// `windfall say`: the offline Windows SAPI voice, on demand.
 fn say(args: SayArgs) -> i32 {
-    let tts = match windfall_voice::tts::WindowsTts::start() {
+    if args.list_voices {
+        let voices = windfall_voice::list_voices();
+        if voices.is_empty() {
+            println!("no Windows SAPI voices installed");
+        } else {
+            for v in voices {
+                println!("{v}");
+            }
+        }
+        return 0;
+    }
+    let Some(text) = args.text else {
+        eprintln!("provide text to speak or pass --list-voices");
+        return 2;
+    };
+    let tts = match windfall_voice::tts::WindowsTts::start_with_options(args.voice, args.rate) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("speech: {e}");
             return 1;
         }
     };
-    match tts.speak_blocking(&args.text) {
+    match tts.speak_blocking(&text) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("speech: {e}");
@@ -436,19 +774,19 @@ fn doctor(config_path: Option<std::path::PathBuf>) -> i32 {
     }
 }
 
-/// Record one utterance, transcribe it, then run it like `windfall run`.
+/// Record one utterance, transcribe it (defaulting to offline Windows SAPI), then run it.
 async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     use windfall_voice::{EnergyVad, MicCapture, VadEvent};
     let cfg = load_config(config_path.as_deref());
-    if cfg.model.stt.is_empty() {
-        eprintln!("no speech-to-text model configured: set model.stt in windfall.toml");
-        eprintln!("  e.g. stt = \"openai:gpt-4o-mini-transcribe\" or stt = \"whisper-local\" (a local whisper server)");
-        return 2;
-    }
-    let stt = match build_stt(&cfg) {
+    let stt_spec = if cfg.model.stt.trim().is_empty() {
+        "native"
+    } else {
+        cfg.model.stt.trim()
+    };
+    let stt = match windfall_voice::resolve_stt(stt_spec, &cfg) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("stt {}: {e}", cfg.model.stt);
+            eprintln!("stt {stt_spec}: {e}");
             return 2;
         }
     };
@@ -505,49 +843,198 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
             mode: args.mode,
             provider: args.provider,
             decider: None,
+            grounder: None,
+            pointer: None,
             target_app: args.target_app,
             exclude_app: Vec::new(),
             max_turns: 6,
             yes: false,
             no_capture: args.no_capture,
             speak: false,
+            overlay: false,
+            live: false,
         },
         config_path,
     )
     .await
 }
 
-/// Build the configured speech-to-text provider.
-fn build_stt(cfg: &WindfallConfig) -> Result<Box<dyn windfall_voice::SttProvider>, String> {
-    use windfall_voice::OpenAiCompatStt;
-    let spec = cfg.model.stt.trim();
-    if spec == "whisper-local" || spec.starts_with("whisper-local:") {
-        let base = std::env::var("WINDFALL_WHISPER_URL").unwrap_or_else(|_| "http://127.0.0.1:8178/v1".to_string());
-        return Ok(Box::new(
-            OpenAiCompatStt::local(base).with_language(none_if_empty(&cfg.voice.language)),
-        ));
+fn models_cmd(args: ModelsArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let cfg = load_config(config_path.as_deref());
+    match windfall_llm::catalog::load(&args.vendor, &cfg, args.refresh) {
+        Ok(cat) => {
+            let list = if args.all {
+                cat.models.clone()
+            } else {
+                cat.filtered(true, true)
+            };
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "vendor": cat.vendor,
+                        "source": cat.source,
+                        "count": list.len(),
+                        "models": list,
+                    })
+                );
+            } else {
+                println!(
+                    "{} catalog ({}): {} of {} models{}",
+                    cat.vendor,
+                    cat.source,
+                    list.len(),
+                    cat.models.len(),
+                    if args.all { "" } else { " [vision + tools]" }
+                );
+                for m in list.iter().take(40) {
+                    println!(
+                        "  {:<44} ctx={:<8} vision={} tools={}",
+                        format!("{}:{}", cat.vendor, m.id),
+                        m.context,
+                        m.vision,
+                        m.tools
+                    );
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("models: {e}");
+            1
+        }
     }
-    let (provider_name, model) = spec.split_once(':').unwrap_or(("openai", spec));
-    let p = cfg.provider(provider_name);
-    if p.base_url.is_empty() {
-        return Err(format!("unknown provider {provider_name:?}"));
-    }
-    let key = if p.key_env.is_empty() {
-        None
-    } else {
-        Some(std::env::var(&p.key_env).map_err(|_| format!("set {}", p.key_env))?)
-    };
-    Ok(Box::new(
-        OpenAiCompatStt::new(format!("{provider_name}:{model}"), p.base_url, key, model, false)
-            .with_language(none_if_empty(&cfg.voice.language)),
-    ))
 }
 
-fn none_if_empty(s: &str) -> Option<String> {
-    if s.trim().is_empty() {
-        None
-    } else {
-        Some(s.trim().to_string())
+async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
+    use windfall_voice::local_speech;
+    match args.op.unwrap_or(SpeechModelOp::List) {
+        SpeechModelOp::List | SpeechModelOp::Status => {
+            let native = windfall_voice::recognizer_available();
+            let voices = windfall_voice::list_voices();
+            let models = local_speech::list_models();
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "native_stt": native.clone().ok(),
+                        "native_stt_error": native.err(),
+                        "voices": voices,
+                        "models": models,
+                    })
+                );
+            } else {
+                println!(
+                    "Windows native offline SAPI STT: {}",
+                    native.as_deref().unwrap_or("not installed (install a Windows Speech pack)")
+                );
+                println!("Windows offline SAPI TTS voices: {}", voices.len());
+                println!("\nPinned Freefall ONNX Speech Models ({}):", local_speech::models_root().display());
+                for m in models {
+                    let st = if m.installed { "installed" } else { "not installed" };
+                    println!("  {:<20} {:>6.0} MB  [{}]  {}", m.spec, m.total_mb, st, m.kind);
+                }
+            }
+            0
+        }
+        SpeechModelOp::Install { spec } => {
+            println!("downloading and SHA-256 verifying {spec}...");
+            match local_speech::install(&spec, |p| {
+                eprint!("\r  progress: {:.0}%", p * 100.0);
+            })
+            .await
+            {
+                Ok(dir) => {
+                    eprintln!();
+                    println!("installed {spec} into {}", dir.display());
+                    0
+                }
+                Err(e) => {
+                    eprintln!();
+                    eprintln!("speech-model install failed: {e}");
+                    1
+                }
+            }
+        }
+        SpeechModelOp::Remove { spec } => match local_speech::remove(&spec) {
+            Ok(()) => {
+                println!("removed {spec}");
+                0
+            }
+            Err(e) => {
+                eprintln!("speech-model remove failed: {e}");
+                1
+            }
+        },
+    }
+}
+
+fn vault_cmd(args: VaultArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let cfg = load_config(config_path.as_deref());
+    match args.op.unwrap_or(VaultOp::List) {
+        VaultOp::Set { provider, value } => {
+            let secret = match value {
+                Some(v) => v,
+                None => {
+                    eprint!("Paste key for {provider}: ");
+                    let mut line = String::new();
+                    if std::io::stdin().read_line(&mut line).is_err() {
+                        eprintln!("failed to read secret from stdin");
+                        return 1;
+                    }
+                    line.trim().to_string()
+                }
+            };
+            if secret.is_empty() {
+                eprintln!("refusing empty secret");
+                return 2;
+            }
+            match windfall_core::secrets::set_key(&provider, &secret) {
+                Ok(()) => {
+                    println!("stored key for {provider} in Windows Credential Manager (never stored in TOML)");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("vault set failed: {e}");
+                    1
+                }
+            }
+        }
+        VaultOp::Get { provider } => match windfall_llm::key_for(&cfg, &provider) {
+            Ok(Some(_)) => {
+                println!("{provider}: set (hidden)");
+                0
+            }
+            Ok(None) => {
+                println!("{provider}: no key required (local)");
+                0
+            }
+            Err(_) => {
+                println!("{provider}: not set");
+                1
+            }
+        },
+        VaultOp::Delete { provider } => match windfall_core::secrets::delete_key(&provider) {
+            Ok(()) => {
+                println!("deleted Credential Manager entry for {provider}");
+                0
+            }
+            Err(e) => {
+                eprintln!("vault delete failed: {e}");
+                1
+            }
+        },
+        VaultOp::List => {
+            for provider in ["openai", "anthropic", "gemini", "openrouter", "groq", "deepseek", "xai", "qwen", "vercel", "dexter"] {
+                let status = match windfall_llm::key_for(&cfg, provider) {
+                    Ok(Some(_)) => "set (hidden)",
+                    Ok(None) => "local",
+                    Err(_) => "not set",
+                };
+                println!("{:<14} {}", provider, status);
+            }
+            0
+        }
     }
 }
 
@@ -592,7 +1079,7 @@ async fn serve(args: ServeArgs, config_path: Option<std::path::PathBuf>) -> i32 
     eprintln!("token for actions (paste it in Settings): {token}");
     if !args.no_open {
         let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &format!("http://{addr}/")])
+            .args(["/C", "start", "", &format!("http://{addr}/#token={token}")])
             .spawn();
     }
     match axum::serve(listener, app).await {
@@ -800,4 +1287,89 @@ fn init(config_path: Option<std::path::PathBuf>) -> i32 {
             1
         }
     }
+}
+
+fn connect_cmd(args: ConnectArgs) -> i32 {
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("windfall.exe"));
+    if args.list || (!args.all && args.client.is_none()) {
+        let clients = windfall_core::connect::detect_clients();
+        if args.json {
+            println!("{}", serde_json::json!({"clients": clients}));
+            return 0;
+        }
+        for c in clients {
+            let status = if c.connected {
+                "connected"
+            } else if c.detected {
+                "installed"
+            } else {
+                "not found"
+            };
+            println!("{:<16} {:<11} {}", c.id, status, c.config_path);
+        }
+        return 0;
+    }
+
+    let results = if let Some(id) = args.client.as_deref() {
+        vec![windfall_core::connect::connect_client(id, &exe, args.dry_run)]
+    } else {
+        windfall_core::connect::connect_detected_clients(&exe, args.dry_run)
+    };
+    let mut outcomes = Vec::new();
+    let mut had_err = false;
+    for r in results {
+        match r {
+            Ok(o) => outcomes.push(o),
+            Err(e) => {
+                had_err = true;
+                eprintln!("connect error: {e}");
+            }
+        }
+    }
+    if args.json {
+        println!("{}", serde_json::json!({"outcomes": outcomes}));
+    } else if outcomes.is_empty() && !had_err {
+        println!("no installed AI clients detected; pass --client <id> to create a config");
+    } else {
+        for o in &outcomes {
+            println!("{}: {} ({})", o.client, o.message, o.config_path);
+        }
+    }
+    if had_err { 1 } else { 0 }
+}
+
+fn discover_cmd(args: DiscoverArgs) -> i32 {
+    let hardware = windfall_core::hardware::HardwareProfile::detect();
+    let clients = windfall_core::connect::detect_clients();
+    let local_servers = windfall_core::connect::discover_local_servers();
+    let cloud_providers = windfall_core::connect::discover_cloud_providers();
+    if args.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "hardware": hardware,
+                "clients": clients,
+                "local_servers": local_servers,
+                "cloud_providers": cloud_providers,
+            })
+        );
+        return 0;
+    }
+    println!("Hardware: {}\n", hardware.summary());
+    println!("AI Apps (MCP):");
+    for c in &clients {
+        let st = if c.connected { "connected" } else if c.detected { "installed" } else { "-" };
+        println!("  {:<16} {:<10} {}", c.id, st, c.display_name);
+    }
+    println!("\nLocal Inference Servers:");
+    for s in &local_servers {
+        let st = if s.running { "running" } else { "offline" };
+        println!("  {:<16} {:<8} {}", s.display_name, st, s.example_spec);
+    }
+    println!("\nCloud BYOM Providers:");
+    for p in &cloud_providers {
+        let st = if p.configured { "ready" } else { "no key" };
+        println!("  {:<16} {:<8} ({})", p.id, st, p.key_env);
+    }
+    0
 }

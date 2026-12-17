@@ -18,6 +18,7 @@ windfall-safety = { workspace = true }
 windfall-capture = { workspace = true }
 windfall-uia = { workspace = true }
 windfall-input = { workspace = true }
+windfall-overlay = { workspace = true }
 windfall-voice = { workspace = true }
 windfall-llm = { workspace = true }
 windfall-mcp = { workspace = true }
@@ -36,6 +37,17 @@ parking_lot = { workspace = true }
 dirs = { workspace = true }
 uuid = { workspace = true }
 rand = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_System_Threading",
+  "Win32_System_LibraryLoader",
+  "Win32_Graphics_Gdi",
+] }
 
 [dev-dependencies]
 tempfile = "3"

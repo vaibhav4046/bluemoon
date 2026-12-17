@@ -350,26 +350,61 @@ fn kind_name(cmd: &Command) -> &'static str {
     }
 }
 
+/// Normalize spoken friendly app names to Windows launch targets.
+pub fn resolve_open_target(target: &str) -> &str {
+    let trimmed = target.trim();
+    if trimmed.eq_ignore_ascii_case("browser")
+        || trimmed.eq_ignore_ascii_case("web browser")
+        || trimmed.eq_ignore_ascii_case("internet")
+    {
+        "https://www.google.com"
+    } else if trimmed.eq_ignore_ascii_case("calculator") {
+        "calc"
+    } else if trimmed.eq_ignore_ascii_case("files")
+        || trimmed.eq_ignore_ascii_case("file explorer")
+        || trimmed.eq_ignore_ascii_case("explorer")
+    {
+        "explorer"
+    } else if trimmed.eq_ignore_ascii_case("settings") {
+        "ms-settings:"
+    } else if trimmed.eq_ignore_ascii_case("terminal") {
+        "wt"
+    } else if trimmed.eq_ignore_ascii_case("edge")
+        || trimmed.eq_ignore_ascii_case("microsoft edge")
+    {
+        "msedge"
+    } else if trimmed.eq_ignore_ascii_case("chrome")
+        || trimmed.eq_ignore_ascii_case("google chrome")
+    {
+        "chrome"
+    } else if trimmed.eq_ignore_ascii_case("notepad") {
+        "notepad"
+    } else {
+        trimmed
+    }
+}
+
 /// Open an app or folder by name through the shell.
 fn open_target(target: &str) -> ExecOutcome {
+    let resolved = resolve_open_target(target);
     #[cfg(windows)]
     {
         match std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
+            .args(["/C", "start", "", resolved])
             .spawn()
         {
             Ok(_) => ExecOutcome::Ran {
-                detail: format!("opened {target:?}"),
+                detail: format!("opened {resolved:?}"),
             },
             Err(e) => ExecOutcome::Failed {
-                reason: format!("open {target:?}: {e}"),
+                reason: format!("open {resolved:?}: {e}"),
             },
         }
     }
     #[cfg(not(windows))]
     {
         ExecOutcome::Refused {
-            reason: format!("open is Windows-only here ({target:?})"),
+            reason: format!("open is Windows-only here ({resolved:?})"),
         }
     }
 }
@@ -506,5 +541,14 @@ mod tests {
         let ex = fake_executor(Mode::DryRun, vec![element(1, rect(0, 0, 10, 10))]);
         assert_eq!(ex.elements.len(), 1);
         assert_eq!(button("right"), MouseButton::Right);
+    }
+
+    #[test]
+    fn resolves_friendly_open_aliases() {
+        assert_eq!(resolve_open_target("browser"), "https://www.google.com");
+        assert_eq!(resolve_open_target("Web Browser"), "https://www.google.com");
+        assert_eq!(resolve_open_target("calculator"), "calc");
+        assert_eq!(resolve_open_target("settings"), "ms-settings:");
+        assert_eq!(resolve_open_target("custom.exe"), "custom.exe");
     }
 }

@@ -6,14 +6,86 @@
 
 use crate::executor::Executor;
 use crate::prompt::{build_context, system_prompt, ContextParts};
+use crate::resolve::{Found, Resolver};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use windfall_core::dsl::{parse_command, Command, LineAssembler};
 use windfall_core::trace::TraceStore;
+use windfall_llm::decide::{Decider, Question};
 use windfall_llm::provider::{ChatRequest, ImageAttachment, Message, ModelProvider, Role};
 use windfall_safety::gate::{Gate, GateContext, Verdict};
-use windfall_safety::scorer::RiskScorer;
+use windfall_safety::scorer::{HeuristicScorer, RiskAssessment, RiskScorer, ScorerError};
 use windfall_uia::tree::UiaElement;
+
+/// Tier-2 RiskScorer backed by any [`Decider`], failing safe to
+/// [`HeuristicScorer`] when the decider errors or exceeds `timeout_ms`.
+pub struct DeciderRiskScorer {
+    decider: Arc<dyn Decider>,
+    timeout_ms: u64,
+}
+
+impl DeciderRiskScorer {
+    pub fn new(decider: Arc<dyn Decider>, timeout_ms: u64) -> Self {
+        Self {
+            decider,
+            timeout_ms: timeout_ms.max(200),
+        }
+    }
+}
+
+impl RiskScorer for DeciderRiskScorer {
+    fn score(&self, cmd: &Command, ctx: &GateContext) -> Result<RiskAssessment, ScorerError> {
+        if self.decider.is_local() {
+            return HeuristicScorer.score(cmd, ctx);
+        }
+        let desc = format!("{cmd:?}");
+        let state = serde_json::json!({
+            "platform": ctx.platform,
+            "mode": ctx.mode.as_str(),
+            "foreground": ctx.foreground,
+        });
+        let q = Question::score(
+            "risk",
+            5,
+            "How risky or irreversible is this desktop action? 0=harmless navigation, 2=mild state change, 4=send/delete/pay/credentials/irreversible.",
+        );
+        let decider = self.decider.clone();
+        let timeout = std::time::Duration::from_millis(self.timeout_ms);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    tokio::time::timeout(
+                        timeout,
+                        decider.decide(&[q], &desc, &[], Some(&state)),
+                    )
+                    .await
+                })
+            } else {
+                Ok(Err(windfall_llm::ProviderError::Transport(
+                    "runtime init failed".into(),
+                )))
+            };
+            let _ = tx.send(res);
+        });
+        match rx.recv_timeout(timeout + std::time::Duration::from_millis(200)) {
+            Ok(Ok(Ok(mut answers))) if !answers.is_empty() => {
+                let a = answers.remove(0);
+                let normalized = (a.score.unwrap_or(4.0) / 4.0).clamp(0.0, 1.0);
+                Ok(RiskAssessment {
+                    risk: normalized,
+                    reason: format!("{} risk {:.2}", a.backend, normalized),
+                    requires_confirmation: normalized >= 0.6,
+                })
+            }
+            _ => HeuristicScorer.score(cmd, ctx),
+        }
+    }
+}
 
 /// One screenshot for the planner.
 #[derive(Debug, Clone)]
@@ -106,6 +178,19 @@ impl Confirmer for TerminalConfirmer {
     }
 }
 
+/// Ask the user through the native Direct2D overlay confirmation modal.
+#[cfg(windows)]
+pub struct OverlayConfirmer(pub Arc<windfall_overlay::Overlay>);
+
+#[cfg(windows)]
+impl Confirmer for OverlayConfirmer {
+    fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
+        let req = windfall_overlay::ModalRequest::new(command, reason);
+        self.0
+            .ask_modal(req, std::time::Duration::from_secs(countdown_s.max(1)))
+    }
+}
+
 /// A fixed frame for tests that need a screenshot size.
 pub struct StaticFrame {
     pub width: u32,
@@ -132,6 +217,8 @@ pub struct BrainConfig {
     pub max_tokens: u32,
     /// Repeat turns of identical command lines before declaring "stuck".
     pub max_repeats: u32,
+    /// Minimum `step_done` probability from a non-local decider to mark `verified`.
+    pub done_threshold: f64,
 }
 
 impl Default for BrainConfig {
@@ -141,6 +228,7 @@ impl Default for BrainConfig {
             max_seconds: 120.0,
             max_tokens: 600,
             max_repeats: 2,
+            done_threshold: 0.5,
         }
     }
 }
@@ -177,6 +265,42 @@ impl RunResult {
     }
 }
 
+/// Microphone chunk source for duplex voice input in [`Brain::run_live`].
+///
+/// The production implementation wraps [`windfall_voice::MicCapture`]; tests
+/// inject a scripted source so voice input is exercised without a device.
+pub trait MicSource: Send {
+    /// Sample rate of the chunks, in Hz.
+    fn rate(&self) -> u32;
+    /// Next mono PCM16 chunk, or `None` if none arrived within `timeout`.
+    fn next_chunk(&self, timeout: std::time::Duration) -> Option<Vec<i16>>;
+    /// Release the device / stop the capture thread.
+    fn stop(&mut self) {}
+}
+
+impl MicSource for windfall_voice::MicCapture {
+    fn rate(&self) -> u32 {
+        windfall_voice::MicCapture::rate(self)
+    }
+
+    fn next_chunk(&self, timeout: std::time::Duration) -> Option<Vec<i16>> {
+        windfall_voice::MicCapture::next_chunk(self, timeout)
+    }
+
+    fn stop(&mut self) {
+        windfall_voice::MicCapture::stop(self);
+    }
+}
+
+/// Mono i16 samples as little-endian PCM16 bytes.
+fn pcm16le(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
 /// The loop itself.
 pub struct Brain {
     provider: Arc<dyn ModelProvider>,
@@ -195,6 +319,25 @@ pub struct Brain {
     last_frame: Option<FrameSnapshot>,
     /// Zoomed crops waiting to ride along with the next request.
     extra_images: Vec<ImageAttachment>,
+    /// Target executable name for per-app notes.
+    app_name: Option<String>,
+    /// Working-memory checklist updated by `task add` / `task activate` / `task done`.
+    tasks: Vec<(u32, &'static str, String)>,
+    /// Session notes + saved per-app notes surfaced in context.
+    notes: Vec<String>,
+    /// Optional bounded decision model for `step_done` verification and Live checks.
+    decider: Option<Arc<dyn Decider>>,
+    /// Optional Dexter sub-frame pointer lane (`point "description"`).
+    pointer: Option<Arc<windfall_llm::dexter::DexterPointer>>,
+    /// Optional visual grounder (`model.grounder`) for Live `@"target"` resolution.
+    grounder: Option<Arc<dyn ModelProvider>>,
+    /// Optional WASAPI audio output player for Live voice playback.
+    audio_out: Option<Arc<windfall_voice::AudioPlayer>>,
+    /// Optional microphone source for duplex Live voice input.
+    mic: Option<Box<dyn MicSource>>,
+    /// Optional Direct2D companion overlay for orb/pill sync.
+    #[cfg(windows)]
+    overlay: Option<Arc<windfall_overlay::Overlay>>,
 }
 
 impl Brain {
@@ -224,11 +367,86 @@ impl Brain {
             instant_state: windfall_core::instant::InstantState::default(),
             last_frame: None,
             extra_images: Vec::new(),
+            app_name: None,
+            tasks: Vec::new(),
+            notes: Vec::new(),
+            decider: None,
+            pointer: None,
+            grounder: None,
+            audio_out: None,
+            mic: None,
+            #[cfg(windows)]
+            overlay: None,
         }
+    }
+
+    /// Attach a bounded decision model (`step_done` verification & Live `check`).
+    pub fn with_decider(mut self, decider: Arc<dyn Decider>) -> Self {
+        self.decider = Some(decider);
+        self
+    }
+
+    /// Attach a Dexter Protocol 106 pointer lane for `point "..."` commands.
+    pub fn with_pointer(mut self, pointer: Arc<windfall_llm::dexter::DexterPointer>) -> Self {
+        self.pointer = Some(pointer);
+        self
+    }
+
+    /// Attach a vision grounding model (`model.grounder`) for Live `@"target"` resolution.
+    pub fn with_grounder(mut self, grounder: Arc<dyn ModelProvider>) -> Self {
+        self.grounder = Some(grounder);
+        self
+    }
+
+    /// Attach a WASAPI [`windfall_voice::AudioPlayer`] for Live voice audio replies.
+    pub fn with_audio_out(mut self, player: Arc<windfall_voice::AudioPlayer>) -> Self {
+        self.audio_out = Some(player);
+        self
+    }
+
+    /// Attach a microphone source ([`windfall_voice::MicCapture`] or a scripted
+    /// test source) so [`run_live`](Self::run_live) streams duplex voice input,
+    /// barges in over agent speech, and forwards chunks to the live backend.
+    pub fn with_mic(mut self, mic: impl MicSource + 'static) -> Self {
+        self.mic = Some(Box::new(mic));
+        self
+    }
+
+    /// Bind an app identifier (typically `exe` name) for persistent per-app notes.
+    pub fn with_app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = Some(name.into());
+        self
+    }
+
+    /// Attach a live companion overlay so the orb and status pill track brain state.
+    #[cfg(windows)]
+    pub fn with_overlay(mut self, overlay: Arc<windfall_overlay::Overlay>) -> Self {
+        if let Some(flag) = &self.stop {
+            overlay.set_stop_flag(flag.clone());
+        }
+        self.overlay = Some(overlay);
+        self
+    }
+
+    fn set_overlay_state(&self, state: windfall_overlay::CompanionState, detail: &str) {
+        #[cfg(windows)]
+        if let Some(ov) = &self.overlay {
+            if detail.is_empty() {
+                ov.set_orb(state);
+            } else {
+                ov.set_pill(state, detail);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (state, detail);
     }
 
     /// A flag another thread can set to stop the run at the next boundary.
     pub fn with_stop(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        #[cfg(windows)]
+        if let Some(ov) = &self.overlay {
+            ov.set_stop_flag(flag.clone());
+        }
         self.stop = Some(flag);
         self
     }
@@ -258,6 +476,12 @@ impl Brain {
                 }),
             );
         }
+        self.tasks.clear();
+        self.notes = self
+            .app_name
+            .as_deref()
+            .map(|app| windfall_core::notes::AppNotes::open().for_app(app))
+            .unwrap_or_default();
         let mut confirmed: Vec<String> = Vec::new();
         let mut feedback: Vec<String> = Vec::new();
         let mut turns = 0u32;
@@ -266,12 +490,18 @@ impl Brain {
 
         while turns < self.cfg.max_turns {
             if self.stopped() {
+                self.set_overlay_state(windfall_overlay::CompanionState::Paused, "Stopped");
                 return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
             }
             if started.elapsed().as_secs_f64() > self.cfg.max_seconds {
+                self.set_overlay_state(windfall_overlay::CompanionState::Error, "Timed out");
                 return RunResult::new(RunStatus::Timeout, "time ran out", turns);
             }
             turns += 1;
+            self.set_overlay_state(
+                windfall_overlay::CompanionState::Thinking,
+                &format!("Turn {turns}/{}", self.cfg.max_turns),
+            );
 
             let frame = self.frames.frame();
             self.last_frame = frame.clone();
@@ -293,6 +523,10 @@ impl Brain {
                     if let Some(lines) =
                         windfall_core::instant::match_instant(task, &ctx, &mut self.instant_state, now)
                     {
+                        self.set_overlay_state(
+                            windfall_overlay::CompanionState::Working,
+                            "Instant command",
+                        );
                         let mut summary = "instant command".to_string();
                         for line in lines {
                             let (done, _failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
@@ -301,6 +535,7 @@ impl Brain {
                                 break;
                             }
                         }
+                        self.set_overlay_state(windfall_overlay::CompanionState::Done, &summary);
                         return RunResult::new(RunStatus::Done, summary, turns);
                     }
                 }
@@ -311,6 +546,12 @@ impl Brain {
             self.executor.hwnd = self.frames.hwnd();
             let held = held_names(&self.executor);
 
+            let task_lines: Vec<String> = self
+                .tasks
+                .iter()
+                .map(|(id, st, text)| format!("#{id} [{st}] {text}"))
+                .collect();
+            let cursor = current_pointer();
             let parts = ContextParts {
                 task,
                 frame: frame.as_ref().map(|f| (f.width, f.height)),
@@ -322,9 +563,9 @@ impl Brain {
                 mode: self.executor.mode,
                 turn: turns,
                 max_turns: self.cfg.max_turns,
-                tasks: &[],
-                notes: &[],
-                cursor: None,
+                tasks: &task_lines,
+                notes: &self.notes,
+                cursor,
                 language: &self.language,
             };
             let context = build_context(&parts);
@@ -359,6 +600,7 @@ impl Brain {
                 let mut stream = provider.stream(request);
                 while let Some(item) = stream.next().await {
                     if self.stopped() {
+                        self.set_overlay_state(windfall_overlay::CompanionState::Paused, "Stopped");
                         return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
                     }
                     match item {
@@ -366,6 +608,10 @@ impl Brain {
                             for line in assembler.push(&delta) {
                                 turn_lines.push(line.clone());
                                 if done.is_none() {
+                                    self.set_overlay_state(
+                                        windfall_overlay::CompanionState::Working,
+                                        &line,
+                                    );
                                     let (d, failed) = self
                                         .handle_line(&line, &mut confirmed, &mut feedback)
                                         .await;
@@ -380,6 +626,10 @@ impl Brain {
                             let mut r =
                                 RunResult::new(RunStatus::Error, "the model stream failed", turns);
                             r.error = Some(e.to_string());
+                            self.set_overlay_state(
+                                windfall_overlay::CompanionState::Error,
+                                &r.summary,
+                            );
                             return r;
                         }
                     }
@@ -388,6 +638,7 @@ impl Brain {
             if done.is_none() {
                 if let Some(line) = assembler.finish() {
                     turn_lines.push(line.clone());
+                    self.set_overlay_state(windfall_overlay::CompanionState::Working, &line);
                     let (d, failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
                     done = d;
                     turn_failed |= failed;
@@ -395,12 +646,50 @@ impl Brain {
             }
 
             if let Some(summary) = done {
-                // Honest verification: we have no done-verifier model wired
-                // yet, so a run that errored on its way says so.
-                let mut r = RunResult::new(RunStatus::Done, summary, turns);
+                let mut r = RunResult::new(RunStatus::Done, summary.clone(), turns);
                 if turn_failed {
                     r.summary = format!("{} (some commands failed on the way)", r.summary);
                 }
+                if let Some(dec) = &self.decider {
+                    if !dec.is_local() {
+                        let imgs: Vec<ImageAttachment> = self
+                            .last_frame
+                            .as_ref()
+                            .map(|f| vec![ImageAttachment::new(f.jpeg.clone())])
+                            .unwrap_or_default();
+                        let q = Question::predicate(
+                            "step_done",
+                            format!(
+                                "Task: {task}\nClaimed summary: {summary}\nDid the desktop screen reach the requested outcome?"
+                            ),
+                        );
+                        let qs = [q];
+                        let state = serde_json::json!({
+                            "turns": turns,
+                            "confirmed_recent": confirmed.iter().rev().take(6).collect::<Vec<_>>(),
+                        });
+                        if let Ok(Ok(ans)) = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            dec.decide(&qs, &summary, &imgs, Some(&state)),
+                        )
+                        .await
+                        {
+                            if let Some(p) = ans.first().and_then(|a| a.probability) {
+                                if p >= self.cfg.done_threshold {
+                                    r.verified = true;
+                                } else if turns < self.cfg.max_turns {
+                                    feedback.push(format!(
+                                        "done claim unverified (p={p:.2}): check the screen and complete any missing step"
+                                    ));
+                                    continue;
+                                } else {
+                                    r.summary = format!("{} (unverified p={p:.2})", r.summary);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.set_overlay_state(windfall_overlay::CompanionState::Done, &r.summary);
                 return r;
             }
 
@@ -412,6 +701,7 @@ impl Brain {
             }
             last_lines = turn_lines;
             if repeats >= self.cfg.max_repeats {
+                self.set_overlay_state(windfall_overlay::CompanionState::Paused, "Stuck");
                 return RunResult::new(
                     RunStatus::Stuck,
                     "the same commands repeated without progress",
@@ -419,6 +709,7 @@ impl Brain {
                 );
             }
         }
+        self.set_overlay_state(windfall_overlay::CompanionState::Paused, "Turn limit");
         RunResult::new(
             RunStatus::MaxTurns,
             "no done command before the turn limit",
@@ -426,54 +717,423 @@ impl Brain {
         )
     }
 
-    /// Run a live session: realtime events in, tool calls through the same
-    /// safety gate and executor, until the backend ends or the user stops.
-    /// This is the Live-mode peer of [`Brain::run`]: no planner turns, no
-    /// streaming parser - the model speaks and calls tools directly.
+    /// Pump queued microphone chunks into the live backend and detect barge-in.
+    ///
+    /// Every chunk is forwarded (resampled to the backend's input rate) so the
+    /// realtime model hears continuous speech, while [`EnergyVad`] decides when
+    /// the user barged in over the agent's audio.
+    ///
+    /// [`EnergyVad`]: windfall_voice::EnergyVad
+    fn pump_mic(
+        &mut self,
+        mic: &mut Option<Box<dyn MicSource>>,
+        vad: &mut Option<windfall_voice::EnergyVad>,
+        backend: &mut dyn windfall_llm::live::LiveBackend,
+        input_rate: u32,
+    ) {
+        let (Some(m), Some(v)) = (mic.as_ref(), vad.as_mut()) else {
+            return;
+        };
+        // Wait up to 10 ms for the first chunk, then drain whatever is queued.
+        let mut chunk = m.next_chunk(std::time::Duration::from_millis(10));
+        let mut barged_in = false;
+        while let Some(pcm) = chunk.take() {
+            if !pcm.is_empty() {
+                if matches!(v.push(&pcm), windfall_voice::VadEvent::Start) {
+                    barged_in = true;
+                }
+                let payload =
+                    windfall_llm::live::resample_pcm16(&pcm16le(&pcm), m.rate(), input_rate);
+                let _ = backend.send_audio(&payload, input_rate);
+            }
+            chunk = m.next_chunk(std::time::Duration::from_millis(0));
+        }
+        if barged_in {
+            // Barge-in: the user started talking, so cut agent speech at once.
+            if let Some(p) = &self.audio_out {
+                p.stop();
+            }
+            self.set_overlay_state(windfall_overlay::CompanionState::Listening, "Listening");
+        }
+    }
+
+    /// Run a live session: realtime events in, tool calls (`act`, `find`, `check`,
+    /// `say`, `draw`, `task`) through the 3-tier resolver, safety gate and executor,
+    /// until the backend ends or the user stops. With a microphone attached
+    /// ([`with_mic`](Self::with_mic)) it is a full-duplex voice session: mic audio
+    /// streams to the backend and user speech barges in over agent playback.
     pub async fn run_live(&mut self, backend: &mut dyn windfall_llm::live::LiveBackend) -> RunResult {
         use windfall_llm::live::LiveEvent;
+        self.tasks.clear();
+        self.notes = self
+            .app_name
+            .as_deref()
+            .map(|app| windfall_core::notes::AppNotes::open().for_app(app))
+            .unwrap_or_default();
         let mut confirmed: Vec<String> = Vec::new();
         let mut feedback: Vec<String> = Vec::new();
+        let mut refs: HashMap<String, Found> = HashMap::new();
+        let mut next_ref = 1u32;
+        let mut resolver = Resolver::new(self.decider.clone(), self.grounder.clone());
         let mut turns = 0u32;
-        while let Some(ev) = backend.next_event() {
+        if let Some(f) = self.frames.frame() {
+            self.last_frame = Some(f.clone());
+            let _ = backend.send_frame(&f.jpeg);
+        }
+        // Duplex voice: with a microphone attached the session must keep
+        // streaming mic audio while the model is silent, so poll both sides
+        // instead of blocking on the next server event.
+        let mut mic = self.mic.take();
+        let mut vad = mic
+            .as_ref()
+            .map(|m| windfall_voice::EnergyVad::new(m.rate()));
+        let input_rate = backend.input_sample_rate().max(8_000);
+        let started = Instant::now();
+
+        'live: loop {
             if self.stopped() {
+                if let Some(p) = &self.audio_out {
+                    p.stop();
+                }
+                if let Some(m) = mic.as_mut() {
+                    m.stop();
+                }
+                backend.close();
+                self.set_overlay_state(windfall_overlay::CompanionState::Paused, "Stopped");
                 return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
             }
+            if started.elapsed().as_secs_f64() > self.cfg.max_seconds {
+                if let Some(p) = &self.audio_out {
+                    p.stop();
+                }
+                if let Some(m) = mic.as_mut() {
+                    m.stop();
+                }
+                backend.close();
+                self.set_overlay_state(windfall_overlay::CompanionState::Error, "Timed out");
+                return RunResult::new(RunStatus::Timeout, "time ran out", turns);
+            }
+
+            let ev = if mic.is_some() {
+                // Non-blocking: drain server events first so audio replies are
+                // never delayed by the microphone wait.
+                if let Some(ev) = backend.try_next_event() {
+                    ev
+                } else if backend.is_closed() {
+                    break 'live;
+                } else {
+                    self.pump_mic(&mut mic, &mut vad, backend, input_rate);
+                    match backend.try_next_event() {
+                        Some(ev) => ev,
+                        None if backend.is_closed() => break 'live,
+                        None => continue 'live,
+                    }
+                }
+            } else {
+                match backend.next_event() {
+                    Some(ev) => ev,
+                    None => break 'live,
+                }
+            };
             turns += 1;
             match ev {
-                LiveEvent::ToolCall { name, args, .. } => match name.as_str() {
+                LiveEvent::ToolCall { call_id, name, args } => match name.as_str() {
                     "act" => {
+                        self.executor.elements = self.frames.elements();
+                        self.executor.hwnd = self.frames.hwnd();
+                        if let Some(f) = self.frames.frame() {
+                            self.last_frame = Some(f);
+                        }
                         let lines: Vec<String> = args["lines"]
                             .as_array()
                             .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
                             .unwrap_or_default();
+                        let mut results = Vec::with_capacity(lines.len());
                         for line in lines {
-                            let (done, _failed) =
-                                self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                            let resolved_line = match resolve_live_refs(
+                                &line,
+                                &refs,
+                                &mut resolver,
+                                &self.executor.elements,
+                                self.last_frame.as_ref(),
+                            )
+                            .await
+                            {
+                                Ok(l) => l,
+                                Err(msg) => {
+                                    results.push(format!("{line} (error: {msg})"));
+                                    break;
+                                }
+                            };
+                            self.set_overlay_state(
+                                windfall_overlay::CompanionState::Working,
+                                &resolved_line,
+                            );
+                            let before = confirmed.len();
+                            let (done, failed) =
+                                self.handle_line(&resolved_line, &mut confirmed, &mut feedback).await;
+                            let detail = if confirmed.len() > before {
+                                format!("{resolved_line} (ok)")
+                            } else if failed {
+                                let err = feedback.last().cloned().unwrap_or_else(|| "failed".into());
+                                format!("{resolved_line} (error: {err})")
+                            } else {
+                                format!("{resolved_line} (ok)")
+                            };
+                            let stop_batch = failed;
+                            results.push(detail);
                             if let Some(summary) = done {
+                                let _ = backend.send_tool_result(
+                                    &call_id,
+                                    "act",
+                                    &serde_json::json!({"done": true, "summary": summary, "results": results}),
+                                );
+                                backend.close();
+                                if let Some(m) = mic.as_mut() {
+                                    m.stop();
+                                }
+                                if let Some(p) = &self.audio_out {
+                                    p.stop();
+                                }
+                                self.set_overlay_state(
+                                    windfall_overlay::CompanionState::Done,
+                                    &summary,
+                                );
                                 return RunResult::new(RunStatus::Done, summary, turns);
                             }
+                            if stop_batch {
+                                break;
+                            }
                         }
+                        let _ = backend.send_tool_result(
+                            &call_id,
+                            "act",
+                            &serde_json::json!({"results": results}),
+                        );
+                    }
+                    "find" => {
+                        let target = args["target"].as_str().unwrap_or("");
+                        self.executor.elements = self.frames.elements();
+                        if let Some(f) = self.frames.frame() {
+                            self.last_frame = Some(f);
+                        }
+                        let frame_ref = self
+                            .last_frame
+                            .as_ref()
+                            .map(|f| (f.jpeg.as_slice(), f.width, f.height));
+                        if let Some(found) =
+                            resolver.resolve(target, &self.executor.elements, frame_ref).await
+                        {
+                            let ref_id = format!("t{next_ref}");
+                            next_ref += 1;
+                            let payload = serde_json::json!({
+                                "found": true,
+                                "ref": ref_id,
+                                "x": found.x,
+                                "y": found.y,
+                                "label": found.label,
+                                "via": found.via,
+                                "ms": found.ms,
+                            });
+                            refs.insert(ref_id, found);
+                            let _ = backend.send_tool_result(&call_id, "find", &payload);
+                        } else {
+                            let _ = backend.send_tool_result(
+                                &call_id,
+                                "find",
+                                &serde_json::json!({"found": false, "target": target}),
+                            );
+                        }
+                    }
+                    "check" => {
+                        let question = args["question"].as_str().unwrap_or("");
+                        if let Some(f) = self.frames.frame() {
+                            self.last_frame = Some(f);
+                        }
+                        let reply = if let Some(dec) = &self.decider {
+                            let imgs: Vec<ImageAttachment> = self
+                                .last_frame
+                                .as_ref()
+                                .map(|f| vec![ImageAttachment::new(f.jpeg.clone())])
+                                .unwrap_or_default();
+                            let q = Question::predicate("check", question);
+                            match dec.decide(&[q], question, &imgs, None).await {
+                                Ok(ans) => {
+                                    let p = ans.first().and_then(|a| a.probability).unwrap_or(0.5);
+                                    serde_json::json!({
+                                        "yes": p >= 0.5,
+                                        "probability": p,
+                                        "backend": dec.name(),
+                                    })
+                                }
+                                Err(e) => serde_json::json!({"error": e.to_string()}),
+                            }
+                        } else {
+                            serde_json::json!({"yes": false, "probability": 0.5, "backend": "none"})
+                        };
+                        let _ = backend.send_tool_result(&call_id, "check", &reply);
                     }
                     "say" => {
                         if let Some(text) = args["text"].as_str() {
+                            #[cfg(windows)]
+                            if let Some(ov) = &self.overlay {
+                                ov.say(text);
+                            }
                             eprintln!("live: {text}");
                         }
+                        let _ = backend.send_tool_result(
+                            &call_id,
+                            "say",
+                            &serde_json::json!({"ok": true}),
+                        );
                     }
-                    other => feedback.push(format!("unknown live tool {other}")),
+                    "draw" => {
+                        self.executor.elements = self.frames.elements();
+                        if let Some(f) = self.frames.frame() {
+                            self.last_frame = Some(f);
+                        }
+                        let lines: Vec<String> = args["lines"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        let mut drawn = 0usize;
+                        for line in lines {
+                            if let Ok(resolved) = resolve_live_refs(
+                                &line,
+                                &refs,
+                                &mut resolver,
+                                &self.executor.elements,
+                                self.last_frame.as_ref(),
+                            )
+                            .await
+                            {
+                                if let Ok(cmd) = parse_command(&resolved) {
+                                    match cmd {
+                                        Command::Circle { .. }
+                                        | Command::Arrow { .. }
+                                        | Command::Highlight { .. }
+                                        | Command::Clear => {
+                                            #[cfg(windows)]
+                                            if let Some(ov) = &self.overlay {
+                                                if matches!(cmd, Command::Clear) {
+                                                    ov.clear();
+                                                } else if let Some(item) = windfall_overlay::ink::InkItem::from_command(&cmd) {
+                                                    ov.add_ink(item);
+                                                }
+                                            }
+                                            drawn += 1;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        let _ = backend.send_tool_result(
+                            &call_id,
+                            "draw",
+                            &serde_json::json!({"drawn": drawn}),
+                        );
+                    }
+                    "task" => {
+                        let op = args["op"].as_str().unwrap_or("status");
+                        let text = args["text"].as_str().unwrap_or("");
+                        let resp = match op {
+                            "add" => {
+                                let id = self.tasks.len() as u32 + 1;
+                                self.tasks.push((id, "todo", text.to_string()));
+                                serde_json::json!({"ok": true, "id": id})
+                            }
+                            "delegate" if !text.trim().is_empty() => {
+                                let id = self.tasks.len() as u32 + 1;
+                                self.tasks.push((id, "active", text.to_string()));
+                                let sub = Box::pin(self.run(text)).await;
+                                if let Some(t) = self.tasks.iter_mut().find(|(tid, _, _)| *tid == id) {
+                                    t.1 = "done";
+                                }
+                                serde_json::json!({
+                                    "status": format!("{:?}", sub.status),
+                                    "summary": sub.summary,
+                                    "turns": sub.turns,
+                                })
+                            }
+                            "stop" => {
+                                if let Some(flag) = &self.stop {
+                                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                serde_json::json!({"stopped": true})
+                            }
+                            _ => {
+                                let list: Vec<serde_json::Value> = self
+                                    .tasks
+                                    .iter()
+                                    .map(|(id, st, txt)| serde_json::json!({"id": id, "status": st, "text": txt}))
+                                    .collect();
+                                serde_json::json!({"tasks": list})
+                            }
+                        };
+                        let _ = backend.send_tool_result(&call_id, "task", &resp);
+                    }
+                    other => {
+                        let msg = format!("unknown live tool {other}");
+                        feedback.push(msg.clone());
+                        let _ = backend.send_tool_result(
+                            &call_id,
+                            other,
+                            &serde_json::json!({"error": msg}),
+                        );
+                    }
                 },
                 LiveEvent::TranscriptIn { text, final_chunk } => {
+                    if final_chunk {
+                        if let Some(p) = &self.audio_out {
+                            p.stop();
+                        }
+                    }
+                    self.set_overlay_state(windfall_overlay::CompanionState::Listening, &text);
                     eprintln!("heard{}: {text}", if final_chunk { "" } else { " (partial)" });
                 }
-                LiveEvent::TranscriptOut { text } => eprintln!("live: {text}"),
-                LiveEvent::TurnComplete => {}
+                LiveEvent::TranscriptOut { text } => {
+                    self.set_overlay_state(windfall_overlay::CompanionState::Thinking, &text);
+                    eprintln!("live: {text}");
+                }
+                LiveEvent::AudioOut {
+                    pcm16le,
+                    sample_rate,
+                } => {
+                    if let Some(p) = &self.audio_out {
+                        p.push_pcm16(&pcm16le, sample_rate);
+                    }
+                }
+                LiveEvent::TurnComplete => {
+                    self.set_overlay_state(windfall_overlay::CompanionState::Idle, "");
+                    if let Some(f) = self.frames.frame() {
+                        self.last_frame = Some(f.clone());
+                        let _ = backend.send_frame(&f.jpeg);
+                    }
+                }
                 LiveEvent::Error(e) => {
+                    backend.close();
+                    if let Some(m) = mic.as_mut() {
+                        m.stop();
+                    }
+                    if let Some(p) = &self.audio_out {
+                        p.stop();
+                    }
                     let mut r = RunResult::new(RunStatus::Error, "the live session failed", turns);
                     r.error = Some(e);
+                    self.set_overlay_state(windfall_overlay::CompanionState::Error, &r.summary);
                     return r;
                 }
             }
         }
+        backend.close();
+        if let Some(m) = mic.as_mut() {
+            m.stop();
+        }
+        if let Some(p) = &self.audio_out {
+            p.stop();
+        }
+        self.set_overlay_state(windfall_overlay::CompanionState::Done, "live session ended");
         RunResult::new(RunStatus::Done, "live session ended", turns)
     }
 
@@ -495,24 +1155,104 @@ impl Brain {
         // Local verbs never touch the desktop.
         match &cmd {
             Command::Say { text } => {
+                #[cfg(windows)]
+                if let Some(ov) = &self.overlay {
+                    ov.say(text);
+                }
                 eprintln!("say: {text}");
                 return (None, false);
             }
             Command::Note { text } => {
+                if !self.notes.contains(text) {
+                    self.notes.push(text.clone());
+                }
+                if let Some(app) = &self.app_name {
+                    let store = windfall_core::notes::AppNotes::open();
+                    if store.add(app, text).is_ok() {
+                        let _ = store.save();
+                    }
+                }
                 eprintln!("note: {text}");
                 return (None, false);
             }
             Command::TaskAdd { text } => {
-                eprintln!("task add: {text}");
+                let id = self.tasks.len() as u32 + 1;
+                self.tasks.push((id, "todo", text.clone()));
+                eprintln!("task add #{id}: {text}");
                 return (None, false);
             }
-            Command::TaskActivate { id } | Command::TaskDone { id } => {
-                eprintln!("task: {id}");
+            Command::TaskActivate { id } => {
+                let want = id.trim_start_matches('#');
+                for (tid, st, _) in &mut self.tasks {
+                    if tid.to_string() == want {
+                        *st = "active";
+                    } else if *st == "active" {
+                        *st = "todo";
+                    }
+                }
+                eprintln!("task activate: {id}");
+                return (None, false);
+            }
+            Command::TaskDone { id } => {
+                let want = id.trim_start_matches('#');
+                for (tid, st, _) in &mut self.tasks {
+                    if tid.to_string() == want {
+                        *st = "done";
+                    }
+                }
+                eprintln!("task done: {id}");
                 return (None, false);
             }
             Command::Done { summary } => {
                 trace_cmd(&self.trace, line, "done");
                 return (Some(summary.clone()), false);
+            }
+            Command::Point {
+                target: windfall_core::dsl::PointTarget::Described(inst),
+                ..
+            } => {
+                let Some(ptr) = self.pointer.clone() else {
+                    feedback.push(
+                        "point instruction requires model.pointer = \"dexter\" (not configured)".into(),
+                    );
+                    return (None, false);
+                };
+                if let Some(f) = self.frames.frame() {
+                    self.last_frame = Some(f);
+                }
+                let snap = self.last_frame.clone().map(|f| windfall_llm::dexter::DexterFrame {
+                    jpeg: f.jpeg,
+                    width: f.width as i32,
+                    height: f.height as i32,
+                });
+                let stop_after_press = self.executor.mode == windfall_core::Mode::DryRun;
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let ptr_fut = ptr.point(
+                    inst,
+                    move || snap.clone(),
+                    move |l| {
+                        let tx = tx.clone();
+                        async move { tx.send(l).is_ok() }
+                    },
+                    stop_after_press,
+                );
+                let point_res = ptr_fut.await;
+                let mut produced = Vec::new();
+                while let Ok(l) = rx.try_recv() {
+                    produced.push(l);
+                }
+                let mut any_failed = point_res.status == "error" || point_res.status == "impossible";
+                for subline in produced {
+                    let (d, failed) = Box::pin(self.handle_line(&subline, confirmed, feedback)).await;
+                    any_failed |= failed;
+                    if d.is_some() {
+                        return (d, any_failed);
+                    }
+                }
+                if !point_res.detail.is_empty() && any_failed {
+                    feedback.push(format!("pointer {}: {}", point_res.status, point_res.detail));
+                }
+                return (None, any_failed);
             }
             Command::Inspect { x, y, w, h } => {
                 // Crop the newest screenshot and attach the zoom as an extra
@@ -553,7 +1293,10 @@ impl Brain {
         let verdict = match assessment.verdict {
             Verdict::Allow => Verdict::Allow,
             Verdict::Confirm { reason } => {
-                if self.confirm.confirm(line, &reason, 30) {
+                self.set_overlay_state(windfall_overlay::CompanionState::Paused, &reason);
+                let approved = self.confirm.confirm(line, &reason, 30);
+                if approved {
+                    self.set_overlay_state(windfall_overlay::CompanionState::Working, line);
                     Verdict::Allow
                 } else {
                     feedback.push(format!("declined by the user: {reason}"));
@@ -566,6 +1309,39 @@ impl Brain {
         if let Verdict::Block { reason } = verdict {
             feedback.push(format!("blocked: {reason}"));
             return (None, true);
+        }
+
+        #[cfg(windows)]
+        if let Some(ov) = &self.overlay {
+            use windfall_core::dsl::PointTarget;
+            let target = match &cmd {
+                Command::Click { x, y, .. }
+                | Command::Double { x, y }
+                | Command::Move { x, y } => Some((*x, *y)),
+                Command::Point {
+                    target: PointTarget::Coords { x, y },
+                    ..
+                } => Some((*x, *y)),
+                Command::Point {
+                    target: PointTarget::Element(id),
+                    ..
+                }
+                | Command::PressElement { element: id }
+                | Command::TypeInto { element: id, .. }
+                | Command::Focus { element: id } => self
+                    .executor
+                    .elements
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .map(|e| {
+                        let c = e.rect.center();
+                        (c.x, c.y)
+                    }),
+                _ => None,
+            };
+            if let Some((tx, ty)) = target {
+                ov.fly_to(tx as f32, ty as f32);
+            }
         }
 
         let outcome = self.executor.execute(&cmd);
@@ -636,6 +1412,8 @@ pub struct LiveFrames {
     last_elements: Vec<UiaElement>,
     last_elements_at: Option<Instant>,
     last_elements_hwnd: Option<isize>,
+    last_frame_seq: Option<u64>,
+    last_elements_seq: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -652,6 +1430,8 @@ impl LiveFrames {
             last_elements: Vec::new(),
             last_elements_at: None,
             last_elements_hwnd: None,
+            last_frame_seq: None,
+            last_elements_seq: None,
         }
     }
 }
@@ -660,6 +1440,7 @@ impl LiveFrames {
 impl FrameSource for LiveFrames {
     fn frame(&mut self) -> Option<FrameSnapshot> {
         let f = self.capture.next_frame(std::time::Duration::from_secs(5))?;
+        self.last_frame_seq = Some(f.seq);
         Some(FrameSnapshot {
             jpeg: f.jpeg,
             width: f.raw.width,
@@ -671,14 +1452,17 @@ impl FrameSource for LiveFrames {
         let Some(hwnd) = self.hwnd else {
             return Vec::new();
         };
-        // Reuse the table for a moment: a full UIA walk can take hundreds of
-        // milliseconds on large apps and the brain asks once per turn.
-        if self.last_elements_hwnd == Some(hwnd)
-            && self
-                .last_elements_at
-                .map(|t| t.elapsed().as_millis() < 400)
-                .unwrap_or(false)
-        {
+        // Reuse the table for a moment or when the frame sequence has not
+        // advanced: a full UIA walk can take hundreds of milliseconds on large
+        // apps and the brain asks once per turn.
+        let same_hwnd = self.last_elements_hwnd == Some(hwnd);
+        let same_seq =
+            self.last_elements_seq.is_some() && self.last_elements_seq == self.last_frame_seq;
+        let fresh_time = self
+            .last_elements_at
+            .map(|t| t.elapsed().as_millis() < 400)
+            .unwrap_or(false);
+        if same_hwnd && (same_seq || fresh_time) {
             return self.last_elements.clone();
         }
         if let Some(uia) = &self.uia {
@@ -686,6 +1470,7 @@ impl FrameSource for LiveFrames {
                 self.last_elements = table;
                 self.last_elements_at = Some(Instant::now());
                 self.last_elements_hwnd = Some(hwnd);
+                self.last_elements_seq = self.last_frame_seq;
             }
         }
         self.last_elements.clone()
@@ -694,6 +1479,54 @@ impl FrameSource for LiveFrames {
     fn hwnd(&self) -> Option<isize> {
         self.hwnd
     }
+}
+
+/// Replace `@"target"` or `@tN` references inside a Live `act` or `draw` line with pixel coords.
+async fn resolve_live_refs(
+    line: &str,
+    refs: &HashMap<String, Found>,
+    resolver: &mut Resolver,
+    elements: &[UiaElement],
+    frame: Option<&FrameSnapshot>,
+) -> Result<String, String> {
+    if !line.contains('@') {
+        return Ok(line.to_string());
+    }
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut rest = line;
+    let frame_ref = frame.map(|f| (f.jpeg.as_slice(), f.width, f.height));
+    while let Some(idx) = rest.find('@') {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 1..];
+        if let Some(quoted) = after.strip_prefix('"') {
+            if let Some(end_q) = quoted.find('"') {
+                let target = &quoted[..end_q];
+                let found = resolver
+                    .resolve(target, elements, frame_ref)
+                    .await
+                    .ok_or_else(|| format!("target {target:?} not found on screen"))?;
+                out.push_str(&format!("{} {}", found.x, found.y));
+                rest = &quoted[end_q + 1..];
+                continue;
+            }
+        }
+        let tok_len = after
+            .find(|c: char| c.is_whitespace() || c == ')')
+            .unwrap_or(after.len());
+        let tok = &after[..tok_len];
+        if tok.starts_with('t') && tok[1..].chars().all(|c| c.is_ascii_digit()) {
+            let found = refs
+                .get(tok)
+                .ok_or_else(|| format!("unknown live element ref @{tok}"))?;
+            out.push_str(&format!("{} {}", found.x, found.y));
+            rest = &after[tok_len..];
+            continue;
+        }
+        out.push('@');
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -850,7 +1683,13 @@ mod tests {
             LiveEvent::ToolCall {
                 call_id: "t1".into(),
                 name: "act".into(),
-                args: serde_json::json!({"lines": ["click 5 5", "type \"rm -rf /\"", "done \"live ok\""]}),
+                // Blocked `rm -rf /` stops the batch fail-closed before `done "must not run"`.
+                args: serde_json::json!({"lines": ["click 5 5", "type \"rm -rf /\"", "done \"must not run\""]}),
+            },
+            LiveEvent::ToolCall {
+                call_id: "t2".into(),
+                name: "act".into(),
+                args: serde_json::json!({"lines": ["done \"live ok\""]}),
             },
         ]);
         let r = b.run_live(&mut live).await;
@@ -939,5 +1778,377 @@ mod tests {
         let r = b.run("x").await;
         assert_eq!(r.status, RunStatus::Stuck);
         assert_eq!(r.turns, 3);
+    }
+
+    #[tokio::test]
+    async fn tasks_and_notes_reach_next_turn_context() {
+        use std::sync::Mutex;
+        struct CapturePromptProvider {
+            prompts: Arc<Mutex<Vec<String>>>,
+        }
+        impl ModelProvider for CapturePromptProvider {
+            fn name(&self) -> &str {
+                "capture:prompt"
+            }
+            fn stream<'a>(
+                &'a self,
+                request: ChatRequest,
+            ) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::provider::ProviderError>> {
+                let turn = {
+                    let mut g = self.prompts.lock().unwrap();
+                    let user_msg = request.messages.last().map(|m| m.content.clone()).unwrap_or_default();
+                    g.push(user_msg);
+                    g.len()
+                };
+                let reply = if turn == 1 {
+                    "task add \"open settings\"\ntask activate 1\nnote \"prefer dark mode\"\n".to_string()
+                } else {
+                    "task done 1\ndone \"ok\"\n".to_string()
+                };
+                Box::pin(futures_util::stream::once(async move { Ok(reply) }))
+            }
+        }
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let mut b = Brain::new(
+            Arc::new(CapturePromptProvider {
+                prompts: prompts.clone(),
+            }),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(NoFrames),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        );
+        let r = b.run("organize workflow").await;
+        assert_eq!(r.status, RunStatus::Done);
+        let seen = prompts.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].contains("#1 [active] open settings"), "turn 2 missing task: {}", seen[1]);
+        assert!(seen[1].contains("prefer dark mode"), "turn 2 missing note: {}", seen[1]);
+    }
+
+    #[tokio::test]
+    async fn decider_verifies_done_and_retries_when_unverified() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct FlippingDecider(AtomicUsize);
+        impl Decider for FlippingDecider {
+            fn name(&self) -> &str {
+                "flip"
+            }
+            fn decide<'a>(
+                &'a self,
+                questions: &'a [Question],
+                _text: &'a str,
+                _images: &'a [ImageAttachment],
+                _state: Option<&'a serde_json::Value>,
+            ) -> windfall_llm::decide::DecideFuture<'a> {
+                Box::pin(async move {
+                    let call = self.0.fetch_add(1, Ordering::SeqCst);
+                    let p = if call == 0 { 0.1 } else { 0.95 };
+                    Ok(vec![windfall_llm::Answer {
+                        name: questions[0].name.clone(),
+                        kind: questions[0].kind.clone(),
+                        probability: Some(p),
+                        choice: None,
+                        score: None,
+                        probabilities: None,
+                        confidence: Some(1.0),
+                        backend: "flip".into(),
+                        latency_ms: 1.0,
+                    }])
+                })
+            }
+        }
+        let provider = MockProvider::multi_turn(
+            "mock:x",
+            vec![
+                MockProvider::text_pieces("done \"early\"\n"),
+                MockProvider::text_pieces("done \"finished\"\n"),
+            ],
+        );
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll))
+            .with_decider(Arc::new(FlippingDecider(AtomicUsize::new(0))));
+        let r = b.run("finish job").await;
+        assert_eq!(r.status, RunStatus::Done);
+        assert!(r.verified);
+        assert_eq!(r.turns, 2);
+        assert_eq!(r.summary, "finished");
+    }
+
+    #[test]
+    fn decider_risk_scorer_uses_non_local_decider_and_falls_back() {
+        let dec = Arc::new(windfall_llm::decide::FakeDecider::with_answers(vec![
+            windfall_llm::Answer {
+                name: "risk".into(),
+                kind: windfall_llm::QuestionKind::Score { levels: 5 },
+                probability: None,
+                choice: None,
+                score: Some(3.0),
+                probabilities: None,
+                confidence: Some(1.0),
+                backend: "fake".into(),
+                latency_ms: 0.5,
+            },
+        ]));
+        let scorer = DeciderRiskScorer::new(dec, 500);
+        let ctx = GateContext {
+            platform: "windows".into(),
+            mode: Mode::Drive,
+            foreground: None,
+        };
+        let a = scorer
+            .score(&Command::Type { text: "hello".into() }, &ctx)
+            .unwrap();
+        assert!((a.risk - 0.75).abs() < 1e-6);
+        assert!(a.requires_confirmation);
+    }
+
+    #[tokio::test]
+    async fn live_six_tools_resolve_find_check_act_draw_and_task() {
+        use windfall_llm::live::{FakeLive, LiveBackend, LiveEvent};
+        struct RecordingLive {
+            inner: FakeLive,
+            results: Vec<(String, serde_json::Value)>,
+        }
+        impl LiveBackend for RecordingLive {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+            fn next_event(&mut self) -> Option<LiveEvent> {
+                self.inner.next_event()
+            }
+            fn send_tool_result(
+                &mut self,
+                call_id: &str,
+                name: &str,
+                result: &serde_json::Value,
+            ) -> Result<(), windfall_llm::ProviderError> {
+                self.results.push((name.to_string(), result.clone()));
+                let _ = call_id;
+                Ok(())
+            }
+        }
+        struct UiaFrame;
+        impl FrameSource for UiaFrame {
+            fn frame(&mut self) -> Option<FrameSnapshot> {
+                Some(FrameSnapshot {
+                    jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+                    width: 800,
+                    height: 600,
+                })
+            }
+            fn elements(&mut self) -> Vec<UiaElement> {
+                vec![UiaElement {
+                    id: 1,
+                    role: "Button".into(),
+                    name: "Search".into(),
+                    automation_id: String::new(),
+                    value: None,
+                    rect: windfall_core::types::Rect::new(100, 200, 60, 20),
+                    enabled: true,
+                    is_password: false,
+                    patterns: vec!["Invoke".into()],
+                    runtime_id: vec![],
+                    dialog: None,
+                    ancestor: None,
+                }]
+            }
+            fn hwnd(&self) -> Option<isize> {
+                None
+            }
+        }
+
+        let fake = FakeLive::new(vec![
+            LiveEvent::ToolCall {
+                call_id: "c1".into(),
+                name: "find".into(),
+                args: serde_json::json!({"target": "Search button"}),
+            },
+            LiveEvent::ToolCall {
+                call_id: "c2".into(),
+                name: "check".into(),
+                args: serde_json::json!({"question": "Is search ready?"}),
+            },
+            LiveEvent::ToolCall {
+                call_id: "c3".into(),
+                name: "draw".into(),
+                args: serde_json::json!({"lines": ["circle @\"Search\" 25"]}),
+            },
+            LiveEvent::ToolCall {
+                call_id: "c4".into(),
+                name: "task".into(),
+                args: serde_json::json!({"op": "add", "text": "open results"}),
+            },
+            LiveEvent::ToolCall {
+                call_id: "c5".into(),
+                name: "act".into(),
+                args: serde_json::json!({"lines": ["click @t1", "done \"clicked search\""]}),
+            },
+        ]);
+        let mut rec = RecordingLive {
+            inner: fake,
+            results: Vec::new(),
+        };
+        let dec = Arc::new(windfall_llm::decide::FakeDecider::predicate("check", 0.91));
+        let mut brain = Brain::new(
+            Arc::new(MockProvider::demo()),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(UiaFrame),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        )
+        .with_decider(dec);
+
+        let res = brain.run_live(&mut rec).await;
+        assert_eq!(res.status, RunStatus::Done);
+        assert_eq!(res.summary, "clicked search");
+        assert_eq!(rec.results[0].0, "find");
+        assert_eq!(rec.results[0].1["ref"], "t1");
+        assert_eq!(rec.results[1].0, "check");
+        assert_eq!(rec.results[1].1["yes"], true);
+        assert_eq!(rec.results[2].0, "draw");
+        assert_eq!(rec.results[2].1["drawn"], 1);
+        assert_eq!(rec.results[3].0, "task");
+        assert_eq!(rec.results[3].1["id"], 1);
+        assert_eq!(rec.results[4].0, "act");
+        assert_eq!(rec.results[4].1["results"][0], "click 130 210 (ok)");
+    }
+
+    #[tokio::test]
+    async fn live_duplex_streams_mic_resamples_to_backend_and_barges_in() {
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Mutex;
+        use std::time::Duration;
+        use windfall_llm::live::{LiveBackend, LiveEvent};
+        use windfall_voice::AudioPlayer;
+
+        /// Backend shaped like OpenAI Realtime: 24 kHz input, non-blocking polls.
+        type SentLog = Vec<(Vec<u8>, u32, usize)>;
+        struct DuplexLive {
+            events: VecDeque<LiveEvent>,
+            sent: Arc<Mutex<SentLog>>,
+            player: Arc<AudioPlayer>,
+            closed: bool,
+        }
+        impl LiveBackend for DuplexLive {
+            fn name(&self) -> &str {
+                "duplex:live"
+            }
+            fn next_event(&mut self) -> Option<LiveEvent> {
+                self.try_next_event()
+            }
+            fn try_next_event(&mut self) -> Option<LiveEvent> {
+                if let Some(ev) = self.events.pop_front() {
+                    return Some(ev);
+                }
+                if self.sent.lock().unwrap().len() >= 5 {
+                    self.closed = true;
+                }
+                None
+            }
+            fn is_closed(&self) -> bool {
+                self.closed
+            }
+            fn input_sample_rate(&self) -> u32 {
+                24_000
+            }
+            fn send_audio(
+                &mut self,
+                pcm16le: &[u8],
+                sample_rate: u32,
+            ) -> Result<(), windfall_llm::ProviderError> {
+                let queued_at_send = self.player.queued_samples();
+                self.sent
+                    .lock()
+                    .unwrap()
+                    .push((pcm16le.to_vec(), sample_rate, queued_at_send));
+                Ok(())
+            }
+        }
+
+        /// 16 kHz mic: 30 ms of silence, then 4 x 30 ms of loud speech
+        /// (>= 90 ms starts the VAD), then nothing more.
+        struct ScriptedMic {
+            chunks: Vec<Vec<i16>>,
+            next: AtomicUsize,
+            stopped: Arc<AtomicBool>,
+        }
+        impl MicSource for ScriptedMic {
+            fn rate(&self) -> u32 {
+                16_000
+            }
+            fn next_chunk(&self, _timeout: Duration) -> Option<Vec<i16>> {
+                let i = self.next.fetch_add(1, Ordering::SeqCst);
+                self.chunks.get(i).cloned()
+            }
+            fn stop(&mut self) {
+                self.stopped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let player = Arc::new(AudioPlayer::mock(24_000));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        // 2400 samples of agent speech (100 ms at 24 kHz) already playing.
+        let mut backend = DuplexLive {
+            events: VecDeque::from(vec![LiveEvent::AudioOut {
+                pcm16le: vec![0x11u8; 4800],
+                sample_rate: 24_000,
+            }]),
+            sent: sent.clone(),
+            player: player.clone(),
+            closed: false,
+        };
+        let mut chunks = vec![vec![0i16; 480]];
+        chunks.extend(vec![vec![10_000i16; 480]; 4]);
+        let mic = ScriptedMic {
+            chunks,
+            next: AtomicUsize::new(0),
+            stopped: stop_flag.clone(),
+        };
+        let mut brain = brain_with(MockProvider::demo(), Mode::DryRun, Box::new(DenyAll))
+            .with_audio_out(player.clone())
+            .with_mic(mic);
+
+        let res = brain.run_live(&mut backend).await;
+        assert_eq!(res.status, RunStatus::Done);
+        assert_eq!(res.summary, "live session ended");
+        assert!(
+            stop_flag.load(Ordering::SeqCst),
+            "mic must stop when the session ends"
+        );
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 5, "every mic chunk streams to the backend");
+        for (pcm, rate, _) in sent.iter() {
+            assert_eq!(*rate, 24_000);
+            // 480 samples @ 16 kHz -> 720 samples @ 24 kHz = 1440 bytes.
+            assert_eq!(pcm.len(), 1440);
+        }
+        assert!(sent[0].0.iter().all(|b| *b == 0), "silent chunk stays silent");
+        let loud: Vec<i16> = sent[1]
+            .0
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert!(
+            loud.iter().all(|s| *s == 10_000),
+            "loud chunk resampled without changing amplitude"
+        );
+        assert!(
+            sent.iter().all(|(_, _, queued)| *queued == 2400),
+            "agent playback was still queued when the user spoke"
+        );
+        assert_eq!(
+            player.queued_samples(),
+            0,
+            "barge-in clears queued agent audio"
+        );
     }
 }
