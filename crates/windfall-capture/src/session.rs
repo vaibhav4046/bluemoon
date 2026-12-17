@@ -61,6 +61,8 @@ pub struct CapturedFrame {
     pub ts_ms: u64,
     /// Whether it passed the change gate (heartbeats count as changed).
     pub changed: bool,
+    /// Monotonic emitted frame sequence number.
+    pub seq: u64,
 }
 
 /// Owns the capture thread.
@@ -204,6 +206,7 @@ fn run_loop(
     let frame_interval = std::time::Duration::from_secs_f64(1.0 / opts.fps.clamp(0.5, 60.0));
     let mut gate = ChangeGate::new(opts.change_threshold, opts.heartbeat_ms);
     let mut failures = 0u32;
+    let mut seq = 0u64;
 
     // Try WGC first; fall back to GDI when unavailable (RDP, CI, old GPUs).
     #[cfg(windows)]
@@ -222,6 +225,7 @@ fn run_loop(
                 failures += 1;
                 *last_error.lock() = Some(e.clone());
                 if failures >= 5 {
+                    seq += 1;
                     let _ = send_or_stop(
                         &tx,
                         CapturedFrame {
@@ -231,6 +235,7 @@ fn run_loop(
                             scale: 1.0,
                             ts_ms: now_ms(),
                             changed: false,
+                            seq,
                         },
                         &stop,
                     );
@@ -257,6 +262,7 @@ fn run_loop(
             let scale = f64::from(raw.width) / f64::from(tw);
             match encode_jpeg_bgra(scaled.width, scaled.height, &scaled.bgra, opts.jpeg_quality) {
                 Ok(jpeg) => {
+                    seq += 1;
                     let frame = CapturedFrame {
                         jpeg,
                         raw: scaled,
@@ -264,6 +270,7 @@ fn run_loop(
                         scale,
                         ts_ms: now_ms(),
                         changed: true,
+                        seq,
                     };
                     if !send_or_stop(&tx, frame, &stop) {
                         return; // shutdown requested or consumer gone

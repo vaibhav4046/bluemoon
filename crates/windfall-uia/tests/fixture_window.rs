@@ -11,10 +11,11 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
-    RegisterClassW, SetWindowTextW, ShowWindow, TranslateMessage, HMENU, MSG, PM_REMOVE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU,
+    HWND_BOTTOM, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TranslateMessage,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
@@ -58,6 +59,7 @@ fn pump(ms: u64) {
 
 #[test]
 fn uia_presses_the_fixture_button_without_moving_the_cursor() {
+    windfall_core::coord::init_dpi_awareness();
     // SAFETY: standard window setup; everything is destroyed at the end.
     let main = unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
@@ -70,7 +72,7 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
         };
         let _ = RegisterClassW(&wc);
         let main = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_NOACTIVATE,
             class,
             w!("Windfall fixture"),
             WS_OVERLAPPEDWINDOW,
@@ -115,8 +117,17 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
         )
         .unwrap();
         let _ = SetWindowTextW(password, w!("hunter2-secret"));
-        let _ = ShowWindow(main, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
-        let _ = ShowWindow(button, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+        let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(button, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            main,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
         main
     };
     pump(300);

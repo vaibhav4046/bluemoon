@@ -162,8 +162,9 @@ mod win {
         IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
         UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
         UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-        UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
-        UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+        UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_RuntimeIdPropertyId,
+        UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+        UIA_ValueValuePropertyId,
     };
 
     pub struct Automation {
@@ -197,23 +198,28 @@ mod win {
                     UIA_IsPasswordPropertyId,
                     UIA_IsOffscreenPropertyId,
                     UIA_ValueValuePropertyId,
+                    UIA_RuntimeIdPropertyId,
                 ] {
                     cache.AddProperty(p).map_err(com_err)?;
                 }
-                for p in [
-                    UIA_InvokePatternId,
-                    UIA_TogglePatternId,
-                    UIA_SelectionItemPatternId,
-                    UIA_ExpandCollapsePatternId,
-                    UIA_ValuePatternId,
-                ] {
-                    cache.AddPattern(p).map_err(com_err)?;
-                }
+                cache.AddPattern(UIA_ValuePatternId).map_err(com_err)?;
             }
-            // The control view condition is the pruned tree (interactive
-            // controls and landmarks), not every raw node: far fewer elements
-            // cross the process boundary.
-            let condition = unsafe { uia.ControlViewCondition().map_err(com_err)? };
+            // The control view condition AND not-offscreen prunes hidden nodes
+            // in-process before COM marshaling; fall back to ControlViewCondition
+            // if the property/and condition fails.
+            let control_view = unsafe { uia.ControlViewCondition().map_err(com_err)? };
+            let condition = unsafe {
+                let not_offscreen = uia.CreatePropertyCondition(
+                    UIA_IsOffscreenPropertyId,
+                    &windows::core::VARIANT::from(false),
+                );
+                match not_offscreen {
+                    Ok(cond) => uia
+                        .CreateAndCondition(&control_view, &cond)
+                        .unwrap_or(control_view),
+                    Err(_) => control_view,
+                }
+            };
             Ok(Self {
                 uia,
                 cache,
@@ -291,12 +297,34 @@ mod win {
         }
 
         /// The value of a plain (never password) field, from the cached
-        /// value pattern.
+        /// value pattern (no cross-process RPC).
         fn value_of(&self, el: &IUIAutomationElement) -> Option<String> {
             let vp =
                 unsafe { el.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
                     .ok()?;
-            unsafe { vp.CurrentValue() }.ok().map(|b| b.to_string())
+            unsafe { vp.CachedValue() }.ok().map(|b| b.to_string())
+        }
+
+        /// Read runtime id from the cache request first; fall back to a live
+        /// `GetRuntimeId` call only if missing/empty.
+        fn cached_runtime_id(&self, el: &IUIAutomationElement) -> Vec<i32> {
+            if let Ok(var) = unsafe { el.GetCachedPropertyValue(UIA_RuntimeIdPropertyId) } {
+                let raw = var.as_raw();
+                // SAFETY: `raw` is a valid VARIANT returned by GetCachedPropertyValue;
+                // `var` owns the SAFEARRAY and frees it on drop, so we read without destroying.
+                unsafe {
+                    if raw.Anonymous.Anonymous.vt == (0x2000 | 3) {
+                        let sa = raw.Anonymous.Anonymous.Anonymous.parray as *mut SAFEARRAY;
+                        let ids = runtime_id_from_safearray_ref(sa);
+                        if !ids.is_empty() {
+                            return ids;
+                        }
+                    }
+                }
+            }
+            unsafe { el.GetRuntimeId() }
+                .map(|sa| unsafe { runtime_id_vec(sa) })
+                .unwrap_or_default()
         }
 
         /// Which actionable patterns this one element exposes (current, not
@@ -353,16 +381,19 @@ mod win {
                 .collect();
             candidates.sort_by_key(|(_, e)| (e.rect.y, e.rect.x));
             candidates.truncate(max.min(crate::tree::MAX_ELEMENTS));
-            // ...then the expensive calls (runtime id, value) only for the kept few.
+            // ...then value (only for value-bearing controls) and cached runtime id.
             let mut raws = Vec::with_capacity(candidates.len());
             for (idx, mut raw) in candidates {
                 let el = &els[idx];
-                if !raw.is_password {
+                if !raw.is_password
+                    && matches!(
+                        raw.role.as_str(),
+                        "Edit" | "ComboBox" | "Document" | "Slider" | "Spinner"
+                    )
+                {
                     raw.value = self.value_of(el);
                 }
-                raw.runtime_id = unsafe { el.GetRuntimeId() }
-                    .map(|sa| unsafe { runtime_id_vec(sa) })
-                    .unwrap_or_default();
+                raw.runtime_id = self.cached_runtime_id(el);
                 raws.push(raw);
             }
             Ok(crate::tree::number(raws))
@@ -389,9 +420,7 @@ mod win {
                 {
                     continue;
                 }
-                let rid = unsafe { el.GetRuntimeId() }
-                    .map(|sa| unsafe { runtime_id_vec(sa) })
-                    .unwrap_or_default();
+                let rid = self.cached_runtime_id(el);
                 if rid == target.runtime_id {
                     found = Some(el.clone());
                     break;
@@ -451,8 +480,9 @@ mod win {
         }
     }
 
-    /// Read a runtime id SAFEARRAY of longs into a Vec and free the array.
-    unsafe fn runtime_id_vec(sa: *mut SAFEARRAY) -> Vec<i32> {
+    /// Read a runtime id SAFEARRAY of longs into a Vec without freeing the array
+    /// (used when a VARIANT owns the SAFEARRAY).
+    unsafe fn runtime_id_from_safearray_ref(sa: *mut SAFEARRAY) -> Vec<i32> {
         if sa.is_null() {
             return Vec::new();
         }
@@ -467,7 +497,15 @@ mod win {
             }
             let _ = SafeArrayUnaccessData(sa);
         }
-        let _ = SafeArrayDestroy(sa);
+        out
+    }
+
+    /// Read a runtime id SAFEARRAY of longs into a Vec and free the array.
+    unsafe fn runtime_id_vec(sa: *mut SAFEARRAY) -> Vec<i32> {
+        let out = runtime_id_from_safearray_ref(sa);
+        if !sa.is_null() {
+            let _ = SafeArrayDestroy(sa);
+        }
         out
     }
 
