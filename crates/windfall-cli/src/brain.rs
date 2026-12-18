@@ -333,6 +333,8 @@ pub struct Brain {
     tasks: Vec<(u32, &'static str, String)>,
     /// Session notes + saved per-app notes surfaced in context.
     notes: Vec<String>,
+    /// Reminders scheduled this session (fire in the background while the app runs).
+    timers: windfall_core::timer::TimerBoard,
     /// Optional bounded decision model for `step_done` verification and Live checks.
     decider: Option<Arc<dyn Decider>>,
     /// Optional Dexter sub-frame pointer lane (`point "description"`).
@@ -388,6 +390,7 @@ impl Brain {
             app_name: None,
             tasks: Vec::new(),
             notes: Vec::new(),
+            timers: windfall_core::timer::TimerBoard::new(),
             decider: None,
             pointer: None,
             grounder: None,
@@ -1481,6 +1484,141 @@ impl Brain {
                 trace_cmd(&self.trace, line, "done");
                 return (Some(summary.clone()), false);
             }
+            Command::Timer { ms, label } => {
+                #[cfg(windows)]
+                let overlay = self.overlay.clone();
+                let label = label.clone();
+                let ms = *ms;
+                let id = self.timers.schedule(
+                    std::time::Duration::from_millis(ms),
+                    label.clone(),
+                    move |label| {
+                        eprintln!("timer fired: {label}");
+                        #[cfg(windows)]
+                        if let Some(ov) = &overlay {
+                            ov.say(format!("Reminder: {label}"));
+                            ov.set_pill(
+                                windfall_overlay::CompanionState::Paused,
+                                format!("Reminder: {label}"),
+                            );
+                        }
+                        #[cfg(windows)]
+                        if let Ok(tts) = windfall_voice::tts::WindowsTts::start() {
+                            let _ = tts.speak_blocking(&format!("Reminder. {label}"));
+                        }
+                    },
+                );
+                let human = windfall_core::timer::describe_duration(ms);
+                eprintln!("timer #{id}: {human} -> {label}");
+                confirmed.push(format!("timer {human} ({label}) scheduled as #{id}"));
+                return (None, false);
+            }
+            Command::ClipboardCopy { text } => {
+                use windfall_core::clipboard::{ClipboardBackend, SystemClipboard};
+                match SystemClipboard.set_text(text) {
+                    Ok(()) => {
+                        let chars = text.chars().count();
+                        eprintln!("clipboard: copied {chars} chars");
+                        confirmed.push(format!("clipboard copy ({chars} chars)"));
+                    }
+                    Err(e) => feedback.push(format!("clipboard copy failed: {e}")),
+                }
+                return (None, false);
+            }
+            Command::ClipboardRead => {
+                use windfall_core::clipboard::{ClipboardBackend, SystemClipboard};
+                match SystemClipboard.get_text() {
+                    Ok(text) => {
+                        eprintln!("clipboard: read {} chars", text.chars().count());
+                        confirmed.push(format!("clipboard: {:?}", clip_text(&text, 4000)));
+                    }
+                    Err(e) => feedback.push(format!("clipboard read failed: {e}")),
+                }
+                return (None, false);
+            }
+            Command::Search { query } => {
+                let started = Instant::now();
+                match windfall_llm::websearch::search(query, 5).await {
+                    Ok(hits) => {
+                        for hit in &hits {
+                            feedback.push(hit.to_line());
+                        }
+                        eprintln!(
+                            "search {query:?}: {} results in {} ms",
+                            hits.len(),
+                            started.elapsed().as_millis()
+                        );
+                        confirmed.push(format!(
+                            "searched the web for {query:?} ({} results)",
+                            hits.len()
+                        ));
+                    }
+                    Err(e) => feedback.push(format!("search failed: {e}")),
+                }
+                return (None, false);
+            }
+            Command::Record { seconds, path } => {
+                let mode = self.executor.mode;
+                if mode == windfall_core::Mode::Guide {
+                    feedback.push("guide mode never records the screen".into());
+                    return (None, false);
+                }
+                let out = if path.trim().is_empty() {
+                    windfall_capture::record::default_clip_path()
+                } else {
+                    std::path::PathBuf::from(path)
+                };
+                if mode == windfall_core::Mode::DryRun {
+                    eprintln!("record: would record {seconds} s to {}", out.display());
+                    confirmed.push(format!("record {seconds}s to {}", out.display()));
+                    return (None, false);
+                }
+                self.set_overlay_state(
+                    windfall_overlay::CompanionState::Working,
+                    &format!("Recording {seconds} s"),
+                );
+                let secs = *seconds;
+                let target = out.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    windfall_capture::record::record_screen(
+                        target,
+                        std::time::Duration::from_secs_f64(secs),
+                        windfall_capture::record::RecordOptions::default(),
+                    )
+                })
+                .await;
+                match outcome {
+                    Ok(Ok(rep)) => {
+                        eprintln!(
+                            "recorded {} frames ({:.1} s, {} fps) to {} ({} bytes)",
+                            rep.frames,
+                            rep.seconds,
+                            rep.fps,
+                            rep.path.display(),
+                            rep.bytes
+                        );
+                        confirmed.push(format!(
+                            "recorded {} frames to {} ({} bytes)",
+                            rep.frames,
+                            rep.path.display(),
+                            rep.bytes
+                        ));
+                        self.set_overlay_state(
+                            windfall_overlay::CompanionState::Done,
+                            "Recording saved",
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        feedback.push(format!("record failed: {e}"));
+                        self.set_overlay_state(
+                            windfall_overlay::CompanionState::Error,
+                            "Recording failed",
+                        );
+                    }
+                    Err(e) => feedback.push(format!("record task failed: {e}")),
+                }
+                return (None, false);
+            }
             Command::Point {
                 target: windfall_core::dsl::PointTarget::Described(inst),
                 ..
@@ -1558,6 +1696,15 @@ impl Brain {
             }
             _ => {}
         }
+
+        // `clipboard paste` is an ordinary ctrl+v through the mode path, so
+        // dry-run plans it and background mode refuses it like any shortcut.
+        let cmd = match cmd {
+            Command::ClipboardPaste => Command::Press {
+                keys: vec!["control".into(), "v".into()],
+            },
+            other => other,
+        };
 
         // Map frame-space coordinates (e.g. 1280x720 screenshot) to exact physical
         // Windows virtual-desktop pixels (e.g. 1920x1080) before gating/executing.
@@ -1704,6 +1851,16 @@ fn trace_cmd(trace: &Option<Arc<TraceStore>>, line: &str, kind: &str) {
     if let Some(t) = trace {
         t.record("command", serde_json::json!({"line": line, "kind": kind}));
     }
+}
+
+/// Bound text that goes back into the prompt.
+fn clip_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('…');
+    out
 }
 
 /// Map screenshot frame coordinates into physical Windows virtual-desktop coordinates.

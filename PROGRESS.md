@@ -246,6 +246,24 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   `resolve_with_fallbacks`) plus working-memory `TaskBoard` (`task add` /
   `task activate` / `task done`), persistent per-app notes (`note "..."`), and
   live cursor coordinates injected into every turn of `Brain::run`.
+- [x] Local tools: timers/reminders, keyless web search, proof-clip recording,
+  clipboard (`timer`, `search`, `record`, `clipboard` DSL plus `windfall timer
+  | search | record` CLI): `windfall_core::timer::TimerBoard` fires reminders
+  that speak and update the overlay while the app runs;
+  `windfall_llm::websearch` retrieves real Bing results (DuckDuckGo fallback)
+  with a pure tested parser; `windfall_capture::record::AviWriter` writes a
+  motion-JPEG AVI with a real idx1 index; `windfall_core::clipboard` wraps the
+  Win32 clipboard behind a trait. UAT: three gaps closed (5 implemented, 74
+  partial, 1 gap).
+- [x] Release rebuild #5 (local tools): `target\release\windfall.exe`
+  SHA-256 `f3b3db7ea6159c0ff7bfbc153b982d2b1a8edf421dbafa959a41d5f923bcfddc`,
+  cross-process E2E 4/4 passed in 30.33 s against it, `target\release\windfall.msi`
+  SHA-256 `f873daa3af691c2515e3bc6ce53cad8e023e272c77ddff3266f594302f20afb4`.
+  Full gate after the feature work: 397 passed / 0 failed. Bench (`-n 10`):
+  DSL 0.008 ms, safety Tier-1 0.921 ms, risk 0.244 ms, JPEG 9.51 ms, change
+  gate 0.009 ms, input plan 0.0013 ms, live capture 21.5 fps / 46.5 ms, UIA
+  2094.0 ms / 150 elements (a second run read 1969.4 ms; the foreground app,
+  not the code, dominates that row).
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

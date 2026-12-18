@@ -313,6 +313,15 @@ pub fn match_instant(
         _ => {}
     }
 
+    // ---- timers, reminders and proof clips ----
+    if let Some((ms, label)) = timer_phrase(&t) {
+        let label = label.replace('"', "'");
+        return Some(vec![format!("timer {ms}ms \"{label}\"")]);
+    }
+    if let Some(seconds) = record_phrase(&t) {
+        return Some(vec![format!("record {seconds}")]);
+    }
+
     // ---- instant web search (only short direct lookup queries, never multi-step tasks) ----
     for (prefix, base_url) in [
         ("search google for ", "https://www.google.com/search?q="),
@@ -468,6 +477,83 @@ fn parse_notches(s: &str) -> Option<i32> {
         s.split_whitespace().next()?.parse().ok()?
     };
     Some(n.clamp(1, 30))
+}
+
+/// Milliseconds from leading spoken words like "5 minutes 30 seconds".
+/// Returns the duration and how many words it consumed.
+fn spoken_duration(words: &[&str]) -> Option<(u64, usize)> {
+    let mut ms = 0u64;
+    let mut used = 0;
+    while used + 1 < words.len() {
+        let Ok(n) = words[used].parse::<u64>() else {
+            break;
+        };
+        let scale = match words[used + 1].to_ascii_lowercase().as_str() {
+            "ms" | "millisecond" | "milliseconds" => 1,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000,
+            _ => break,
+        };
+        ms += n * scale;
+        used += 2;
+    }
+    if used == 0 || ms == 0 {
+        None
+    } else {
+        Some((ms, used))
+    }
+}
+
+/// "set a timer for 5 minutes", "remind me in 90 seconds to stretch".
+fn timer_phrase(t: &str) -> Option<(u64, String)> {
+    for prefix in [
+        "set a timer for ",
+        "set timer for ",
+        "set a timer ",
+        "set timer ",
+        "timer for ",
+        "timer ",
+        "remind me in ",
+        "remind me ",
+        "reminder in ",
+        "reminder ",
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let (ms, used) = spoken_duration(&words)?;
+            let label = words[used..].join(" ");
+            let label = label.trim().trim_start_matches("to ").trim();
+            return Some((
+                ms,
+                if label.is_empty() {
+                    "timer".to_string()
+                } else {
+                    label.to_string()
+                },
+            ));
+        }
+    }
+    None
+}
+
+/// "record my screen for 3 seconds", "record 5 seconds".
+fn record_phrase(t: &str) -> Option<u64> {
+    for prefix in [
+        "record my screen for ",
+        "record the screen for ",
+        "record screen for ",
+        "screen record for ",
+        "record for ",
+        "record ",
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let (ms, _) = spoken_duration(&words)?;
+            return Some(((ms as f64 / 1000.0).round().max(1.0)) as u64);
+        }
+    }
+    None
 }
 
 /// Compact JSON view of a matched plan, for the trace.
@@ -628,6 +714,39 @@ mod tests {
             match_instant("switch to the window", &ctx(), &mut st, 0).unwrap(),
             vec!["window switch"]
         );
+    }
+
+    #[test]
+    fn timer_phrases_map_to_timer_commands() {
+        let mut st = InstantState::default();
+        assert_eq!(
+            match_instant("set a timer for 5 minutes", &ctx(), &mut st, 0).unwrap(),
+            vec!["timer 300000ms \"timer\""]
+        );
+        assert_eq!(
+            match_instant("remind me in 90 seconds to stretch", &ctx(), &mut st, 0).unwrap(),
+            vec!["timer 90000ms \"stretch\""]
+        );
+        assert_eq!(
+            match_instant("timer 1 hour 30 minutes", &ctx(), &mut st, 0).unwrap(),
+            vec!["timer 5400000ms \"timer\""]
+        );
+        assert!(match_instant("remind me to call mom", &ctx(), &mut st, 0).is_none());
+        assert!(match_instant("timer", &ctx(), &mut st, 0).is_none());
+    }
+
+    #[test]
+    fn record_phrases_map_to_record_commands() {
+        let mut st = InstantState::default();
+        assert_eq!(
+            match_instant("record my screen for 3 seconds", &ctx(), &mut st, 0).unwrap(),
+            vec!["record 3"]
+        );
+        assert_eq!(
+            match_instant("record 5 seconds", &ctx(), &mut st, 0).unwrap(),
+            vec!["record 5"]
+        );
+        assert!(match_instant("record", &ctx(), &mut st, 0).is_none());
     }
 
     #[test]

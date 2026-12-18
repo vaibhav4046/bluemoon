@@ -2566,6 +2566,7 @@ dependencies = [
  "crossbeam-channel",
  "parking_lot",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "windfall-core",

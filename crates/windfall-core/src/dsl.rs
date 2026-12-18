@@ -14,6 +14,8 @@
 //! hold mouse [left|right|middle] | release mouse
 //! inspect X Y W H     say "short spoken reply"                done "summary"
 //! task add "..." | task activate ID | task done ID | note "..."
+//! timer 5m ["label"]  search "query"  record SECONDS ["file.avi"]
+//! clipboard copy "text" | clipboard paste | clipboard read
 //! press #N            type #N "text"      focus #N
 //! open "Safari"       open "Downloads"
 //! point X Y ["label"] | point #N ["label"] | point "description"
@@ -163,6 +165,29 @@ pub enum Command {
     },
     Note {
         text: String,
+    },
+    // ---- local tools ----
+    /// Fire a reminder after `ms` while Windfall runs.
+    Timer {
+        ms: u64,
+        label: String,
+    },
+    /// Put text on the Windows clipboard.
+    ClipboardCopy {
+        text: String,
+    },
+    /// Type whatever is on the clipboard (goes through the normal mode path).
+    ClipboardPaste,
+    /// Read the clipboard into the conversation.
+    ClipboardRead,
+    /// Web search through the built-in retrieval tool.
+    Search {
+        query: String,
+    },
+    /// Record the screen to a motion-JPEG AVI.
+    Record {
+        seconds: f64,
+        path: String,
     },
     // ---- accessibility elements (#N) ----
     PressElement {
@@ -532,6 +557,61 @@ pub fn parse_command(line: &str) -> Result<Command, DslError> {
             need(args, 1, "note", "\"text\"")?;
             Command::Note { text: rest(args) }
         }
+        "timer" | "remind" => {
+            need(args, 1, "timer", "DURATION [\"label\"]")?;
+            let ms = crate::timer::parse_duration(&args[0].text)
+                .map_err(|what| DslError::BadArg { cmd: "timer", what })?;
+            let label = rest(&args[1..]);
+            Command::Timer {
+                ms,
+                label: if label.is_empty() {
+                    "timer".to_string()
+                } else {
+                    label
+                },
+            }
+        }
+        "clipboard" => {
+            need(args, 1, "clipboard", "copy \"text\" | paste | read")?;
+            match args[0].text.to_ascii_lowercase().as_str() {
+                "copy" | "set" => {
+                    let text = rest(&args[1..]);
+                    if text.is_empty() {
+                        return Err(DslError::Args {
+                            cmd: "clipboard",
+                            expected: "copy \"text\"",
+                        });
+                    }
+                    Command::ClipboardCopy { text }
+                }
+                "paste" => Command::ClipboardPaste,
+                "read" | "get" => Command::ClipboardRead,
+                other => {
+                    return Err(DslError::BadArg {
+                        cmd: "clipboard",
+                        what: format!("unknown subcommand {other:?}"),
+                    })
+                }
+            }
+        }
+        "search" | "websearch" => {
+            need(args, 1, "search", "\"query\"")?;
+            Command::Search { query: rest(args) }
+        }
+        "record" => {
+            need(args, 1, "record", "SECONDS [\"file.avi\"]")?;
+            let seconds = args[0].number("record")?;
+            if !(0.5..=600.0).contains(&seconds) {
+                return Err(DslError::BadArg {
+                    cmd: "record",
+                    what: "seconds must be between 0.5 and 600".into(),
+                });
+            }
+            Command::Record {
+                seconds,
+                path: rest(&args[1..]),
+            }
+        }
         "focus" => {
             need(args, 1, "focus", "#N")?;
             match element_arg!(&args[0]) {
@@ -761,6 +841,64 @@ mod tests {
         assert!(matches!(
             parse_command("press #x"),
             Err(DslError::BadElement(_))
+        ));
+    }
+
+    #[test]
+    fn parses_local_tool_commands() {
+        assert_eq!(
+            parse_command("timer 5m \"tea\""),
+            Ok(Command::Timer {
+                ms: 300_000,
+                label: "tea".into()
+            })
+        );
+        assert_eq!(
+            parse_command("remind 90s"),
+            Ok(Command::Timer {
+                ms: 90_000,
+                label: "timer".into()
+            })
+        );
+        assert_eq!(
+            parse_command("clipboard copy hello world"),
+            Ok(Command::ClipboardCopy {
+                text: "hello world".into()
+            })
+        );
+        assert_eq!(
+            parse_command("clipboard paste"),
+            Ok(Command::ClipboardPaste)
+        );
+        assert_eq!(parse_command("clipboard read"), Ok(Command::ClipboardRead));
+        assert_eq!(
+            parse_command("search \"rust avi writer\""),
+            Ok(Command::Search {
+                query: "rust avi writer".into()
+            })
+        );
+        assert_eq!(
+            parse_command("record 3 \"proof.avi\""),
+            Ok(Command::Record {
+                seconds: 3.0,
+                path: "proof.avi".into()
+            })
+        );
+        assert!(matches!(
+            parse_command("timer soon"),
+            Err(DslError::BadArg { .. })
+        ));
+        assert!(matches!(
+            parse_command("record 0"),
+            Err(DslError::BadArg { .. })
+        ));
+        assert!(matches!(
+            parse_command("clipboard"),
+            Err(DslError::Args { .. })
+        ));
+        assert!(matches!(
+            parse_command("clipboard copy"),
+            Err(DslError::Args { .. })
         ));
     }
 

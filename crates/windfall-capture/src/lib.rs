@@ -2,6 +2,7 @@
 //! masking and a GDI fallback.
 
 pub mod display;
+pub mod record;
 pub mod session;
 
 #[cfg(windows)]

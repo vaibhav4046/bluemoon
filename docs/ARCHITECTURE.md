@@ -147,6 +147,24 @@ entry shipped in `windfall.example.toml` (`PRESET 5`, loopback
 `headroom-ai` was not installed on the build machine and a live proxy
 round-trip was not verified.
 
+## Local tools (`timer`, `search`, `record`, `clipboard`)
+
+Four commands run in the brain instead of the input executor, because they do
+not move the pointer:
+
+- `timer 5m "tea"` schedules a callback on `windfall_core::timer::TimerBoard`
+  (one sleeping thread per reminder). While the process runs, the callback
+  speaks the label with the offline voice and updates the companion overlay.
+- `search "query"` calls `windfall_llm::websearch` (Bing HTML first,
+  DuckDuckGo fallback, both keyless) and feeds titled URLs and snippets back
+  to the model for fact-checking.
+- `record 3` drives a normal `CaptureSession` through
+  `windfall_capture::record` into a motion-JPEG AVI with a real idx1 index.
+- `clipboard copy "text"` and `clipboard read` use
+  `windfall_core::clipboard` (Win32 clipboard behind a trait with a memory
+  test double). `clipboard paste` is rewritten to `press control+v`, so it is
+  planned in dry-run and refused in background mode like any shortcut.
+
 ## Threads
 
 | Thread | Owns | Talks via |
@@ -157,6 +175,7 @@ round-trip was not verified.
 | `windfall-hooks` | WH_KEYBOARD_LL / WH_MOUSE_LL + message pump | shared atomics |
 | `windfall-overlay` | layered window, Direct2D, message pump | shared ink + WM_APP |
 | `windfall-mic` | WASAPI stream | audio chunk channel |
+| timer threads | one sleeping thread per reminder | callback |
 | live desktop | `LocalDesktop` live task thread + mic/audio pumps | events broadcast + steering channel |
 | task threads (MCP) | one Brain run each | task table + chat log |
 

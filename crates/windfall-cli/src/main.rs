@@ -47,6 +47,12 @@ enum Cmd {
     Init,
     /// Speak a sentence with the offline Windows voice (no network, no key)
     Say(SayArgs),
+    /// Set a reminder that waits, then prints and speaks it
+    Timer(TimerArgs),
+    /// Web search and print the top results
+    Search(SearchArgs),
+    /// Record the screen for a few seconds into a motion-JPEG AVI
+    Record(RecordArgs),
     /// Start the single-instance system tray daemon (dashboard + optional companion overlay)
     Tray(TrayArgs),
     /// Register Windfall MCP into any installed AI app (Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode)
@@ -235,6 +241,32 @@ struct VoiceArgs {
 }
 
 #[derive(clap::Args)]
+struct TimerArgs {
+    /// How long to wait: 90s, 5m, 1h30m
+    duration: String,
+    /// What to remind you about
+    label: Vec<String>,
+}
+
+#[derive(clap::Args)]
+struct SearchArgs {
+    /// What to search for
+    query: Vec<String>,
+    /// How many results to show
+    #[arg(short = 'n', long, default_value_t = 5)]
+    limit: usize,
+}
+
+#[derive(clap::Args)]
+struct RecordArgs {
+    /// Seconds to record (0.5 to 600)
+    seconds: f64,
+    /// Output file (default: Videos\windfall-clip-<stamp>.avi)
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
+}
+
+#[derive(clap::Args)]
 struct RunArgs {
     /// What to do, in plain words
     task: String,
@@ -348,6 +380,9 @@ fn main() {
                 Cmd::Notes(args) => Box::pin(async move { notes(args) }),
                 Cmd::Replay(args) => Box::pin(async move { replay(args) }),
                 Cmd::Say(args) => Box::pin(async move { say(args) }),
+                Cmd::Timer(args) => Box::pin(async move { timer(args).await }),
+                Cmd::Search(args) => Box::pin(async move { search(args).await }),
+                Cmd::Record(args) => Box::pin(async move { record(args).await }),
                 Cmd::Init => Box::pin(async move { init(config) }),
                 Cmd::Connect(args) => Box::pin(async move { connect_cmd(args) }),
                 Cmd::Discover(args) => Box::pin(async move { discover_cmd(args) }),
@@ -728,6 +763,99 @@ fn say(args: SayArgs) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("speech: {e}");
+            1
+        }
+    }
+}
+
+/// `windfall timer 5m "tea"`: wait, then print and speak the reminder.
+async fn timer(args: TimerArgs) -> i32 {
+    let ms = match windfall_core::timer::parse_duration(&args.duration) {
+        Ok(ms) => ms,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let label = if args.label.is_empty() {
+        "timer".to_string()
+    } else {
+        args.label.join(" ")
+    };
+    println!(
+        "timer set: {} ({label})",
+        windfall_core::timer::describe_duration(ms)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    println!("timer done: {label}");
+    match windfall_voice::tts::WindowsTts::start() {
+        Ok(tts) => {
+            if let Err(e) = tts.speak_blocking(&format!("Reminder. {label}")) {
+                eprintln!("speech: {e}");
+            }
+        }
+        Err(e) => eprintln!("speech: {e}"),
+    }
+    0
+}
+
+/// `windfall search "query"`: real web results, printed.
+async fn search(args: SearchArgs) -> i32 {
+    let query = args.query.join(" ");
+    if query.trim().is_empty() {
+        eprintln!("usage: windfall search \"query\"");
+        return 2;
+    }
+    match windfall_llm::websearch::search(&query, args.limit.clamp(1, 20)).await {
+        Ok(hits) => {
+            for (i, hit) in hits.iter().enumerate() {
+                println!("{}. {}", i + 1, hit.title);
+                println!("   {}", hit.url);
+                if !hit.snippet.is_empty() {
+                    println!("   {}", hit.snippet);
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("search failed: {e}");
+            1
+        }
+    }
+}
+
+/// `windfall record 3`: a proof clip of the screen as a motion-JPEG AVI.
+async fn record(args: RecordArgs) -> i32 {
+    let path = args
+        .out
+        .unwrap_or_else(windfall_capture::record::default_clip_path);
+    let seconds = args.seconds;
+    let outcome = tokio::task::spawn_blocking(move || {
+        windfall_capture::record::record_screen(
+            path,
+            std::time::Duration::from_secs_f64(seconds),
+            windfall_capture::record::RecordOptions::default(),
+        )
+    })
+    .await;
+    match outcome {
+        Ok(Ok(rep)) => {
+            println!(
+                "recorded {} frames ({:.1} s, {} fps) to {} ({} bytes)",
+                rep.frames,
+                rep.seconds,
+                rep.fps,
+                rep.path.display(),
+                rep.bytes
+            );
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("record failed: {e}");
+            1
+        }
+        Err(e) => {
+            eprintln!("record task failed: {e}");
             1
         }
     }

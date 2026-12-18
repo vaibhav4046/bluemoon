@@ -117,6 +117,19 @@ These phrases are answered locally by the built-in fast path before any planner 
 | open notepad, open chrome, open example.com | `open "..."` (apps, folders, bare domains, `mailto:`) |
 | pause the music, next track, previous track, stop media | media transport keys |
 | switch to chrome, put notepad on the left, maximize it, close it | real Win32 window move / arrange / close (close is confirm-gated) |
+| set a timer for 5 minutes, remind me in 90 seconds to stretch | `timer ...` (fires while Windfall runs) |
+| record my screen for 3 seconds | `record 3` proof clip |
+
+## Local tools
+
+These commands need no model and no key, and they work in every mode:
+
+| Command | What it does |
+|---|---|
+| `timer 5m "tea"` | reminder that fires while Windfall runs: speaks the label and shows it in the companion overlay |
+| `search "query"` | real keyless web search (Bing HTML, DuckDuckGo fallback); titled URLs and snippets come back to the model as feedback, or print with `windfall search` |
+| `record 3 ["clip.avi"]` | records the screen into a motion-JPEG AVI proof clip (also `windfall record 3 --out clip.avi`) |
+| `clipboard copy "text"`, `clipboard paste`, `clipboard read` | text clipboard round trip; paste goes through the normal mode path |
 
 ## Bring your own model
 
@@ -166,16 +179,16 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.007 ms |
-| Safety Tier-1 (3 commands) | 1.116 ms |
-| Risk heuristic (1 command) | 0.240 ms |
-| JPEG encode 1280x720 | 9.78 ms |
-| Change gate (thumb + diff) | 0.008 ms |
-| Input plan (click) | 0.0012 ms |
-| Live capture (full screen) | 11.8 fps, 84.6 ms/frame |
-| UIA tree (foreground window) | 857.1 ms, 130 elements |
+| DSL assemble + parse (5 lines) | 0.008 ms |
+| Safety Tier-1 (3 commands) | 0.921 ms |
+| Risk heuristic (1 command) | 0.244 ms |
+| JPEG encode 1280x720 | 9.51 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0013 ms |
+| Live capture (full screen) | 21.5 fps, 46.5 ms/frame |
+| UIA tree (foreground window) | 2094.0 ms, 150 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture read 5.2 fps in an earlier run, 27.0 fps the day before and 20.0 fps in the previous build; the UIA walk read 110.5 ms against a 14-element window in the earlier run and 857.1 ms against this 130-element one. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 27.0 fps across runs (21.5 fps here); the UIA walk read 110.5 ms against a 14-element window earlier, 857.1 ms against a 130-element one in the previous build, and 2094.0 ms against this 150-element one. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 
@@ -225,7 +238,7 @@ windfall connect --all                  # register with every detected AI app on
 - [Benchmarks](docs/BENCHMARKS.md): measured numbers and methodology.
 - [Saving tokens](docs/TOKEN_SAVING.md): built-in savers and the optional Headroom preset.
 - [Design system](docs/DESIGN_SYSTEM.md): Canopy Glass tokens, themes and accessibility.
-- [Use-case UAT matrix](docs/USE_CASE_UAT.md): honest status of 80 real use cases (5 implemented, 71 partial, 4 gaps).
+- [Use-case UAT matrix](docs/USE_CASE_UAT.md): honest status of 80 real use cases (5 implemented, 74 partial, 1 gap).
 - [Demo script](docs/DEMO.md): the 20-second pitch.
 - [Progress](PROGRESS.md): what is done and every known limitation.
 - [Security policy](SECURITY.md) and [Contributing](CONTRIBUTING.md).
@@ -242,7 +255,7 @@ windfall connect --all                  # register with every detected AI app on
 
 **Is Headroom integrated?** As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.
 
-**Why is the use-case matrix mostly partial?** Many tasks are reachable through generic primitives (planner, safety gate, executor, UIA, SendInput) but lack app-specific automation and a dedicated test. The [UAT matrix](docs/USE_CASE_UAT.md) marks every row honestly; gaps are camera/gesture input, timers/reminders/calendar, live fact-check/web search, and screen recording.
+**Why is the use-case matrix mostly partial?** Many tasks are reachable through generic primitives (planner, safety gate, executor, UIA, SendInput) but lack app-specific automation and a dedicated test. The [UAT matrix](docs/USE_CASE_UAT.md) marks every row honestly; the remaining gap is camera/gesture input, while timers/reminders, live web search and screen recording now have real primitives.
 
 **Windows only?** Yes. Windfall targets Windows 10/11 x64 and uses Windows-only APIs throughout.
 

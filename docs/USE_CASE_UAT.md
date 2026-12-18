@@ -13,7 +13,7 @@ Status vocabulary:
   with no app-specific automation and no test for that use case.
 - **gap** - a required primitive is missing entirely; the task cannot be done.
 
-Summary: **5 implemented, 71 partial, 4 gap** out of 80.
+Summary: **5 implemented, 74 partial, 1 gap** out of 80.
 
 ---
 
@@ -28,7 +28,7 @@ Summary: **5 implemented, 71 partial, 4 gap** out of 80.
 | 5 | Full voice control with limited mobility | partial | Full-duplex live voice with mic pump and barge-in (`crates/windfall-cli/src/brain.rs::pump_mic`, `crates/windfall-llm/src/live.rs`), STT/TTS, Drive mode and the safety gate. Live desktop (`crates/windfall-cli/src/desktop.rs::LocalDesktop`) adds background task threads, steering (`POST /api/steer`, test `mid_task_steering_reaches_brain_turn_context`), adaptive escalation, and the embedded Companion UI (`crates/windfall-mcp/src/dashboard.rs`). No app-specific browse/message automation. |
 | 6 | Gesture/snap triggers via camera/screen | gap | No camera capture and no gesture recognition anywhere in `crates/`; WGC captures the screen only. |
 | 7 | Music/media: playlist, pause, skip, volume, DJ | partial | Volume/mute and media transport keys (playpause, nexttrack, prevtrack, stopmedia) are mapped in `crates/windfall-input/src/keys.rs`; instant phrases ("pause the music", "next track") map to them. No playlist or DJ automation. |
-| 8 | Timers, reminders, calendar check/reschedule | gap | No timer, reminder or calendar module; only generic open/type primitives. |
+| 8 | Timers, reminders, calendar check/reschedule | partial | `timer DURATION ["label"]` DSL and `windfall timer 5m "tea"` CLI schedule reminders on `windfall_core::timer::TimerBoard`; they fire in the background while Windfall runs, speak the label and show it in the companion overlay. Calendar check/reschedule is still generic app control. Tests: `timer::tests::{parses_common_durations, timer_fires_after_the_delay, timers_run_independently}`, `dsl::tests::parses_local_tool_commands`, `instant::tests::timer_phrases_map_to_timer_commands`. |
 
 ## B. Inbox, messages, calendar
 
@@ -57,7 +57,7 @@ email/calendar/messaging connector or app-specific automation, and no test.
 | 20 | Maps/elevation research -> screenshot -> email | partial | Screenshot yes; attaching to email no. |
 | 21 | Form filling from your own data, stop at login/CAPTCHA/payment | partial | Generic typing plus the safety gate; no CAPTCHA/login solving (by design, see §6). |
 | 22 | Long-video search: find moment, pause, timecode | partial | Generic player control (`press space`) and frames; no video understanding or timecode index. |
-| 23 | Live fact-check overlay while watching | gap | No web search/retrieval tool in `crates/`; the overlay can display text but there is nothing to check facts against. |
+| 23 | Live fact-check overlay while watching | partial | `search "query"` DSL and `windfall search "query"` run a real keyless web search (Bing HTML, DuckDuckGo fallback) and return titled URLs + snippets as feedback for the model (`crates/windfall-llm/src/websearch.rs`; parsers unit-tested, a live query verified on 18 Dec 2026). The always-on overlay loop that checks facts while a video plays is still missing. |
 | 24 | Tutorial companion: pause, answer step questions | partial | Generic video control plus model answers; no companion loop. |
 | 25 | Game companion/guide | partial | Generic clicks/keys; no game-specific logic. |
 
@@ -96,7 +96,7 @@ email/calendar/messaging connector or app-specific automation, and no test.
 | 44 | Frame.io review with timestamped comments | partial | Generic app control. |
 | 45 | Best clip moment, trim, caption, thumbnail, draft post | partial | Generic app control; no media analysis. |
 | 46 | Guitar/music apps, DJ set, playlist curation | partial | Volume and media transport keys (`keys.rs`); no DJ/playlist code. |
-| 47 | Screen-record a 3-second proof clip and attach | gap | No screen recording or video encoding code in `crates/` (WGC captures still frames; there is no encoder). |
+| 47 | Screen-record a 3-second proof clip and attach | partial | `record SECONDS ["file.avi"]` DSL and `windfall record 3` CLI capture the desktop through the normal capture session into a motion-JPEG AVI (`crates/windfall-capture/src/record.rs`: in-memory AVI writer with a real idx1 index, unit-tested `avi_round_trips_its_own_index`; a live 2.2 s / 9-frame 1280x720 clip was recorded and every frame decoded as JPEG on 18 Dec 2026). Attaching the clip to a message is still generic app work. |
 | 48 | Live annotation for streamers/teachers | partial | Overlay ink exists, but the overlay window is `EXCLUDEFROMCAPTURE`, so it is not composited into a stream or recording. |
 
 ## G. Coding, building, agent-driving-agent
@@ -147,10 +147,10 @@ email/calendar/messaging connector or app-specific automation, and no test.
 
 | # | Use case | Status | Evidence / what is missing |
 |---|----------|--------|----------------------------|
-| 73 | Provenant demos: drive browser/terminal, record proof clips | partial | Browser/terminal open + generic control; proof clip recording is a gap (#47). |
+| 73 | Provenant demos: drive browser/terminal, record proof clips | partial | Browser/terminal open + generic control, plus real proof-clip recording (`record`, see #47); attaching the clip is generic app work. |
 | 74 | CV tailoring workspace: JD + CV side by side, highlight gaps, draft bullets | partial | Side-by-side is reachable with two real Win32 `window left|right "App"` commands (`crates/windfall-core/src/winlist.rs::arrange`, E2E `window_control_arranges_the_fixture`), and gap highlighting via overlay ink; no CV-specific tailoring flow. |
 | 75 | Portfolio/LinkedIn updates drafted live, approve before posting | partial | Generic app control; no posting automation (human posts). |
-| 76 | Hackathon builds: voice-drive design tools, video edit, Devpost draft | partial | Generic design-tool control; video editing is a gap (#43/#47). |
+| 76 | Hackathon builds: voice-drive design tools, video edit, Devpost draft | partial | Generic design-tool control and proof-clip recording (`record`); real video editing is still missing (#43). |
 | 77 | COMP exam revision companion, past-paper walkthroughs point-only | partial | Guide mode point-only is implemented and tested; the companion loop is not. |
 | 78 | Job-search admin: tracker, deadline calendar, draft follow-ups | partial | Notes + generic apps; no calendar or tracker integration. |
 | 79 | Refund/bank evidence packs, never type banking secrets | partial | Screenshot capture works; no batch folder organisation. Password fields are never read (`crates/windfall-uia/src/tree.rs`), Private one-app mode masks everything outside the selected app to black before frames leave the capture session (`mask_outside_rects`, test `mask_outside_keeps_only_private_app_pixels`), and risky actions go through the confirm gate, but there is no explicit bank-secret policy. |

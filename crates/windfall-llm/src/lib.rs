@@ -27,6 +27,7 @@ pub mod provider;
 pub mod redact;
 pub mod registry;
 pub mod sse;
+pub mod websearch;
 
 pub use decide::{Answer, Decider, Question, QuestionKind};
 pub use provider::{ChatRequest, ImageAttachment, Message, ModelProvider, ProviderError, Role};
