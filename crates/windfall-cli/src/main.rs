@@ -686,10 +686,7 @@ fn status_word(s: RunStatus) -> &'static str {
 fn speak_outcome(status: RunStatus, summary: &str, error: Option<&str>) {
     let sentence = match status {
         RunStatus::Done => format!("Done. {summary}"),
-        RunStatus::Error => format!(
-            "Something went wrong. {}",
-            error.unwrap_or(summary)
-        ),
+        RunStatus::Error => format!("Something went wrong. {}", error.unwrap_or(summary)),
         RunStatus::Stopped => "Stopped.".to_string(),
         _ => format!("{}: {summary}", status_word(status)),
     };
@@ -800,10 +797,13 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
     println!("listening... speak now (up to {} s)", args.max_seconds);
     let rate = mic.rate();
     let mut vad = EnergyVad::new(rate);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(args.max_seconds.max(1));
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(args.max_seconds.max(1));
     let mut utterance: Vec<i16> = Vec::new();
     while std::time::Instant::now() < deadline {
-        let Some(chunk) = mic.next_chunk(std::time::Duration::from_millis(500)) else { continue };
+        let Some(chunk) = mic.next_chunk(std::time::Duration::from_millis(500)) else {
+            continue;
+        };
         match vad.push(&chunk) {
             VadEvent::Start => {}
             VadEvent::Speech(u) => utterance = u,
@@ -823,7 +823,10 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
         eprintln!("heard nothing");
         return 1;
     }
-    println!("transcribing {} ms of audio...", utterance.len() * 1000 / rate.max(1) as usize);
+    println!(
+        "transcribing {} ms of audio...",
+        utterance.len() * 1000 / rate.max(1) as usize
+    );
     let transcript = match stt.transcribe(&utterance, rate).await {
         Ok(t) => t,
         Err(e) => {
@@ -926,13 +929,25 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
             } else {
                 println!(
                     "Windows native offline SAPI STT: {}",
-                    native.as_deref().unwrap_or("not installed (install a Windows Speech pack)")
+                    native
+                        .as_deref()
+                        .unwrap_or("not installed (install a Windows Speech pack)")
                 );
                 println!("Windows offline SAPI TTS voices: {}", voices.len());
-                println!("\nPinned Freefall ONNX Speech Models ({}):", local_speech::models_root().display());
+                println!(
+                    "\nPinned Freefall ONNX Speech Models ({}):",
+                    local_speech::models_root().display()
+                );
                 for m in models {
-                    let st = if m.installed { "installed" } else { "not installed" };
-                    println!("  {:<20} {:>6.0} MB  [{}]  {}", m.spec, m.total_mb, st, m.kind);
+                    let st = if m.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    };
+                    println!(
+                        "  {:<20} {:>6.0} MB  [{}]  {}",
+                        m.spec, m.total_mb, st, m.kind
+                    );
                 }
             }
             0
@@ -1025,7 +1040,19 @@ fn vault_cmd(args: VaultArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             }
         },
         VaultOp::List => {
-            for provider in ["openai", "anthropic", "gemini", "openrouter", "groq", "deepseek", "xai", "qwen", "vercel", "dexter"] {
+            for provider in [
+                "opencode",
+                "gemini",
+                "openai",
+                "anthropic",
+                "openrouter",
+                "groq",
+                "deepseek",
+                "xai",
+                "qwen",
+                "vercel",
+                "dexter",
+            ] {
                 let status = match windfall_llm::key_for(&cfg, provider) {
                     Ok(Some(_)) => "set (hidden)",
                     Ok(None) => "local",
@@ -1042,7 +1069,9 @@ fn vault_cmd(args: VaultArgs, config_path: Option<std::path::PathBuf>) -> i32 {
 fn random_token() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();
-    (0..48).map(|_| rng.sample(rand::distributions::Alphanumeric) as char).collect()
+    (0..48)
+        .map(|_| rng.sample(rand::distributions::Alphanumeric) as char)
+        .collect()
 }
 
 /// Serve the dashboard: the embedded web UI plus the JSON API.
@@ -1111,7 +1140,9 @@ fn notes(args: NotesArgs) -> i32 {
             }
             Ok(())
         }
-        Some(NotesOp::Add { app, text }) => store.add(&app, &text).and_then(|()| store.save().map_err(|e| e.to_string())),
+        Some(NotesOp::Add { app, text }) => store
+            .add(&app, &text)
+            .and_then(|()| store.save().map_err(|e| e.to_string())),
         Some(NotesOp::Remove { app }) => {
             let had = store.remove(&app);
             store.save().map_err(|e| e.to_string()).map(|()| {
@@ -1136,13 +1167,20 @@ fn notes(args: NotesArgs) -> i32 {
 
 /// `windfall replay [dir]`: the six-clock table of the newest run.
 fn replay(args: ReplayArgs) -> i32 {
-    let root = args.dir.unwrap_or_else(windfall_core::trace::TraceStore::default_dir);
+    let root = args
+        .dir
+        .unwrap_or_else(windfall_core::trace::TraceStore::default_dir);
     // A run directory has trace.jsonl itself; a root has run subdirectories.
     let run_dir = if root.join("trace.jsonl").is_file() {
         root.clone()
     } else {
         let mut dirs: Vec<_> = std::fs::read_dir(&root)
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.join("trace.jsonl").is_file()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.join("trace.jsonl").is_file())
+                    .collect()
+            })
             .unwrap_or_default();
         dirs.sort();
         match dirs.pop() {
@@ -1157,9 +1195,15 @@ fn replay(args: ReplayArgs) -> i32 {
         eprintln!("cannot read {}", run_dir.join("trace.jsonl").display());
         return 1;
     };
-    let records: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     if args.json {
-        println!("{}", serde_json::json!({"run": run_dir.file_name().map(|n| n.to_string_lossy().into_owned()), "records": records}));
+        println!(
+            "{}",
+            serde_json::json!({"run": run_dir.file_name().map(|n| n.to_string_lossy().into_owned()), "records": records})
+        );
         return 0;
     }
     println!("run: {}\n", run_dir.display());
@@ -1181,10 +1225,16 @@ fn replay(args: ReplayArgs) -> i32 {
         }
     }
     if rows.is_empty() {
-        println!("no timing records in this run (commands: {})", records.iter().filter(|r| r["kind"] == "command").count());
+        println!(
+            "no timing records in this run (commands: {})",
+            records.iter().filter(|r| r["kind"] == "command").count()
+        );
         return 0;
     }
-    println!("{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}", "command", "observe", "transport", "infer", "dispatch", "app", "feedback", "total");
+    println!(
+        "{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}",
+        "command", "observe", "transport", "infer", "dispatch", "app", "feedback", "total"
+    );
     for r in &rows {
         let cell = |v: Option<f64>| v.map(|x| format!("{x:.1}")).unwrap_or_else(|| "-".into());
         println!(
@@ -1204,7 +1254,10 @@ fn replay(args: ReplayArgs) -> i32 {
         totals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let med = totals[totals.len() / 2];
         let p95 = totals[((totals.len() as f64 - 1.0) * 0.95).round() as usize % totals.len()];
-        println!("\n{} commands - median {med:.1} ms, p95 {p95:.1} ms", totals.len());
+        println!(
+            "\n{} commands - median {med:.1} ms, p95 {p95:.1} ms",
+            totals.len()
+        );
     }
     0
 }
@@ -1311,7 +1364,11 @@ fn connect_cmd(args: ConnectArgs) -> i32 {
     }
 
     let results = if let Some(id) = args.client.as_deref() {
-        vec![windfall_core::connect::connect_client(id, &exe, args.dry_run)]
+        vec![windfall_core::connect::connect_client(
+            id,
+            &exe,
+            args.dry_run,
+        )]
     } else {
         windfall_core::connect::connect_detected_clients(&exe, args.dry_run)
     };
@@ -1335,7 +1392,11 @@ fn connect_cmd(args: ConnectArgs) -> i32 {
             println!("{}: {} ({})", o.client, o.message, o.config_path);
         }
     }
-    if had_err { 1 } else { 0 }
+    if had_err {
+        1
+    } else {
+        0
+    }
 }
 
 fn discover_cmd(args: DiscoverArgs) -> i32 {
@@ -1358,7 +1419,13 @@ fn discover_cmd(args: DiscoverArgs) -> i32 {
     println!("Hardware: {}\n", hardware.summary());
     println!("AI Apps (MCP):");
     for c in &clients {
-        let st = if c.connected { "connected" } else if c.detected { "installed" } else { "-" };
+        let st = if c.connected {
+            "connected"
+        } else if c.detected {
+            "installed"
+        } else {
+            "-"
+        };
         println!("  {:<16} {:<10} {}", c.id, st, c.display_name);
     }
     println!("\nLocal Inference Servers:");

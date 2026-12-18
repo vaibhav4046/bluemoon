@@ -20,26 +20,53 @@ use crate::executor::Executor;
 /// The in-process desktop behind the MCP server.
 pub struct LocalDesktop {
     cfg: WindfallConfig,
+    planner: Mutex<String>,
     mode: Mutex<Mode>,
     executor: Mutex<Executor>,
     uia: Mutex<Option<Arc<windfall_uia::UiaEngine>>>,
     tasks: Arc<Mutex<HashMap<u64, TaskState>>>,
     stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
+    private_app: Mutex<Option<String>>,
+    steer_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
+    live_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    live_running: Arc<std::sync::atomic::AtomicBool>,
+    events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    chat: Arc<Mutex<Vec<serde_json::Value>>>,
+    #[cfg(windows)]
+    overlay: Mutex<Option<Arc<windfall_overlay::Overlay>>>,
     next_id: AtomicU64,
 }
 
 impl LocalDesktop {
     pub fn new(cfg: WindfallConfig) -> Self {
         let mode = Mode::DryRun;
+        let planner = cfg.model.planner.clone();
+        let (events, _) = tokio::sync::broadcast::channel(128);
         Self {
             cfg,
+            planner: Mutex::new(planner),
             mode: Mutex::new(mode),
             executor: Mutex::new(Executor::new(mode)),
             uia: Mutex::new(None),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             stops: Mutex::new(HashMap::new()),
+            private_app: Mutex::new(None),
+            steer_tx: Arc::new(Mutex::new(None)),
+            live_stop: Mutex::new(None),
+            live_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            events,
+            chat: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(windows)]
+            overlay: Mutex::new(None),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    /// Attach or detach the tray's Direct2D companion overlay so tasks animate
+    /// the orb/pill and confirm risky actions natively on-screen.
+    #[cfg(windows)]
+    pub fn set_overlay(&self, overlay: Option<Arc<windfall_overlay::Overlay>>) {
+        *self.overlay.lock() = overlay;
     }
 
     fn uia(&self) -> Option<Arc<windfall_uia::UiaEngine>> {
@@ -60,6 +87,44 @@ impl LocalDesktop {
     pub fn current_mode(&self) -> Mode {
         *self.mode.lock()
     }
+
+    fn push_chat(&self, role: &str, text: &str) {
+        let entry = serde_json::json!({
+            "role": role,
+            "text": text,
+            "ts_ms": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        });
+        {
+            let mut log = self.chat.lock();
+            log.push(entry.clone());
+            if log.len() > 24 {
+                let excess = log.len() - 24;
+                log.drain(0..excess);
+            }
+        }
+        let _ = self.events.send(serde_json::json!({
+            "kind": "chat",
+            "data": entry,
+        }));
+    }
+
+    fn history_lines(&self) -> Vec<String> {
+        self.chat
+            .lock()
+            .iter()
+            .rev()
+            .take(10)
+            .rev()
+            .filter_map(|m| {
+                let role = m.get("role")?.as_str()?;
+                let text = m.get("text")?.as_str()?;
+                Some(format!("{role}: {text}"))
+            })
+            .collect()
+    }
 }
 
 impl DesktopControl for LocalDesktop {
@@ -70,10 +135,13 @@ impl DesktopControl for LocalDesktop {
         let mut height = None;
         #[cfg(windows)]
         {
-            let session = windfall_capture::CaptureSession::start(
-                windfall_capture::CaptureOptions::default(),
-            )
-            .map_err(|e| e.to_string())?;
+            let opts = windfall_capture::CaptureOptions {
+                exclude_apps: self.cfg.capture.exclude_apps.clone(),
+                only_app: self.private_app.lock().clone(),
+                ..Default::default()
+            };
+            let session =
+                windfall_capture::CaptureSession::start(opts).map_err(|e| e.to_string())?;
             if let Some(f) = session.next_frame(std::time::Duration::from_secs(5)) {
                 use base64::Engine as _;
                 jpeg_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg));
@@ -104,11 +172,97 @@ impl DesktopControl for LocalDesktop {
         provider: Option<String>,
     ) -> Result<u64, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let prior_history = self.history_lines();
+        self.push_chat("user", text);
         let mode: Mode = match mode.as_deref() {
             Some(m) => m.parse::<Mode>()?,
             None => *self.mode.lock(),
         };
-        let spec = provider.unwrap_or_else(|| self.cfg.model.planner.clone());
+
+        // Sub-5ms native fast-path for instant commands (`open google`, `open sheets`,
+        // `next tab`, `press ...`, `type ...`, `window ...`, media keys) without
+        // waiting on WGC capture, UIA, or an LLM roundtrip.
+        if provider.is_none() {
+            let fast_ctx = windfall_core::instant::InstantCtx {
+                frame: None,
+                pointer: None,
+                platform: "windows",
+            };
+            let mut fast_state = windfall_core::instant::InstantState::default();
+            if let Some(lines) =
+                windfall_core::instant::match_instant(text, &fast_ctx, &mut fast_state, 0)
+            {
+                let mut ex = Executor::new(mode);
+                let gate = self.gate();
+                let scorer = HeuristicScorer;
+                let ctx = GateContext {
+                    platform: "windows".into(),
+                    mode,
+                    foreground: None,
+                };
+                let t_fast = std::time::Instant::now();
+                let mut out = Vec::new();
+                for line in &lines {
+                    if let Ok(cmd) = parse_command(line) {
+                        let verdict = gate
+                            .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
+                            .verdict;
+                        match verdict {
+                            Verdict::Allow => {
+                                #[cfg(windows)]
+                                if matches!(cmd, windfall_core::dsl::Command::Clear) {
+                                    if let Some(ov) = self.overlay.lock().as_ref() {
+                                        ov.clear();
+                                    }
+                                }
+                                let sum = ex.execute(&cmd).summary();
+                                let _ = self.events.send(serde_json::json!({
+                                    "kind": "command",
+                                    "data": { "kind": "ran", "text": format!("{line} -> {sum}") }
+                                }));
+                                out.push(sum);
+                            }
+                            Verdict::Confirm { reason } => {
+                                out.push(format!("needs confirmation ({reason})"))
+                            }
+                            Verdict::Block { reason } => {
+                                let _ = self.events.send(serde_json::json!({
+                                    "kind": "safety",
+                                    "data": { "kind": "block", "text": format!("{line} ({reason})") }
+                                }));
+                                out.push(format!("blocked ({reason})"));
+                            }
+                        }
+                    }
+                }
+                let disp_ms = (t_fast.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                let _ = self.events.send(serde_json::json!({
+                    "kind": "clocks",
+                    "data": { "observe": 0.0, "infer": 0.0, "dispatch": disp_ms }
+                }));
+                let summary_text = out.join("; ");
+                self.push_chat("assistant", &summary_text);
+                self.tasks.lock().insert(
+                    id,
+                    TaskState {
+                        id,
+                        status: "done".into(),
+                        summary: summary_text,
+                    },
+                );
+                return Ok(id);
+            }
+        }
+
+        let spec = provider.unwrap_or_else(|| self.planner.lock().clone());
+        let escalation: Option<Arc<dyn windfall_llm::ModelProvider>> = self
+            .cfg
+            .model
+            .fallback_models
+            .iter()
+            .find(|m| m.trim() != spec.trim())
+            .and_then(|m| windfall_llm::resolve(m, &self.cfg).ok())
+            .map(Arc::from);
         let provider =
             windfall_llm::resolve_with_fallbacks(&spec, &self.cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -124,28 +278,43 @@ impl DesktopControl for LocalDesktop {
 
         let cfg = self.cfg.clone();
         let tasks = self.tasks.clone();
+        let events = self.events.clone();
+        let chat = self.chat.clone();
         let text = text.to_string();
+        let only_app = self.private_app.lock().clone();
+        #[cfg(windows)]
+        let overlay = self.overlay.lock().clone();
+        let (stx, srx) = std::sync::mpsc::channel::<String>();
+        *self.steer_tx.lock() = Some(stx);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("task runtime");
             let mut executor = Executor::new(mode);
+            #[cfg(windows)]
+            let target_win = only_app
+                .as_deref()
+                .and_then(windfall_core::winlist::topmost_app)
+                .or_else(windfall_core::winlist::foreground);
             #[cfg(windows)]
             {
                 if mode == Mode::Background {
                     executor = executor.with_uia();
                 }
-                if let Some(fg) = windfall_core::winlist::foreground() {
-                    executor.hwnd = Some(fg.hwnd);
+                if let Some(w) = &target_win {
+                    executor.hwnd = Some(w.hwnd);
                 }
             }
             // Capture lives inside the task thread.
             #[cfg(windows)]
             let frames: Box<dyn crate::brain::FrameSource> = {
-                match windfall_capture::CaptureSession::start(
-                    windfall_capture::CaptureOptions::default(),
-                ) {
+                let opts = windfall_capture::CaptureOptions {
+                    exclude_apps: cfg.capture.exclude_apps.clone(),
+                    only_app: only_app.clone(),
+                    ..Default::default()
+                };
+                match windfall_capture::CaptureSession::start(opts) {
                     Ok(session) => {
                         let uia = windfall_uia::UiaEngine::spawn().ok();
-                        let hwnd = windfall_core::winlist::foreground().map(|w| w.hwnd);
+                        let hwnd = target_win.as_ref().map(|w| w.hwnd);
                         Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
                     }
                     Err(_) => Box::new(crate::brain::NoFrames),
@@ -154,26 +323,73 @@ impl DesktopControl for LocalDesktop {
             #[cfg(not(windows))]
             let frames: Box<dyn crate::brain::FrameSource> = Box::new(crate::brain::NoFrames);
 
+            let trace = windfall_core::trace::TraceStore::open(
+                &windfall_core::trace::TraceStore::default_dir(),
+                &format!("s_{}", uuid::Uuid::new_v4().simple()),
+            )
+            .ok()
+            .map(Arc::new);
+            #[cfg(windows)]
+            let confirmer: Box<dyn crate::brain::Confirmer> = match &overlay {
+                Some(ov) => Box::new(crate::brain::OverlayConfirmer(ov.clone())),
+                None => Box::new(crate::brain::DenyAll),
+            };
+            #[cfg(not(windows))]
+            let confirmer: Box<dyn crate::brain::Confirmer> = Box::new(crate::brain::DenyAll);
+
             let mut brain = crate::brain::Brain::new(
                 Arc::from(provider),
                 Gate::new(cfg.safety.clone()),
                 Some(Arc::new(HeuristicScorer)),
                 executor,
                 frames,
-                None,
+                trace,
                 crate::brain::BrainConfig::default(),
-                Box::new(crate::brain::DenyAll),
+                confirmer,
             )
-            .with_stop(stop);
+            .with_stop(stop)
+            .with_steer(srx)
+            .with_history(prior_history)
+            .with_events(events.clone());
+            if let Some(esc) = escalation {
+                brain = brain.with_escalation(esc);
+            }
+            #[cfg(windows)]
+            if let Some(ov) = overlay {
+                brain = brain.with_overlay(ov);
+            }
             let result = rt.block_on(brain.run(&text));
+            let final_msg = if !result.spoken.is_empty() {
+                result.spoken.join(" ")
+            } else if !result.summary.is_empty() {
+                result.summary
+            } else {
+                result.error.unwrap_or_default()
+            };
+            let reply_entry = serde_json::json!({
+                "role": "assistant",
+                "text": final_msg,
+                "ts_ms": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            });
+            {
+                let mut log = chat.lock();
+                log.push(reply_entry.clone());
+                if log.len() > 24 {
+                    let excess = log.len() - 24;
+                    log.drain(0..excess);
+                }
+            }
+            let _ = events.send(serde_json::json!({
+                "kind": "chat",
+                "data": reply_entry,
+            }));
             let mut tasks = tasks.lock();
             if let Some(t) = tasks.get_mut(&id) {
                 t.status = format!("{:?}", result.status).to_ascii_lowercase();
-                t.summary = if !result.summary.is_empty() {
-                    result.summary
-                } else {
-                    result.error.unwrap_or_default()
-                };
+                t.summary = final_msg;
             }
         });
         Ok(id)
@@ -230,6 +446,7 @@ impl DesktopControl for LocalDesktop {
         for flag in self.stops.lock().values() {
             flag.store(true, Ordering::SeqCst);
         }
+        let _ = self.stop_live();
         Ok(())
     }
 
@@ -242,6 +459,406 @@ impl DesktopControl for LocalDesktop {
 
     fn current_mode_str(&self) -> String {
         self.mode.lock().as_str().to_string()
+    }
+
+    fn start_live(&self, prompt: Option<&str>, mode: Option<String>) -> Result<String, String> {
+        if self.live_running.load(Ordering::SeqCst) {
+            return Ok("Live session is already active".into());
+        }
+        let mode = match mode.as_deref() {
+            Some(m) => m.parse::<Mode>()?,
+            None => *self.mode.lock(),
+        };
+        let spec = self.cfg.model.live.trim();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *self.live_stop.lock() = Some(stop.clone());
+        let (stx, srx) = std::sync::mpsc::channel::<String>();
+        *self.steer_tx.lock() = Some(stx);
+        #[cfg(windows)]
+        let overlay = self.overlay.lock().clone();
+
+        // If no dedicated realtime WebSocket model is configured, run native
+        // continuous hands-free voice loop (WASAPI VAD -> STT -> Planner -> TTS)
+        // so Live Voice works with ANY BYOM model out of the box.
+        if spec.is_empty() {
+            let planner_spec = self.planner.lock().clone();
+            let provider = windfall_llm::resolve_with_fallbacks(&planner_spec, &self.cfg)
+                .map_err(|e| e.to_string())?;
+            let stt_spec = if self.cfg.model.stt.trim().is_empty() {
+                "native".to_string()
+            } else {
+                self.cfg.model.stt.trim().to_string()
+            };
+            let stt = windfall_voice::resolve_stt(&stt_spec, &self.cfg)
+                .or_else(|_| windfall_voice::resolve_stt("native", &self.cfg))
+                .map_err(|e| e.to_string())?;
+            self.live_running.store(true, Ordering::SeqCst);
+
+            let cfg = self.cfg.clone();
+            let only_app = self.private_app.lock().clone();
+            let running = self.live_running.clone();
+            let tasks = self.tasks.clone();
+            let events = self.events.clone();
+            let initial_prompt = prompt
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let next_tid = self.next_id.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
+                let provider: Arc<dyn windfall_llm::ModelProvider> = Arc::from(provider);
+                let tts = windfall_voice::tts::WindowsTts::start().ok();
+                let mic = windfall_voice::MicCapture::start().ok();
+                let mut vad = mic
+                    .as_ref()
+                    .map(|m| windfall_voice::EnergyVad::new(m.rate()));
+                #[cfg(windows)]
+                if let Some(ov) = &overlay {
+                    ov.set_pill(
+                        windfall_overlay::CompanionState::Listening,
+                        "Hands-free listening",
+                    );
+                }
+                let mut pending: Option<String> = initial_prompt;
+                let mut sub_id = next_tid;
+                while !stop.load(Ordering::SeqCst) {
+                    if pending.is_none() {
+                        if let Ok(msg) = srx.try_recv() {
+                            if !msg.trim().is_empty() {
+                                pending = Some(msg);
+                            }
+                        }
+                    }
+                    if pending.is_none() {
+                        if let (Some(m), Some(v)) = (mic.as_ref(), vad.as_mut()) {
+                            if let Some(chunk) = m.next_chunk(std::time::Duration::from_millis(200))
+                            {
+                                if let windfall_voice::VadEvent::End(utt) = v.push(&chunk) {
+                                    if !utt.is_empty() {
+                                        #[cfg(windows)]
+                                        if let Some(ov) = &overlay {
+                                            ov.set_pill(
+                                                windfall_overlay::CompanionState::Thinking,
+                                                "Listening...",
+                                            );
+                                        }
+                                        let rate = m.rate();
+                                        let heard = rt.block_on(async {
+                                            match stt.transcribe(&utt, rate).await {
+                                                Ok(t) if !t.trim().is_empty() => {
+                                                    t.trim().to_string()
+                                                }
+                                                _ => match windfall_voice::resolve_stt(
+                                                    "native", &cfg,
+                                                ) {
+                                                    Ok(fb) => fb
+                                                        .transcribe(&utt, rate)
+                                                        .await
+                                                        .unwrap_or_default()
+                                                        .trim()
+                                                        .to_string(),
+                                                    Err(_) => String::new(),
+                                                },
+                                            }
+                                        });
+                                        if !heard.is_empty() {
+                                            pending = Some(heard);
+                                        } else {
+                                            #[cfg(windows)]
+                                            if let Some(ov) = &overlay {
+                                                ov.set_pill(
+                                                    windfall_overlay::CompanionState::Listening,
+                                                    "Hands-free listening",
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                    }
+                    if let Some(utterance_text) = pending.take() {
+                        let id = sub_id;
+                        sub_id += 1;
+                        tasks.lock().insert(
+                            id,
+                            TaskState {
+                                id,
+                                status: "running".into(),
+                                summary: format!("heard: {utterance_text}"),
+                            },
+                        );
+                        let mut executor = Executor::new(mode);
+                        #[cfg(windows)]
+                        let target_win = only_app
+                            .as_deref()
+                            .and_then(windfall_core::winlist::topmost_app)
+                            .or_else(windfall_core::winlist::foreground);
+                        #[cfg(windows)]
+                        {
+                            if mode == Mode::Background {
+                                executor = executor.with_uia();
+                            }
+                            if let Some(w) = &target_win {
+                                executor.hwnd = Some(w.hwnd);
+                            }
+                        }
+                        #[cfg(windows)]
+                        let frames: Box<dyn crate::brain::FrameSource> = {
+                            let opts = windfall_capture::CaptureOptions {
+                                exclude_apps: cfg.capture.exclude_apps.clone(),
+                                only_app: only_app.clone(),
+                                ..Default::default()
+                            };
+                            match windfall_capture::CaptureSession::start(opts) {
+                                Ok(session) => {
+                                    let uia = windfall_uia::UiaEngine::spawn().ok();
+                                    let hwnd = target_win.as_ref().map(|w| w.hwnd);
+                                    Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
+                                }
+                                Err(_) => Box::new(crate::brain::NoFrames),
+                            }
+                        };
+                        #[cfg(not(windows))]
+                        let frames: Box<dyn crate::brain::FrameSource> =
+                            Box::new(crate::brain::NoFrames);
+                        #[cfg(windows)]
+                        let confirmer: Box<dyn crate::brain::Confirmer> = match &overlay {
+                            Some(ov) => Box::new(crate::brain::OverlayConfirmer(ov.clone())),
+                            None => Box::new(crate::brain::DenyAll),
+                        };
+                        #[cfg(not(windows))]
+                        let confirmer: Box<dyn crate::brain::Confirmer> =
+                            Box::new(crate::brain::DenyAll);
+                        let trace = windfall_core::trace::TraceStore::open(
+                            &windfall_core::trace::TraceStore::default_dir(),
+                            &format!("s_{}", uuid::Uuid::new_v4().simple()),
+                        )
+                        .ok()
+                        .map(Arc::new);
+                        let mut brain = crate::brain::Brain::new(
+                            provider.clone(),
+                            Gate::new(cfg.safety.clone()),
+                            Some(Arc::new(HeuristicScorer)),
+                            executor,
+                            frames,
+                            trace,
+                            crate::brain::BrainConfig::default(),
+                            confirmer,
+                        )
+                        .with_stop(stop.clone())
+                        .with_events(events.clone());
+                        #[cfg(windows)]
+                        if let Some(ov) = &overlay {
+                            brain = brain.with_overlay(ov.clone());
+                        }
+                        let res = rt.block_on(brain.run(&utterance_text));
+                        let summary = if !res.summary.is_empty() {
+                            res.summary.clone()
+                        } else {
+                            res.error.unwrap_or_default()
+                        };
+                        if let Some(t) = tasks.lock().get_mut(&id) {
+                            t.status = format!("{:?}", res.status).to_ascii_lowercase();
+                            t.summary = summary.clone();
+                        }
+                        if let Some(speaker) = &tts {
+                            if !summary.is_empty() && summary != "instant command" {
+                                let _ = speaker.speak_blocking(&summary);
+                            }
+                        }
+                        #[cfg(windows)]
+                        if let Some(ov) = &overlay {
+                            if !stop.load(Ordering::SeqCst) {
+                                ov.set_pill(
+                                    windfall_overlay::CompanionState::Listening,
+                                    "Hands-free listening",
+                                );
+                            }
+                        }
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(ov) = &overlay {
+                    ov.set_orb(windfall_overlay::CompanionState::Idle);
+                }
+                running.store(false, Ordering::SeqCst);
+            });
+            return Ok(format!("Hands-free voice active ({planner_spec})"));
+        }
+
+        let sys = crate::prompt::system_prompt(mode, "windows");
+        let tools = windfall_llm::live::default_live_tools();
+        let mut backend =
+            windfall_llm::resolve_live(spec, &self.cfg, &sys, &tools).map_err(|e| e.to_string())?;
+        if let Some(p) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = backend.send_text(p);
+        }
+        self.live_running.store(true, Ordering::SeqCst);
+
+        let cfg = self.cfg.clone();
+        let only_app = self.private_app.lock().clone();
+        let running = self.live_running.clone();
+        let events = self.events.clone();
+        let live_spec = spec.to_string();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().expect("live runtime");
+            let mut executor = Executor::new(mode);
+            #[cfg(windows)]
+            let target_win = only_app
+                .as_deref()
+                .and_then(windfall_core::winlist::topmost_app)
+                .or_else(windfall_core::winlist::foreground);
+            #[cfg(windows)]
+            {
+                if mode == Mode::Background {
+                    executor = executor.with_uia();
+                }
+                if let Some(w) = &target_win {
+                    executor.hwnd = Some(w.hwnd);
+                }
+            }
+            #[cfg(windows)]
+            let frames: Box<dyn crate::brain::FrameSource> = {
+                let opts = windfall_capture::CaptureOptions {
+                    exclude_apps: cfg.capture.exclude_apps.clone(),
+                    only_app: only_app.clone(),
+                    ..Default::default()
+                };
+                match windfall_capture::CaptureSession::start(opts) {
+                    Ok(session) => {
+                        let uia = windfall_uia::UiaEngine::spawn().ok();
+                        let hwnd = target_win.as_ref().map(|w| w.hwnd);
+                        Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
+                    }
+                    Err(_) => Box::new(crate::brain::NoFrames),
+                }
+            };
+            #[cfg(not(windows))]
+            let frames: Box<dyn crate::brain::FrameSource> = Box::new(crate::brain::NoFrames);
+            #[cfg(windows)]
+            let confirmer: Box<dyn crate::brain::Confirmer> = match &overlay {
+                Some(ov) => Box::new(crate::brain::OverlayConfirmer(ov.clone())),
+                None => Box::new(crate::brain::DenyAll),
+            };
+            #[cfg(not(windows))]
+            let confirmer: Box<dyn crate::brain::Confirmer> = Box::new(crate::brain::DenyAll);
+
+            let mut brain = crate::brain::Brain::new(
+                Arc::new(windfall_llm::mock::MockProvider::demo()),
+                Gate::new(cfg.safety.clone()),
+                Some(Arc::new(HeuristicScorer)),
+                executor,
+                frames,
+                None,
+                crate::brain::BrainConfig {
+                    max_seconds: 3600.0,
+                    ..Default::default()
+                },
+                confirmer,
+            )
+            .with_stop(stop)
+            .with_steer(srx)
+            .with_events(events);
+            #[cfg(windows)]
+            if let Some(ov) = overlay {
+                brain = brain.with_overlay(ov);
+            }
+            if let Ok(dec) = windfall_llm::resolve_decider(&cfg.model.decider, &cfg) {
+                brain = brain.with_decider(Arc::from(dec));
+            }
+            if let Ok(mic) = windfall_voice::MicCapture::start() {
+                brain = brain.with_mic(mic);
+            }
+            if let Some(player) = windfall_voice::AudioPlayer::start() {
+                brain = brain.with_audio_out(Arc::new(player));
+            }
+            let _ = rt.block_on(brain.run_live(backend.as_mut()));
+            running.store(false, Ordering::SeqCst);
+        });
+        Ok(format!("Live voice+video started ({live_spec})"))
+    }
+
+    fn stop_live(&self) -> Result<(), String> {
+        if let Some(flag) = self.live_stop.lock().take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.live_running.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn live_active(&self) -> bool {
+        self.live_running.load(Ordering::SeqCst)
+    }
+
+    fn steer(&self, message: &str) -> Result<String, String> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err("empty message".into());
+        }
+        if let Some(tx) = self.steer_tx.lock().as_ref() {
+            if tx.send(trimmed.to_string()).is_ok() {
+                return Ok(format!("Sent to active session: {trimmed}"));
+            }
+        }
+        Err("No active task or live session to steer".into())
+    }
+
+    fn private_app(&self) -> Option<String> {
+        self.private_app.lock().clone()
+    }
+
+    fn chat_history(&self) -> Vec<serde_json::Value> {
+        self.chat.lock().clone()
+    }
+
+    fn clear_chat(&self) {
+        self.chat.lock().clear();
+    }
+
+    fn set_private_app(&self, app: Option<String>) -> Result<Option<String>, String> {
+        let clean = app.and_then(|s| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        });
+        *self.private_app.lock() = clean.clone();
+        Ok(clean)
+    }
+
+    fn running_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = windfall_core::winlist::list_windows()
+            .into_iter()
+            .map(|w| w.exe)
+            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("windfall.exe"))
+            .collect();
+        apps.sort_by_key(|a| a.to_ascii_lowercase());
+        apps.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        apps
+    }
+
+    fn current_planner(&self) -> Option<String> {
+        Some(self.planner.lock().clone())
+    }
+
+    fn set_planner(&self, spec: &str) -> Result<String, String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("empty model spec".into());
+        }
+        // Validate provider + credentials before switching.
+        windfall_llm::resolve_with_fallbacks(trimmed, &self.cfg).map_err(|e| e.to_string())?;
+        *self.planner.lock() = trimmed.to_string();
+        Ok(trimmed.to_string())
+    }
+
+    fn subscribe_events(&self) -> Option<tokio::sync::broadcast::Receiver<serde_json::Value>> {
+        Some(self.events.subscribe())
     }
 
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String> {

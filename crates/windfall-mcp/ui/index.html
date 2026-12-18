@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-view="studio">
+<html lang="en" data-theme="dark" data-view="popover">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -63,106 +63,150 @@
       </aside>
 
       <section class="wf-col-5 wf-stack wf-companion-col" aria-label="Companion and replay">
-        <div class="wf-card wf-glass-hero wf-popover-card" id="panel-overview">
-          <div class="wf-popover-head">
-            <div class="wf-row" style="gap: 8px;">
-              <svg class="wf-drop-mark" viewBox="0 0 28 28" width="18" height="18" aria-hidden="true">
-                <path d="M3 3 L18.43 7.34 A9 9 0 1 1 7.34 18.43 Z" fill="var(--accent-primary)" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
-              </svg>
-              <h2 id="mode-h">Companion</h2>
+        <div class="wf-card wf-glass-hero wf-popover-card wf-skydive-shell" id="panel-overview">
+          <div class="wf-popover-head wf-skydive-head">
+            <div class="wf-row" style="gap: 10px;">
+              <span class="wf-skydive-orb" id="skydive-orb" data-state="idle" aria-hidden="true"></span>
+              <div class="wf-skydive-title-wrap">
+                <h2 id="mode-h">Windfall</h2>
+                <span class="wf-meta" id="skydive-state-label">Ready</span>
+              </div>
             </div>
-            <div class="wf-row" style="gap: 8px;">
-              <span class="wf-meta wf-mono" id="turn-meta"></span>
-              <button class="wf-link-btn" type="button" id="open-settings-link">Settings</button>
+            <div class="wf-row" style="gap: 6px;">
+              <span class="wf-speed-pill wf-mono" id="speed-pill" hidden></span>
+              <span class="wf-meta wf-mono" id="turn-meta" hidden></span>
+              <button class="wf-stop-pill" type="button" id="now-stop" aria-label="Stop task" hidden>
+                <span class="wf-stop-sq" aria-hidden="true"></span>
+                <span>Stop</span>
+              </button>
+              <button class="wf-icon-pill" type="button" id="chat-clear-btn" aria-label="New chat" title="New chat">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </button>
+              <button class="wf-icon-pill" type="button" id="drawer-toggle" aria-expanded="false" aria-label="Controls and settings" title="Controls &amp; Settings">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              </button>
             </div>
           </div>
 
-          <form class="wf-ask-box" id="ask-form">
-            <button class="wf-mic-btn" id="mic-btn" type="button" aria-pressed="false" aria-label="Speak a command" title="Click to talk (or press Ctrl+Shift+Space)">
-              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <div class="wf-drawer" id="skydive-drawer" hidden>
+            <div class="wf-segmented" role="tablist" aria-labelledby="mode-h" id="mode-switch">
+              <button role="tab" type="button" data-mode="dry-run" aria-selected="false" tabindex="-1">Preview</button>
+              <button role="tab" type="button" data-mode="background" aria-selected="false" tabindex="-1">Background</button>
+              <button role="tab" type="button" data-mode="drive" aria-selected="true" tabindex="0">Control</button>
+              <button role="tab" type="button" data-mode="guide" aria-selected="false" tabindex="-1">Show me</button>
+            </div>
+            <p class="wf-meta wf-mode-note wf-copy" id="mode-note">Full control: opens apps, clicks, and types for you. Press Esc twice to stop.</p>
+
+            <div class="wf-live-row" style="gap: 10px;">
+              <label class="wf-meta" for="planner-select" style="white-space: nowrap;">Model</label>
+              <select class="wf-input" id="planner-select" aria-label="Select active AI model" style="flex: 1; padding: 5px 8px;">
+                <option value="opencode-zen:gemini-3.5-flash-lite">OpenCode Zen: Gemini 3.5 Flash Lite (Fastest)</option>
+                <option value="opencode-zen:claude-haiku-5-5">OpenCode Zen: Claude Haiku 5.5 (Precision)</option>
+                <option value="opencode-zen:gemini-3.8-flash">OpenCode Zen: Gemini 3.8 Flash</option>
+                <option value="gemini:gemini-3-flash-preview">Gemini 3 Flash Preview (Vision)</option>
+                <option value="gemini:gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Free 20/day)</option>
+              </select>
+            </div>
+
+            <div class="wf-live-row" style="gap: 10px;">
+              <label class="wf-meta" for="private-app-select" style="white-space: nowrap;">Privacy</label>
+              <select class="wf-input" id="private-app-select" aria-label="Limit screen access to one app" style="flex: 1; padding: 5px 8px;">
+                <option value="">Whole screen (default)</option>
+              </select>
+            </div>
+
+            <div class="wf-live-row">
+              <div class="wf-live-meta">
+                <span class="wf-live-dot" id="live-dot" aria-hidden="true"></span>
+                <div>
+                  <div class="wf-live-title">Jarvis Hands-Free</div>
+                  <div class="wf-meta" id="live-sub">Always-listening voice + screen + spoken replies</div>
+                </div>
+              </div>
+              <button class="wf-switch" id="live-toggle" type="button" role="switch" aria-checked="false" aria-label="Live mode">
+                <span class="wf-switch-knob"></span>
+              </button>
+            </div>
+
+            <div class="wf-subcard" id="peek-card" hidden>
+              <div class="wf-subhead">
+                <span class="wf-section-label">Live Vision Peek</span>
+                <div class="wf-row" style="gap: 8px;">
+                  <span class="wf-meta wf-mono" id="peek-meta">capturing...</span>
+                  <button class="wf-link-btn" type="button" id="peek-refresh">Refresh</button>
+                </div>
+              </div>
+              <img class="wf-peek-img" id="peek-img" alt="Live view of what Windfall sees">
+            </div>
+
+            <div class="wf-drawer-links">
+              <button class="wf-link-btn" type="button" id="peek-toggle" aria-expanded="false">Vision Peek</button>
+              <button class="wf-link-btn" type="button" id="open-settings-link">Settings</button>
+              <button class="wf-link-btn" type="button" id="recent-see-all">Replay</button>
+              <button class="wf-link-btn" type="button" id="open-studio-link">Studio</button>
+            </div>
+
+            <div class="wf-recent-block" hidden>
+              <ul class="wf-recent-list" id="recent-list">
+                <li class="wf-meta">Nothing yet.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="wf-chat-stage" id="chat-stage">
+            <div class="wf-chat-empty" id="chat-empty">
+              <div class="wf-skydive-hero-orb" aria-hidden="true"></div>
+              <p class="wf-chat-prompt">What should I do?</p>
+              <div class="wf-chip-row wf-skydive-suggestions" aria-label="Starter suggestions">
+                <button class="wf-instant-chip" type="button" data-mode="drive" data-instant="Open YouTube and play a chill lo-fi mix">Play music on YouTube</button>
+                <button class="wf-instant-chip" type="button" data-mode="drive" data-instant="Open Notepad and write me a packing list for a weekend away. Ask me before you close anything.">Write a packing list</button>
+                <button class="wf-instant-chip" type="button" data-mode="guide" data-instant="Summarize what is currently on my screen in 3 concise bullet points. Do not click.">Explain this screen</button>
+              </div>
+            </div>
+
+            <div class="wf-chat-thread" id="chat-thread" aria-live="polite"></div>
+
+            <div class="wf-subcard wf-live-steps" id="now-card" hidden>
+              <div class="wf-subhead">
+                <span class="wf-section-label" id="now-title">Working</span>
+                <span class="wf-mono wf-meta" id="now-elapsed">0:00</span>
+              </div>
+              <ul class="wf-timeline" id="now-steps" aria-live="polite"></ul>
+            </div>
+
+            <div class="wf-subcard" id="answer-card" hidden>
+              <div class="wf-subhead">
+                <span class="wf-section-label">Answer</span>
+                <button class="wf-link-btn" type="button" id="answer-dismiss">Dismiss</button>
+              </div>
+              <p class="wf-answer-body" id="answer-body"></p>
+              <div class="wf-row">
+                <button class="wf-button" type="button" id="answer-copy">Copy</button>
+                <button class="wf-button" type="button" id="answer-insert">Insert</button>
+              </div>
+            </div>
+          </div>
+
+          <form class="wf-ask-box wf-skydive-dock" id="ask-form">
+            <button class="wf-mic-btn" id="mic-btn" type="button" aria-pressed="false" aria-label="Speak a command" title="Speak (Ctrl+D)">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                 <rect x="6" y="1.5" width="4" height="8" rx="2" fill="currentColor"/>
                 <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round"/>
               </svg>
             </button>
             <label class="visually-hidden" for="ask-input">Ask Windfall to do something</label>
-            <input class="wf-ask-input" id="ask-input" name="task" placeholder="Type or click Mic: e.g. open browser" autocomplete="off">
-            <button class="wf-button primary wf-ask-send" type="submit">Run</button>
+            <input class="wf-ask-input" id="ask-input" name="task" placeholder="Ask or talk to Windfall..." autocomplete="off">
+            <button class="wf-icon-pill wf-live-dock" id="live-dock-btn" type="button" aria-pressed="false" aria-label="Toggle hands-free voice" title="Hands-Free Jarvis mode">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 8v0M5 5v6M8 2.5v11M11 5v6M14 8v0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+            <button class="wf-send-pill" type="submit" aria-label="Send">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
           </form>
 
-          <div class="wf-talk-hint">
-            <div class="wf-row" style="gap: 6px;">
-              <span class="wf-meta">Click Mic or press</span>
-              <kbd class="wf-keycap">Ctrl+Shift+Space</kbd>
-              <span class="wf-meta">to talk</span>
-            </div>
-            <div class="wf-chip-row" aria-label="Quick commands">
-              <button class="wf-instant-chip" type="button" data-instant="open browser">open browser</button>
-              <button class="wf-instant-chip" type="button" data-instant="scroll down">scroll down</button>
-              <button class="wf-instant-chip" type="button" data-instant="next tab">next tab</button>
-            </div>
-          </div>
-
-          <div class="wf-live-row">
-            <div class="wf-live-meta">
-              <span class="wf-live-dot" id="live-dot" aria-hidden="true"></span>
-              <div>
-                <div class="wf-live-title">Real-time Voice</div>
-                <div class="wf-meta" id="live-sub">Gemini Live or OpenAI Realtime</div>
-              </div>
-            </div>
-            <button class="wf-switch" id="live-toggle" type="button" role="switch" aria-checked="false" aria-label="Live mode">
-              <span class="wf-switch-knob"></span>
-            </button>
-          </div>
-
-          <div class="wf-segmented" role="tablist" aria-labelledby="mode-h" id="mode-switch">
-            <button role="tab" type="button" data-mode="dry-run" aria-selected="false" tabindex="-1">Preview</button>
-            <button role="tab" type="button" data-mode="background" aria-selected="false" tabindex="-1">Background</button>
-            <button role="tab" type="button" data-mode="drive" aria-selected="true" tabindex="0">Control</button>
-            <button role="tab" type="button" data-mode="guide" aria-selected="false" tabindex="-1">Show me</button>
-          </div>
-          <p class="wf-meta wf-mode-note wf-copy" id="mode-note">Full control: opens apps, clicks, and types for you. Press Esc twice to stop.</p>
-
-          <div class="wf-subcard" id="answer-card" hidden>
-            <div class="wf-subhead">
-              <span class="wf-section-label">Answer</span>
-              <button class="wf-link-btn" type="button" id="answer-dismiss">Dismiss</button>
-            </div>
-            <p class="wf-answer-body" id="answer-body"></p>
-            <div class="wf-row">
-              <button class="wf-button" type="button" id="answer-copy">Copy</button>
-              <button class="wf-button" type="button" id="answer-insert">Insert</button>
-            </div>
-          </div>
-
-          <div class="wf-subcard" id="now-card" hidden>
-            <div class="wf-subhead">
-              <span class="wf-section-label">Now</span>
-              <div class="wf-row" style="gap: 8px;">
-                <span class="wf-mono wf-meta" id="now-elapsed">0:00</span>
-                <button class="wf-stop-pill" type="button" id="now-stop" aria-label="Stop task">
-                  <span class="wf-stop-sq" aria-hidden="true"></span>
-                  <span>Stop</span>
-                </button>
-              </div>
-            </div>
-            <div class="wf-now-title" id="now-title">Active task</div>
-            <ul class="wf-timeline" id="now-steps" aria-live="polite"></ul>
-          </div>
-
-          <div class="wf-recent-block">
-            <div class="wf-subhead">
-              <span class="wf-section-label">Recent runs</span>
-              <button class="wf-link-btn" type="button" id="recent-see-all">See all</button>
-            </div>
-            <ul class="wf-recent-list" id="recent-list">
-              <li class="wf-meta">Nothing yet. Ask for something above.</li>
-            </ul>
-          </div>
-
-          <div class="wf-popover-footer">
-            <span class="wf-meta">Esc twice stops everything.</span>
-            <button class="wf-link-btn" type="button" id="open-studio-link">Studio</button>
+          <div class="wf-popover-footer wf-skydive-foot">
+            <span class="wf-meta">Esc twice stops · Ctrl+D voice</span>
+            <span class="wf-meta" id="skydive-mode-tag">Control</span>
           </div>
         </div>
 

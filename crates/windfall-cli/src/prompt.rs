@@ -22,6 +22,7 @@ pub struct ContextParts<'a> {
     pub notes: &'a [String],
     pub cursor: Option<(f64, f64)>,
     pub language: &'a str,
+    pub history: &'a [String],
 }
 
 /// The system prompt for a mode and platform.
@@ -77,7 +78,7 @@ Rules:
 
     match mode {
         Mode::Guide => p.push_str(
-            "\nMode: guide. You never operate the computer. You may only answer, point, draw (circle, arrow, highlight, clear), inspect, note and say. Answer the user's question first, then show where it is, then stop. At most 6 drawings, labels of 1-5 words.\n",
+            "\nMode: guide. You never operate the computer. You may only answer, point, draw (circle, arrow, highlight, clear), inspect, note, say, and done. Answer the user's question first, show where it is (if visible), and ALWAYS end your turn with `done \"<short summary>\"` so you do not repeat yourself. At most 6 drawings, labels of 1-5 words.\n",
         ),
         Mode::DryRun => p.push_str(
             "\nMode: dry-run. Commands are recorded and shown, not executed. Plan as if you were acting, but do not repeat commands already confirmed.\n",
@@ -94,6 +95,12 @@ Rules:
 /// The user message for one turn.
 pub fn build_context(parts: &ContextParts) -> String {
     let mut lines: Vec<String> = Vec::new();
+    if !parts.history.is_empty() {
+        lines.push(format!(
+            "Conversation history (use this context for follow-ups like \"it\", \"that\", \"play it\", \"first one\"):\n{}",
+            parts.history.join("\n")
+        ));
+    }
     lines.push(format!("Task: {}", parts.task));
     if let Some((w, h)) = parts.frame {
         lines.push(format!(
@@ -214,6 +221,7 @@ mod tests {
             notes: &[],
             cursor: Some((10.0, 20.0)),
             language: "",
+            history: &[],
         };
         let c = build_context(&parts);
         for needle in [

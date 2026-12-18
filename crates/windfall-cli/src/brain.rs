@@ -59,11 +59,8 @@ impl RiskScorer for DeciderRiskScorer {
                 .build()
             {
                 rt.block_on(async move {
-                    tokio::time::timeout(
-                        timeout,
-                        decider.decide(&[q], &desc, &[], Some(&state)),
-                    )
-                    .await
+                    tokio::time::timeout(timeout, decider.decide(&[q], &desc, &[], Some(&state)))
+                        .await
                 })
             } else {
                 Ok(Err(windfall_llm::ProviderError::Transport(
@@ -100,6 +97,10 @@ pub trait FrameSource: Send {
     fn frame(&mut self) -> Option<FrameSnapshot>;
     fn elements(&mut self) -> Vec<UiaElement>;
     fn hwnd(&self) -> Option<isize>;
+    /// Physical desktop `(origin_x, origin_y, scale)` where `physical = origin + frame * scale`.
+    fn frame_transform(&self) -> (f64, f64, f64) {
+        (0.0, 0.0, 1.0)
+    }
 }
 
 /// No capture at all: the planner runs on text alone (tests, demo).
@@ -199,7 +200,11 @@ pub struct StaticFrame {
 
 impl FrameSource for StaticFrame {
     fn frame(&mut self) -> Option<FrameSnapshot> {
-        Some(FrameSnapshot { jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9], width: self.width, height: self.height })
+        Some(FrameSnapshot {
+            jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            width: self.width,
+            height: self.height,
+        })
     }
     fn elements(&mut self) -> Vec<UiaElement> {
         Vec::new()
@@ -251,6 +256,8 @@ pub struct RunResult {
     /// Whether a verifier actually checked the `done` claim.
     pub verified: bool,
     pub error: Option<String>,
+    /// All `say "..."` messages spoken to the user during the run.
+    pub spoken: Vec<String>,
 }
 
 impl RunResult {
@@ -261,6 +268,7 @@ impl RunResult {
             turns,
             verified: false,
             error: None,
+            spoken: Vec::new(),
         }
     }
 }
@@ -335,6 +343,16 @@ pub struct Brain {
     audio_out: Option<Arc<windfall_voice::AudioPlayer>>,
     /// Optional microphone source for duplex Live voice input.
     mic: Option<Box<dyn MicSource>>,
+    /// Optional channel for mid-task user steering / interruption messages.
+    steer_rx: Option<std::sync::mpsc::Receiver<String>>,
+    /// Recent multi-turn conversation history for follow-up context ("it", "that", "first one").
+    history: Vec<String>,
+    /// Physical desktop `(origin_x, origin_y, scale)` of `last_frame`.
+    frame_xform: (f64, f64, f64),
+    /// Optional live dashboard event broadcast (`command`, `safety`, `answer`, `clocks`).
+    events: Option<tokio::sync::broadcast::Sender<serde_json::Value>>,
+    /// Optional stronger model used automatically for recovery turns on failure or repeat.
+    escalation: Option<Arc<dyn ModelProvider>>,
     /// Optional Direct2D companion overlay for orb/pill sync.
     #[cfg(windows)]
     overlay: Option<Arc<windfall_overlay::Overlay>>,
@@ -375,6 +393,11 @@ impl Brain {
             grounder: None,
             audio_out: None,
             mic: None,
+            steer_rx: None,
+            history: Vec::new(),
+            frame_xform: (0.0, 0.0, 1.0),
+            events: None,
+            escalation: None,
             #[cfg(windows)]
             overlay: None,
         }
@@ -383,6 +406,12 @@ impl Brain {
     /// Attach a bounded decision model (`step_done` verification & Live `check`).
     pub fn with_decider(mut self, decider: Arc<dyn Decider>) -> Self {
         self.decider = Some(decider);
+        self
+    }
+
+    /// Attach a stronger fallback model used automatically if a fast turn fails or repeats.
+    pub fn with_escalation(mut self, provider: Arc<dyn ModelProvider>) -> Self {
+        self.escalation = Some(provider);
         self
     }
 
@@ -410,6 +439,30 @@ impl Brain {
     pub fn with_mic(mut self, mic: impl MicSource + 'static) -> Self {
         self.mic = Some(Box::new(mic));
         self
+    }
+
+    /// Attach a channel for mid-task user steering or live text messages.
+    pub fn with_steer(mut self, rx: std::sync::mpsc::Receiver<String>) -> Self {
+        self.steer_rx = Some(rx);
+        self
+    }
+
+    /// Attach recent multi-turn conversation history so follow-up commands keep context.
+    pub fn with_history(mut self, history: Vec<String>) -> Self {
+        self.history = history;
+        self
+    }
+
+    /// Attach a live dashboard broadcast channel for realtime UI feed/clocks.
+    pub fn with_events(mut self, tx: tokio::sync::broadcast::Sender<serde_json::Value>) -> Self {
+        self.events = Some(tx);
+        self
+    }
+
+    fn emit(&self, kind: &str, data: serde_json::Value) {
+        if let Some(tx) = &self.events {
+            let _ = tx.send(serde_json::json!({ "kind": kind, "data": data }));
+        }
     }
 
     /// Bind an app identifier (typically `exe` name) for persistent per-app notes.
@@ -487,6 +540,8 @@ impl Brain {
         let mut turns = 0u32;
         let mut last_lines: Vec<String> = Vec::new();
         let mut repeats = 0u32;
+        let mut prev_frame_hash: Option<u64> = None;
+        let mut escalate_next = false;
 
         while turns < self.cfg.max_turns {
             if self.stopped() {
@@ -503,16 +558,78 @@ impl Brain {
                 &format!("Turn {turns}/{}", self.cfg.max_turns),
             );
 
+            // Fast-path instant commands that need no frame (`open`, `press`,
+            // `type`, `next tab`, `window`, media) before capturing a screenshot.
+            if turns == 1 {
+                let platform = match self.platform.as_str() {
+                    "windows" => "windows",
+                    "macos" => "macos",
+                    _ => "linux",
+                };
+                let fast_ctx = windfall_core::instant::InstantCtx {
+                    frame: None,
+                    pointer: current_pointer(),
+                    platform,
+                };
+                let now = monotonic_ms();
+                if let Some(lines) = windfall_core::instant::match_instant(
+                    task,
+                    &fast_ctx,
+                    &mut self.instant_state,
+                    now,
+                ) {
+                    self.set_overlay_state(
+                        windfall_overlay::CompanionState::Working,
+                        "Instant command",
+                    );
+                    let mut summary = "instant command".to_string();
+                    for line in lines {
+                        let (done, _failed) =
+                            self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                        if let Some(d) = done {
+                            summary = d;
+                            break;
+                        }
+                    }
+                    self.set_overlay_state(windfall_overlay::CompanionState::Done, &summary);
+                    return RunResult::new(RunStatus::Done, summary, turns);
+                }
+            }
+
+            let t_obs = Instant::now();
             let frame = self.frames.frame();
+            let (ox, oy, scale) = self.frames.frame_transform();
+            let safe_scale = if scale.is_finite() && scale > 0.01 {
+                scale
+            } else {
+                1.0
+            };
+            self.frame_xform = (ox, oy, safe_scale);
+            let cur_frame_hash = frame.as_ref().map(|f| fnv1a_64(&f.jpeg));
+            if turns > 1
+                && matches!(
+                    self.executor.mode,
+                    windfall_core::Mode::Drive | windfall_core::Mode::Background
+                )
+                && !last_lines.is_empty()
+                && cur_frame_hash.is_some()
+                && cur_frame_hash == prev_frame_hash
+            {
+                feedback.push(
+                    "visual check: screen pixels did not change after the previous action — verify focus, target coordinates, or try a different element".into(),
+                );
+            }
+            prev_frame_hash = cur_frame_hash;
             self.last_frame = frame.clone();
 
-            // Instant commands never reach the model: match, dispatch through
-            // the same gate, finish.
+            // Frame-dependent instant commands (e.g. `scroll down` / `page down`).
             if turns == 1 {
                 if let Some(f) = frame.as_ref() {
+                    let frame_ptr = current_pointer()
+                        .map(|(px, py)| ((px - ox) / safe_scale, (py - oy) / safe_scale));
                     let ctx = windfall_core::instant::InstantCtx {
                         frame: Some((f.width, f.height)),
-                        pointer: current_pointer(),
+                        pointer: frame_ptr,
                         platform: match self.platform.as_str() {
                             "windows" => "windows",
                             "macos" => "macos",
@@ -520,16 +637,20 @@ impl Brain {
                         },
                     };
                     let now = monotonic_ms();
-                    if let Some(lines) =
-                        windfall_core::instant::match_instant(task, &ctx, &mut self.instant_state, now)
-                    {
+                    if let Some(lines) = windfall_core::instant::match_instant(
+                        task,
+                        &ctx,
+                        &mut self.instant_state,
+                        now,
+                    ) {
                         self.set_overlay_state(
                             windfall_overlay::CompanionState::Working,
                             "Instant command",
                         );
                         let mut summary = "instant command".to_string();
                         for line in lines {
-                            let (done, _failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                            let (done, _failed) =
+                                self.handle_line(&line, &mut confirmed, &mut feedback).await;
                             if let Some(d) = done {
                                 summary = d;
                                 break;
@@ -541,22 +662,54 @@ impl Brain {
                 }
             }
 
+            if let Some(rx) = &self.steer_rx {
+                while let Ok(msg) = rx.try_recv() {
+                    let trimmed = msg.trim();
+                    if !trimmed.is_empty() {
+                        feedback.push(format!("user steering update: {trimmed}"));
+                        repeats = 0;
+                    }
+                }
+            }
+
             let elements = self.frames.elements();
+            let observe_ms = t_obs.elapsed().as_secs_f64() * 1000.0;
+            // Executor keeps physical desktop coordinates for `#N` presses; prompt gets
+            // frame-space coordinates matching the downscaled screenshot 1-to-1.
             self.executor.elements = elements.clone();
             self.executor.hwnd = self.frames.hwnd();
             let held = held_names(&self.executor);
+
+            let prompt_elements: Vec<UiaElement> =
+                if (safe_scale - 1.0).abs() < 1e-4 && ox == 0.0 && oy == 0.0 {
+                    elements
+                } else {
+                    elements
+                        .into_iter()
+                        .map(|mut el| {
+                            el.rect = windfall_core::types::Rect::new(
+                                ((f64::from(el.rect.x) - ox) / safe_scale).round() as i32,
+                                ((f64::from(el.rect.y) - oy) / safe_scale).round() as i32,
+                                (f64::from(el.rect.width) / safe_scale).round() as i32,
+                                (f64::from(el.rect.height) / safe_scale).round() as i32,
+                            );
+                            el
+                        })
+                        .collect()
+                };
 
             let task_lines: Vec<String> = self
                 .tasks
                 .iter()
                 .map(|(id, st, text)| format!("#{id} [{st}] {text}"))
                 .collect();
-            let cursor = current_pointer();
+            let cursor =
+                current_pointer().map(|(px, py)| ((px - ox) / safe_scale, (py - oy) / safe_scale));
             let parts = ContextParts {
                 task,
                 frame: frame.as_ref().map(|f| (f.width, f.height)),
-                elements: &elements,
-                elements_truncated: elements.len() >= windfall_uia::tree::MAX_ELEMENTS,
+                elements: &prompt_elements,
+                elements_truncated: prompt_elements.len() >= windfall_uia::tree::MAX_ELEMENTS,
                 held: &held,
                 confirmed: &confirmed,
                 feedback: &feedback,
@@ -567,11 +720,13 @@ impl Brain {
                 notes: &self.notes,
                 cursor,
                 language: &self.language,
+                history: &self.history,
             };
             let context = build_context(&parts);
             // The newest frame first, then any inspect crops made this turn.
-            let mut images: Vec<ImageAttachment> =
-                frame.map(|f| vec![ImageAttachment::new(f.jpeg)]).unwrap_or_default();
+            let mut images: Vec<ImageAttachment> = frame
+                .map(|f| vec![ImageAttachment::new(f.jpeg)])
+                .unwrap_or_default();
             images.append(&mut self.extra_images);
             let request = ChatRequest {
                 messages: vec![
@@ -593,8 +748,27 @@ impl Brain {
             let mut done: Option<String> = None;
             let mut turn_lines: Vec<String> = Vec::new();
             let mut turn_failed = false;
+            let t_infer = Instant::now();
+            let mut infer_ms: Option<f64> = None;
+            let mut dispatch_ms = 0.0f64;
 
-            let provider = self.provider.clone();
+            let provider = if escalate_next {
+                escalate_next = false;
+                if let Some(esc) = &self.escalation {
+                    self.emit(
+                        "command",
+                        serde_json::json!({
+                            "kind": "ran",
+                            "text": format!("adaptive escalation -> {} (turn {turns})", esc.name()),
+                        }),
+                    );
+                    esc.clone()
+                } else {
+                    self.provider.clone()
+                }
+            } else {
+                self.provider.clone()
+            };
             {
                 use futures_util::StreamExt;
                 let mut stream = provider.stream(request);
@@ -605,6 +779,9 @@ impl Brain {
                     }
                     match item {
                         Ok(delta) => {
+                            if infer_ms.is_none() && !delta.is_empty() {
+                                infer_ms = Some(t_infer.elapsed().as_secs_f64() * 1000.0);
+                            }
                             for line in assembler.push(&delta) {
                                 turn_lines.push(line.clone());
                                 if done.is_none() {
@@ -612,9 +789,11 @@ impl Brain {
                                         windfall_overlay::CompanionState::Working,
                                         &line,
                                     );
+                                    let t_disp = Instant::now();
                                     let (d, failed) = self
                                         .handle_line(&line, &mut confirmed, &mut feedback)
                                         .await;
+                                    dispatch_ms += t_disp.elapsed().as_secs_f64() * 1000.0;
                                     if d.is_some() {
                                         done = d;
                                     }
@@ -623,9 +802,19 @@ impl Brain {
                             }
                         }
                         Err(e) => {
-                            let mut r =
-                                RunResult::new(RunStatus::Error, "the model stream failed", turns);
-                            r.error = Some(e.to_string());
+                            let err_msg = e.to_string();
+                            if let Some(t) = &self.trace {
+                                t.record(
+                                    "error",
+                                    serde_json::json!({ "turn": turns, "message": err_msg }),
+                                );
+                            }
+                            let mut r = RunResult::new(
+                                RunStatus::Error,
+                                format!("model error: {err_msg}"),
+                                turns,
+                            );
+                            r.error = Some(err_msg);
                             self.set_overlay_state(
                                 windfall_overlay::CompanionState::Error,
                                 &r.summary,
@@ -639,14 +828,40 @@ impl Brain {
                 if let Some(line) = assembler.finish() {
                     turn_lines.push(line.clone());
                     self.set_overlay_state(windfall_overlay::CompanionState::Working, &line);
+                    let t_disp = Instant::now();
                     let (d, failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
+                    dispatch_ms += t_disp.elapsed().as_secs_f64() * 1000.0;
                     done = d;
                     turn_failed |= failed;
                 }
             }
+            let inf = infer_ms.unwrap_or_else(|| t_infer.elapsed().as_secs_f64() * 1000.0);
+            let total_ms = observe_ms + inf + dispatch_ms;
+            let clocks_json = serde_json::json!({
+                "observe": (observe_ms * 10.0).round() / 10.0,
+                "infer": (inf * 10.0).round() / 10.0,
+                "dispatch": (dispatch_ms * 10.0).round() / 10.0,
+            });
+            if let Some(t) = &self.trace {
+                let cmd_label = turn_lines.first().map(String::as_str).unwrap_or("turn");
+                t.record(
+                    "timing",
+                    serde_json::json!({
+                        "cmd": cmd_label,
+                        "clocks": clocks_json,
+                        "total_ms": (total_ms * 10.0).round() / 10.0,
+                        "ttfa_ms": ((observe_ms + inf) * 10.0).round() / 10.0,
+                    }),
+                );
+            }
+            self.emit("clocks", clocks_json);
 
             if let Some(summary) = done {
                 let mut r = RunResult::new(RunStatus::Done, summary.clone(), turns);
+                r.spoken = confirmed
+                    .iter()
+                    .filter_map(|c| c.strip_prefix("said: ").map(str::to_string))
+                    .collect();
                 if turn_failed {
                     r.summary = format!("{} (some commands failed on the way)", r.summary);
                 }
@@ -698,6 +913,9 @@ impl Brain {
                 repeats += 1;
             } else {
                 repeats = 0;
+            }
+            if turn_failed || repeats >= 1 {
+                escalate_next = true;
             }
             last_lines = turn_lines;
             if repeats >= self.cfg.max_repeats {
@@ -762,7 +980,10 @@ impl Brain {
     /// until the backend ends or the user stops. With a microphone attached
     /// ([`with_mic`](Self::with_mic)) it is a full-duplex voice session: mic audio
     /// streams to the backend and user speech barges in over agent playback.
-    pub async fn run_live(&mut self, backend: &mut dyn windfall_llm::live::LiveBackend) -> RunResult {
+    pub async fn run_live(
+        &mut self,
+        backend: &mut dyn windfall_llm::live::LiveBackend,
+    ) -> RunResult {
         use windfall_llm::live::LiveEvent;
         self.tasks.clear();
         self.notes = self
@@ -789,8 +1010,33 @@ impl Brain {
             .map(|m| windfall_voice::EnergyVad::new(m.rate()));
         let input_rate = backend.input_sample_rate().max(8_000);
         let started = Instant::now();
+        let mut last_frame_push = Instant::now();
 
         'live: loop {
+            if let Some(rx) = &self.steer_rx {
+                while let Ok(msg) = rx.try_recv() {
+                    let trimmed = msg.trim();
+                    if !trimmed.is_empty() {
+                        if let Some(p) = &self.audio_out {
+                            p.stop();
+                        }
+                        if let Some(f) = self.frames.frame() {
+                            self.last_frame = Some(f.clone());
+                            let _ = backend.send_frame(&f.jpeg);
+                            last_frame_push = Instant::now();
+                        }
+                        let _ = backend.send_text(trimmed);
+                    }
+                }
+            }
+            if mic.is_some() && last_frame_push.elapsed() >= std::time::Duration::from_millis(1500)
+            {
+                if let Some(f) = self.frames.frame() {
+                    self.last_frame = Some(f.clone());
+                    let _ = backend.send_frame(&f.jpeg);
+                }
+                last_frame_push = Instant::now();
+            }
             if self.stopped() {
                 if let Some(p) = &self.audio_out {
                     p.stop();
@@ -837,7 +1083,11 @@ impl Brain {
             };
             turns += 1;
             match ev {
-                LiveEvent::ToolCall { call_id, name, args } => match name.as_str() {
+                LiveEvent::ToolCall {
+                    call_id,
+                    name,
+                    args,
+                } => match name.as_str() {
                     "act" => {
                         self.executor.elements = self.frames.elements();
                         self.executor.hwnd = self.frames.hwnd();
@@ -846,7 +1096,12 @@ impl Brain {
                         }
                         let lines: Vec<String> = args["lines"]
                             .as_array()
-                            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let mut results = Vec::with_capacity(lines.len());
                         for line in lines {
@@ -870,12 +1125,14 @@ impl Brain {
                                 &resolved_line,
                             );
                             let before = confirmed.len();
-                            let (done, failed) =
-                                self.handle_line(&resolved_line, &mut confirmed, &mut feedback).await;
+                            let (done, failed) = self
+                                .handle_line(&resolved_line, &mut confirmed, &mut feedback)
+                                .await;
                             let detail = if confirmed.len() > before {
                                 format!("{resolved_line} (ok)")
                             } else if failed {
-                                let err = feedback.last().cloned().unwrap_or_else(|| "failed".into());
+                                let err =
+                                    feedback.last().cloned().unwrap_or_else(|| "failed".into());
                                 format!("{resolved_line} (error: {err})")
                             } else {
                                 format!("{resolved_line} (ok)")
@@ -921,8 +1178,9 @@ impl Brain {
                             .last_frame
                             .as_ref()
                             .map(|f| (f.jpeg.as_slice(), f.width, f.height));
-                        if let Some(found) =
-                            resolver.resolve(target, &self.executor.elements, frame_ref).await
+                        if let Some(found) = resolver
+                            .resolve(target, &self.executor.elements, frame_ref)
+                            .await
                         {
                             let ref_id = format!("t{next_ref}");
                             next_ref += 1;
@@ -994,7 +1252,12 @@ impl Brain {
                         }
                         let lines: Vec<String> = args["lines"]
                             .as_array()
-                            .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let mut drawn = 0usize;
                         for line in lines {
@@ -1017,7 +1280,11 @@ impl Brain {
                                             if let Some(ov) = &self.overlay {
                                                 if matches!(cmd, Command::Clear) {
                                                     ov.clear();
-                                                } else if let Some(item) = windfall_overlay::ink::InkItem::from_command(&cmd) {
+                                                } else if let Some(item) =
+                                                    windfall_overlay::ink::InkItem::from_command(
+                                                        &cmd,
+                                                    )
+                                                {
                                                     ov.add_ink(item);
                                                 }
                                             }
@@ -1047,7 +1314,9 @@ impl Brain {
                                 let id = self.tasks.len() as u32 + 1;
                                 self.tasks.push((id, "active", text.to_string()));
                                 let sub = Box::pin(self.run(text)).await;
-                                if let Some(t) = self.tasks.iter_mut().find(|(tid, _, _)| *tid == id) {
+                                if let Some(t) =
+                                    self.tasks.iter_mut().find(|(tid, _, _)| *tid == id)
+                                {
                                     t.1 = "done";
                                 }
                                 serde_json::json!({
@@ -1090,7 +1359,10 @@ impl Brain {
                         }
                     }
                     self.set_overlay_state(windfall_overlay::CompanionState::Listening, &text);
-                    eprintln!("heard{}: {text}", if final_chunk { "" } else { " (partial)" });
+                    eprintln!(
+                        "heard{}: {text}",
+                        if final_chunk { "" } else { " (partial)" }
+                    );
                 }
                 LiveEvent::TranscriptOut { text } => {
                     self.set_overlay_state(windfall_overlay::CompanionState::Thinking, &text);
@@ -1159,6 +1431,8 @@ impl Brain {
                 if let Some(ov) = &self.overlay {
                     ov.say(text);
                 }
+                self.emit("answer", serde_json::json!({ "text": text }));
+                confirmed.push(format!("said: {text}"));
                 eprintln!("say: {text}");
                 return (None, false);
             }
@@ -1213,18 +1487,22 @@ impl Brain {
             } => {
                 let Some(ptr) = self.pointer.clone() else {
                     feedback.push(
-                        "point instruction requires model.pointer = \"dexter\" (not configured)".into(),
+                        "point instruction requires model.pointer = \"dexter\" (not configured)"
+                            .into(),
                     );
                     return (None, false);
                 };
                 if let Some(f) = self.frames.frame() {
                     self.last_frame = Some(f);
                 }
-                let snap = self.last_frame.clone().map(|f| windfall_llm::dexter::DexterFrame {
-                    jpeg: f.jpeg,
-                    width: f.width as i32,
-                    height: f.height as i32,
-                });
+                let snap = self
+                    .last_frame
+                    .clone()
+                    .map(|f| windfall_llm::dexter::DexterFrame {
+                        jpeg: f.jpeg,
+                        width: f.width as i32,
+                        height: f.height as i32,
+                    });
                 let stop_after_press = self.executor.mode == windfall_core::Mode::DryRun;
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
                 let ptr_fut = ptr.point(
@@ -1241,16 +1519,21 @@ impl Brain {
                 while let Ok(l) = rx.try_recv() {
                     produced.push(l);
                 }
-                let mut any_failed = point_res.status == "error" || point_res.status == "impossible";
+                let mut any_failed =
+                    point_res.status == "error" || point_res.status == "impossible";
                 for subline in produced {
-                    let (d, failed) = Box::pin(self.handle_line(&subline, confirmed, feedback)).await;
+                    let (d, failed) =
+                        Box::pin(self.handle_line(&subline, confirmed, feedback)).await;
                     any_failed |= failed;
                     if d.is_some() {
                         return (d, any_failed);
                     }
                 }
                 if !point_res.detail.is_empty() && any_failed {
-                    feedback.push(format!("pointer {}: {}", point_res.status, point_res.detail));
+                    feedback.push(format!(
+                        "pointer {}: {}",
+                        point_res.status, point_res.detail
+                    ));
                 }
                 return (None, any_failed);
             }
@@ -1261,7 +1544,10 @@ impl Brain {
                     feedback.push("inspect needs a screenshot".to_string());
                     return (None, false);
                 };
-                match windfall_core::frame::crop_jpeg(f.jpeg.as_slice(), windfall_core::types::Rect::new(*x, *y, *w, *h)) {
+                match windfall_core::frame::crop_jpeg(
+                    f.jpeg.as_slice(),
+                    windfall_core::types::Rect::new(*x, *y, *w, *h),
+                ) {
                     Ok((jpeg, cw, ch)) => {
                         self.extra_images.push(ImageAttachment::new(jpeg));
                         eprintln!("inspect {x} {y} {w} {h} -> {cw}x{ch} crop attached");
@@ -1272,6 +1558,10 @@ impl Brain {
             }
             _ => {}
         }
+
+        // Map frame-space coordinates (e.g. 1280x720 screenshot) to exact physical
+        // Windows virtual-desktop pixels (e.g. 1920x1080) before gating/executing.
+        let cmd = scale_command_to_desktop(cmd, self.frame_xform);
 
         let ctx = GateContext {
             platform: self.platform.clone(),
@@ -1307,6 +1597,10 @@ impl Brain {
         };
 
         if let Verdict::Block { reason } = verdict {
+            self.emit(
+                "safety",
+                serde_json::json!({"kind": "block", "text": format!("{line} ({reason})")}),
+            );
             feedback.push(format!("blocked: {reason}"));
             return (None, true);
         }
@@ -1314,10 +1608,15 @@ impl Brain {
         #[cfg(windows)]
         if let Some(ov) = &self.overlay {
             use windfall_core::dsl::PointTarget;
+            if matches!(cmd, Command::Clear) {
+                ov.clear();
+            } else if let Some(ink) = windfall_overlay::InkItem::from_command(&cmd) {
+                ov.add_ink(ink);
+            }
             let target = match &cmd {
-                Command::Click { x, y, .. }
-                | Command::Double { x, y }
-                | Command::Move { x, y } => Some((*x, *y)),
+                Command::Click { x, y, .. } | Command::Double { x, y } | Command::Move { x, y } => {
+                    Some((*x, *y))
+                }
                 Command::Point {
                     target: PointTarget::Coords { x, y },
                     ..
@@ -1341,6 +1640,22 @@ impl Brain {
             };
             if let Some((tx, ty)) = target {
                 ov.fly_to(tx as f32, ty as f32);
+                if let Command::Point { label, .. } = &cmd {
+                    ov.add_ink(windfall_overlay::InkItem::Circle {
+                        x: tx,
+                        y: ty,
+                        r: 22.0,
+                        color: "#ff7246".into(),
+                    });
+                    if let Some(lbl) = label.as_deref().filter(|s| !s.trim().is_empty()) {
+                        ov.add_ink(windfall_overlay::InkItem::Label {
+                            x: tx + 26.0,
+                            y: (ty - 12.0).max(8.0),
+                            text: lbl.to_string(),
+                            color: "#ff7246".into(),
+                        });
+                    }
+                }
             }
         }
 
@@ -1353,6 +1668,13 @@ impl Brain {
         }
         let ok = outcome.ok();
         let summary = outcome.summary();
+        self.emit(
+            "command",
+            serde_json::json!({
+                "kind": if ok { "ran" } else { "blocked" },
+                "text": format!("{line} -> {summary}"),
+            }),
+        );
         eprintln!("{line} -> {summary}");
         confirmed.push(format!("{line} ({summary})"));
         if !ok {
@@ -1382,6 +1704,77 @@ fn trace_cmd(trace: &Option<Arc<TraceStore>>, line: &str, kind: &str) {
     if let Some(t) = trace {
         t.record("command", serde_json::json!({"line": line, "kind": kind}));
     }
+}
+
+/// Map screenshot frame coordinates into physical Windows virtual-desktop coordinates.
+fn scale_command_to_desktop(cmd: Command, (ox, oy, scale): (f64, f64, f64)) -> Command {
+    if (scale - 1.0).abs() < 1e-4 && ox == 0.0 && oy == 0.0 {
+        return cmd;
+    }
+    let sx = |x: f64| ox + x * scale;
+    let sy = |y: f64| oy + y * scale;
+    match cmd {
+        Command::Move { x, y } => Command::Move { x: sx(x), y: sy(y) },
+        Command::Click {
+            x,
+            y,
+            button,
+            count,
+        } => Command::Click {
+            x: sx(x),
+            y: sy(y),
+            button,
+            count,
+        },
+        Command::Double { x, y } => Command::Double { x: sx(x), y: sy(y) },
+        Command::Drag { x1, y1, x2, y2 } => Command::Drag {
+            x1: sx(x1),
+            y1: sy(y1),
+            x2: sx(x2),
+            y2: sy(y2),
+        },
+        Command::Scroll { x, y, dx, dy } => Command::Scroll {
+            x: sx(x),
+            y: sy(y),
+            dx,
+            dy,
+        },
+        Command::Point {
+            target: windfall_core::dsl::PointTarget::Coords { x, y },
+            label,
+        } => Command::Point {
+            target: windfall_core::dsl::PointTarget::Coords { x: sx(x), y: sy(y) },
+            label,
+        },
+        Command::Circle { x, y, r } => Command::Circle {
+            x: sx(x),
+            y: sy(y),
+            r: r * scale,
+        },
+        Command::Arrow { x1, y1, x2, y2 } => Command::Arrow {
+            x1: sx(x1),
+            y1: sy(y1),
+            x2: sx(x2),
+            y2: sy(y2),
+        },
+        Command::Highlight { x, y, w, h } => Command::Highlight {
+            x: sx(f64::from(x)).round() as i32,
+            y: sy(f64::from(y)).round() as i32,
+            w: (f64::from(w) * scale).round() as i32,
+            h: (f64::from(h) * scale).round() as i32,
+        },
+        other => other,
+    }
+}
+
+/// Fast 64-bit FNV-1a fingerprint for frame-to-frame visual change detection.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 /// Milliseconds on a process-wide monotonic clock.
@@ -1414,6 +1807,8 @@ pub struct LiveFrames {
     last_elements_hwnd: Option<isize>,
     last_frame_seq: Option<u64>,
     last_elements_seq: Option<u64>,
+    last_origin: (f64, f64),
+    last_scale: f64,
 }
 
 #[cfg(windows)]
@@ -1432,6 +1827,8 @@ impl LiveFrames {
             last_elements_hwnd: None,
             last_frame_seq: None,
             last_elements_seq: None,
+            last_origin: (0.0, 0.0),
+            last_scale: 1.0,
         }
     }
 }
@@ -1441,11 +1838,21 @@ impl FrameSource for LiveFrames {
     fn frame(&mut self) -> Option<FrameSnapshot> {
         let f = self.capture.next_frame(std::time::Duration::from_secs(5))?;
         self.last_frame_seq = Some(f.seq);
+        self.last_origin = (f64::from(f.region.x), f64::from(f.region.y));
+        self.last_scale = if f.scale.is_finite() && f.scale > 0.01 {
+            f.scale
+        } else {
+            1.0
+        };
         Some(FrameSnapshot {
             jpeg: f.jpeg,
             width: f.raw.width,
             height: f.raw.height,
         })
+    }
+
+    fn frame_transform(&self) -> (f64, f64, f64) {
+        (self.last_origin.0, self.last_origin.1, self.last_scale)
     }
 
     fn elements(&mut self) -> Vec<UiaElement> {
@@ -1651,18 +2058,29 @@ mod tests {
             fn name(&self) -> &str {
                 "counting:provider"
             }
-            fn stream<'a>(&'a self, _request: ChatRequest) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::provider::ProviderError>> {
+            fn stream<'a>(
+                &'a self,
+                _request: ChatRequest,
+            ) -> windfall_llm::provider::ItemStream<
+                'a,
+                Result<String, windfall_llm::provider::ProviderError>,
+            > {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(futures_util::stream::empty())
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
         let mut b = Brain::new(
-            Arc::new(CountingProvider { calls: calls.clone() }),
+            Arc::new(CountingProvider {
+                calls: calls.clone(),
+            }),
             Gate::new(Default::default()),
             Some(Arc::new(HeuristicScorer)),
             Executor::new(Mode::DryRun),
-            Box::new(StaticFrame { width: 1000, height: 800 }),
+            Box::new(StaticFrame {
+                width: 1000,
+                height: 800,
+            }),
             None,
             BrainConfig::default(),
             Box::new(DenyAll),
@@ -1670,7 +2088,11 @@ mod tests {
         let r = b.run("scroll down").await;
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "instant command");
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "the model must never be called for an instant command");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the model must never be called for an instant command"
+        );
     }
 
     #[tokio::test]
@@ -1679,7 +2101,10 @@ mod tests {
         let provider = MockProvider::new("mock:x", vec![]);
         let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
         let mut live = FakeLive::new(vec![
-            LiveEvent::TranscriptIn { text: "click and type".into(), final_chunk: true },
+            LiveEvent::TranscriptIn {
+                text: "click and type".into(),
+                final_chunk: true,
+            },
             LiveEvent::ToolCall {
                 call_id: "t1".into(),
                 name: "act".into(),
@@ -1700,7 +2125,11 @@ mod tests {
     #[tokio::test]
     async fn live_errors_end_the_session() {
         use windfall_llm::live::{FakeLive, LiveEvent};
-        let mut b = brain_with(MockProvider::new("mock:x", vec![]), Mode::DryRun, Box::new(DenyAll));
+        let mut b = brain_with(
+            MockProvider::new("mock:x", vec![]),
+            Mode::DryRun,
+            Box::new(DenyAll),
+        );
         let mut live = FakeLive::new(vec![LiveEvent::Error("socket closed".into())]);
         let r = b.run_live(&mut live).await;
         assert_eq!(r.status, RunStatus::Error);
@@ -1710,7 +2139,11 @@ mod tests {
     #[tokio::test]
     async fn live_backend_exhaustion_is_a_clean_end() {
         use windfall_llm::live::FakeLive;
-        let mut b = brain_with(MockProvider::new("mock:x", vec![]), Mode::DryRun, Box::new(DenyAll));
+        let mut b = brain_with(
+            MockProvider::new("mock:x", vec![]),
+            Mode::DryRun,
+            Box::new(DenyAll),
+        );
         let mut live = FakeLive::new(vec![]);
         let r = b.run_live(&mut live).await;
         assert_eq!(r.status, RunStatus::Done);
@@ -1727,7 +2160,11 @@ mod tests {
         }
         impl FrameSource for JpegFrame {
             fn frame(&mut self) -> Option<FrameSnapshot> {
-                Some(FrameSnapshot { jpeg: self.jpeg.clone(), width: self.width, height: self.height })
+                Some(FrameSnapshot {
+                    jpeg: self.jpeg.clone(),
+                    width: self.width,
+                    height: self.height,
+                })
             }
             fn elements(&mut self) -> Vec<UiaElement> {
                 Vec::new()
@@ -1754,7 +2191,11 @@ mod tests {
             Gate::new(Default::default()),
             Some(Arc::new(HeuristicScorer)),
             Executor::new(Mode::DryRun),
-            Box::new(JpegFrame { jpeg, width: 64, height: 48 }),
+            Box::new(JpegFrame {
+                jpeg,
+                width: 64,
+                height: 48,
+            }),
             None,
             BrainConfig::default(),
             Box::new(DenyAll),
@@ -1763,8 +2204,16 @@ mod tests {
         assert_eq!(r.status, RunStatus::Done);
         let requests = log.lock().unwrap();
         assert_eq!(requests.len(), 2, "two planner calls");
-        assert_eq!(requests[0].images.len(), 1, "turn 1 has the screen frame only");
-        assert_eq!(requests[1].images.len(), 2, "turn 2 also carries the inspect crop");
+        assert_eq!(
+            requests[0].images.len(),
+            1,
+            "turn 1 has the screen frame only"
+        );
+        assert_eq!(
+            requests[1].images.len(),
+            2,
+            "turn 2 also carries the inspect crop"
+        );
     }
 
     #[tokio::test]
@@ -1793,15 +2242,23 @@ mod tests {
             fn stream<'a>(
                 &'a self,
                 request: ChatRequest,
-            ) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::provider::ProviderError>> {
+            ) -> windfall_llm::provider::ItemStream<
+                'a,
+                Result<String, windfall_llm::provider::ProviderError>,
+            > {
                 let turn = {
                     let mut g = self.prompts.lock().unwrap();
-                    let user_msg = request.messages.last().map(|m| m.content.clone()).unwrap_or_default();
+                    let user_msg = request
+                        .messages
+                        .last()
+                        .map(|m| m.content.clone())
+                        .unwrap_or_default();
                     g.push(user_msg);
                     g.len()
                 };
                 let reply = if turn == 1 {
-                    "task add \"open settings\"\ntask activate 1\nnote \"prefer dark mode\"\n".to_string()
+                    "task add \"open settings\"\ntask activate 1\nnote \"prefer dark mode\"\n"
+                        .to_string()
                 } else {
                     "task done 1\ndone \"ok\"\n".to_string()
                 };
@@ -1825,8 +2282,16 @@ mod tests {
         assert_eq!(r.status, RunStatus::Done);
         let seen = prompts.lock().unwrap();
         assert_eq!(seen.len(), 2);
-        assert!(seen[1].contains("#1 [active] open settings"), "turn 2 missing task: {}", seen[1]);
-        assert!(seen[1].contains("prefer dark mode"), "turn 2 missing note: {}", seen[1]);
+        assert!(
+            seen[1].contains("#1 [active] open settings"),
+            "turn 2 missing task: {}",
+            seen[1]
+        );
+        assert!(
+            seen[1].contains("prefer dark mode"),
+            "turn 2 missing note: {}",
+            seen[1]
+        );
     }
 
     #[tokio::test]
@@ -1899,7 +2364,12 @@ mod tests {
             foreground: None,
         };
         let a = scorer
-            .score(&Command::Type { text: "hello".into() }, &ctx)
+            .score(
+                &Command::Type {
+                    text: "hello".into(),
+                },
+                &ctx,
+            )
             .unwrap();
         assert!((a.risk - 0.75).abs() < 1e-6);
         assert!(a.requires_confirmation);
@@ -2131,7 +2601,10 @@ mod tests {
             // 480 samples @ 16 kHz -> 720 samples @ 24 kHz = 1440 bytes.
             assert_eq!(pcm.len(), 1440);
         }
-        assert!(sent[0].0.iter().all(|b| *b == 0), "silent chunk stays silent");
+        assert!(
+            sent[0].0.iter().all(|b| *b == 0),
+            "silent chunk stays silent"
+        );
         let loud: Vec<i16> = sent[1]
             .0
             .chunks_exact(2)
@@ -2149,6 +2622,152 @@ mod tests {
             player.queued_samples(),
             0,
             "barge-in clears queued agent audio"
+        );
+    }
+
+    #[tokio::test]
+    async fn mid_task_steering_reaches_brain_turn_context() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send("switch to dark mode instead".to_string()).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        struct CaptureProvider(Arc<std::sync::Mutex<Vec<String>>>);
+        impl ModelProvider for CaptureProvider {
+            fn name(&self) -> &str {
+                "capture:test"
+            }
+            fn stream<'a>(
+                &'a self,
+                req: ChatRequest,
+            ) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::ProviderError>>
+            {
+                let text = req
+                    .messages
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.0.lock().unwrap().push(text);
+                Box::pin(futures_util::stream::iter(vec![Ok(
+                    "done \"steered\"\n".to_string()
+                )]))
+            }
+        }
+
+        let mut brain = Brain::new(
+            Arc::new(CaptureProvider(seen.clone())),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(NoFrames),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        )
+        .with_steer(rx);
+        let res = brain.run("initial task").await;
+        assert_eq!(res.status, RunStatus::Done);
+        let prompts = seen.lock().unwrap();
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p.contains("switch to dark mode instead")),
+            "steering message must appear in planner context: {prompts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn adaptive_escalation_and_visual_check_trigger_on_failure() {
+        let escalated_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        struct FastFailProvider;
+        impl ModelProvider for FastFailProvider {
+            fn name(&self) -> &str {
+                "fast:lite"
+            }
+            fn stream<'a>(
+                &'a self,
+                _req: ChatRequest,
+            ) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::ProviderError>>
+            {
+                // Unknown element #999 in background mode fails and triggers escalation on turn 2.
+                Box::pin(futures_util::stream::iter(vec![Ok(
+                    "press #999\n".to_string()
+                )]))
+            }
+        }
+
+        struct FlagshipProvider(Arc<std::sync::Mutex<Vec<String>>>);
+        impl ModelProvider for FlagshipProvider {
+            fn name(&self) -> &str {
+                "flagship:pro"
+            }
+            fn stream<'a>(
+                &'a self,
+                req: ChatRequest,
+            ) -> windfall_llm::provider::ItemStream<'a, Result<String, windfall_llm::ProviderError>>
+            {
+                let text = req
+                    .messages
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.0.lock().unwrap().push(text);
+                Box::pin(futures_util::stream::iter(vec![Ok(
+                    "done \"recovered by flagship\"\n".to_string(),
+                )]))
+            }
+        }
+
+        let mut brain = Brain::new(
+            Arc::new(FastFailProvider),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::Background),
+            Box::new(StaticFrame {
+                width: 640,
+                height: 480,
+            }),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        )
+        .with_escalation(Arc::new(FlagshipProvider(escalated_seen.clone())));
+
+        let res = brain.run("click submit").await;
+        assert_eq!(res.status, RunStatus::Done);
+        assert!(res.summary.contains("recovered by flagship"));
+        let prompts = escalated_seen.lock().unwrap();
+        assert_eq!(
+            prompts.len(),
+            1,
+            "turn 2 must escalate to flagship provider"
+        );
+        assert!(
+            prompts[0].contains("visual check: screen pixels did not change"),
+            "identical frame must trigger visual self-check feedback: {:?}",
+            prompts[0]
+        );
+    }
+
+    #[test]
+    fn frame_coords_scale_to_physical_desktop() {
+        let cmd = Command::Click {
+            x: 640.0,
+            y: 360.0,
+            button: "left".into(),
+            count: 1,
+        };
+        let scaled = scale_command_to_desktop(cmd, (0.0, 0.0, 1.5));
+        assert_eq!(
+            scaled,
+            Command::Click {
+                x: 960.0,
+                y: 540.0,
+                button: "left".into(),
+                count: 1,
+            }
         );
     }
 }

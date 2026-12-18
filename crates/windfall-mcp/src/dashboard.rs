@@ -36,7 +36,9 @@ struct Ui;
 
 /// The total embedded payload, checked against the size budget by a test.
 pub fn bundle_bytes() -> usize {
-    Ui::iter().map(|f| Ui::get(&f).map(|c| c.data.len()).unwrap_or(0)).sum()
+    Ui::iter()
+        .map(|f| Ui::get(&f).map(|c| c.data.len()).unwrap_or(0))
+        .sum()
 }
 
 /// Everything the dashboard routes need.
@@ -57,6 +59,8 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/apps", get(api_apps))
         .route("/api/models", get(api_models))
         .route("/api/speech", get(api_speech))
+        .route("/api/windows", get(api_windows))
+        .route("/api/frame", get(api_frame))
         .route("/api/connect", post(api_connect))
         .route("/api/runs", get(api_runs))
         .route("/api/replay/{id}", get(api_replay))
@@ -66,6 +70,12 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/act", post(api_act))
         .route("/api/task", post(api_task))
         .route("/api/voice", post(api_voice))
+        .route("/api/steer", post(api_steer))
+        .route("/api/private", post(api_private))
+        .route("/api/model", post(api_model))
+        .route("/api/chat/clear", post(api_chat_clear))
+        .route("/api/live/start", post(api_live_start))
+        .route("/api/live/stop", post(api_live_stop))
         .route("/api/stop", post(api_stop))
         .route("/api/mode", post(api_mode))
         .route("/ws", get(ws))
@@ -76,10 +86,26 @@ pub fn router(state: Arc<DashboardState>) -> Router {
 // static UI
 // ---------------------------------------------------------------------------
 
-async fn index() -> Response {
+async fn index(State(s): State<Arc<DashboardState>>) -> Response {
     match Ui::get("index.html") {
-        Some(f) => Html(String::from_utf8_lossy(&f.data).into_owned()).into_response(),
-        None => (StatusCode::INTERNAL_SERVER_ERROR, "index.html missing from the bundle").into_response(),
+        Some(f) => {
+            let html = String::from_utf8_lossy(&f.data).into_owned();
+            // Inject same-origin session token on loopback HTML so reloads and
+            // bookmarks stay paired without ever exposing credentials cross-origin.
+            let escaped = s.token.replace('&', "&amp;").replace('"', "&quot;");
+            let meta = format!(r#"  <meta name="wf-token" content="{escaped}">"#);
+            let body = if html.contains("</head>") {
+                html.replacen("</head>", &format!("{meta}\n</head>"), 1)
+            } else {
+                html
+            };
+            ([(header::CACHE_CONTROL, "no-store")], Html(body)).into_response()
+        }
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "index.html missing from the bundle",
+        )
+            .into_response(),
     }
 }
 
@@ -88,7 +114,14 @@ async fn asset(UrlPath(file): UrlPath<String>) -> Response {
         return (StatusCode::NOT_FOUND, "no such asset").into_response();
     };
     let mime = mime_of(&file);
-    ([(header::CONTENT_TYPE, mime)], f.data).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        f.data,
+    )
+        .into_response()
 }
 
 /// Content type by extension (the only three kinds the bundle has).
@@ -109,7 +142,10 @@ pub fn mime_of(file: &str) -> &'static str {
 
 /// Constant-time bearer check. Every mutating route calls this first.
 pub fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     let Some(given) = value.strip_prefix("Bearer ") else {
@@ -139,7 +175,12 @@ fn require_auth(headers: &HeaderMap, state: &DashboardState) -> Option<Response>
 
 /// The always-visible privacy line, in plain words.
 /// Returns (text, css category).
-pub fn disclosure(cfg: &WindfallConfig, mode: Mode, private_app: Option<&str>, active: bool) -> (String, &'static str) {
+pub fn disclosure(
+    cfg: &WindfallConfig,
+    mode: Mode,
+    private_app: Option<&str>,
+    active: bool,
+) -> (String, &'static str) {
     let planner = cfg.model.planner.as_str();
     let (provider, model) = planner.split_once(':').unwrap_or(("custom", planner));
     let model_short = model.split('/').next_back().unwrap_or(model);
@@ -175,7 +216,10 @@ pub fn disclosure(cfg: &WindfallConfig, mode: Mode, private_app: Option<&str>, a
             "local",
         );
     }
-    (format!("Screen -> {} ({model_short})", title(provider)), "cloud")
+    (
+        format!("Screen -> {} ({model_short})", title(provider)),
+        "cloud",
+    )
 }
 
 fn title(s: &str) -> String {
@@ -211,13 +255,27 @@ fn status_snapshot(s: &DashboardState) -> Value {
     let mut recent_tasks = s.desktop.tasks().unwrap_or_default();
     recent_tasks.sort_by_key(|a| std::cmp::Reverse(a.id));
     let working = recent_tasks.iter().any(|t| t.status == "running");
+    let live_active = s.desktop.live_active();
     recent_tasks.truncate(5);
 
-    let active = working || mode != Mode::DryRun;
-    let private_app = if mode == Mode::Background { Some("target app") } else { None };
-    let (text, vis) = disclosure(&s.cfg, mode, private_app, active);
+    let private_app = s.desktop.private_app();
+    let planner = s
+        .desktop
+        .current_planner()
+        .unwrap_or_else(|| s.cfg.model.planner.clone());
+    let mut cfg_view = s.cfg.clone();
+    cfg_view.model.planner = planner.clone();
+    let active = working || live_active || mode != Mode::DryRun;
+    let private_label = private_app.as_deref().or(if mode == Mode::Background {
+        Some("target app")
+    } else {
+        None
+    });
+    let (text, vis) = disclosure(&cfg_view, mode, private_label, active);
     let label = if working {
         "Working"
+    } else if live_active {
+        "Live"
     } else {
         match mode {
             Mode::Drive => "Ready",
@@ -226,15 +284,22 @@ fn status_snapshot(s: &DashboardState) -> Value {
             Mode::DryRun => "Preview Only",
         }
     };
+    let state_word = if working {
+        "working"
+    } else if live_active {
+        "listening"
+    } else {
+        "idle"
+    };
     let clocks = latest_clocks(&s.runs_dir);
     let hw = windfall_core::hardware::HardwareProfile::detect();
     json!({
         "label": label,
-        "state": if working { "working" } else { "idle" },
+        "state": state_word,
         "disclosure": text,
         "visibility": vis,
         "mode": mode.as_str(),
-        "planner": s.cfg.model.planner,
+        "planner": planner,
         "decider": s.cfg.model.decider,
         "grounder": if s.cfg.model.grounder.is_empty() { Value::Null } else { json!(s.cfg.model.grounder) },
         "pointer": if s.cfg.model.pointer.is_empty() { Value::Null } else { json!(s.cfg.model.pointer) },
@@ -242,10 +307,13 @@ fn status_snapshot(s: &DashboardState) -> Value {
         "fallback_models": s.cfg.model.fallback_models,
         "stt": if s.cfg.model.stt.is_empty() { Value::Null } else { json!(s.cfg.model.stt) },
         "live": if s.cfg.model.live.is_empty() { Value::Null } else { json!(s.cfg.model.live) },
+        "live_active": live_active,
+        "private_app": private_app,
         "exclusions": s.cfg.capture.exclude_apps,
         "hardware": hw,
         "clocks": clocks,
         "tasks": recent_tasks,
+        "chat": s.desktop.chat_history(),
     })
 }
 
@@ -266,7 +334,9 @@ async fn api_models(
     State(s): State<Arc<DashboardState>>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
-    let refresh = params.get("refresh").is_some_and(|v| v == "1" || v == "true");
+    let refresh = params
+        .get("refresh")
+        .is_some_and(|v| v == "1" || v == "true");
     let mut catalogs = serde_json::Map::new();
     for vendor in windfall_llm::catalog::CATALOG_VENDORS {
         let entry = if refresh {
@@ -283,7 +353,9 @@ async fn api_models(
                     let capable: Vec<_> = c.filtered(true, true).into_iter().take(40).collect();
                     json!({ "source": c.source, "total": c.models.len(), "capable_count": capable.len(), "models": capable })
                 }
-                None => json!({ "source": "uncached", "total": 0, "capable_count": 0, "models": [] }),
+                None => {
+                    json!({ "source": "uncached", "total": 0, "capable_count": 0, "models": [] })
+                }
             }
         };
         catalogs.insert((*vendor).to_string(), entry);
@@ -314,20 +386,33 @@ async fn api_connect(
         return deny;
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("windfall.exe"));
-    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let dry_run = body
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if body.get("all").and_then(Value::as_bool) == Some(true) {
         let mut outcomes = Vec::new();
         for res in windfall_core::connect::connect_detected_clients(&exe, dry_run) {
             match res {
                 Ok(o) => outcomes.push(o),
-                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+                Err(e) => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e})))
+                        .into_response()
+                }
             }
         }
         return Json(json!({"ok": true, "outcomes": outcomes})).into_response();
     }
-    let client = body.get("client").and_then(Value::as_str).unwrap_or_default();
+    let client = body
+        .get("client")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if client.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "missing client or all=true"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "missing client or all=true"})),
+        )
+            .into_response();
     }
     match windfall_core::connect::connect_client(client, &exe, dry_run) {
         Ok(o) => Json(json!({"ok": true, "outcome": o})).into_response(),
@@ -336,8 +421,12 @@ async fn api_connect(
 }
 
 async fn api_config(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    let planner = s
+        .desktop
+        .current_planner()
+        .unwrap_or_else(|| s.cfg.model.planner.clone());
     Json(json!({
-        "planner": s.cfg.model.planner,
+        "planner": planner,
         "decider": s.cfg.model.decider,
         "grounder": s.cfg.model.grounder,
         "pointer": s.cfg.model.pointer,
@@ -416,20 +505,35 @@ fn run_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<(String, PathBuf)> = entries
+    let mut out: Vec<(u64, String, PathBuf)> = entries
         .flatten()
-        .filter(|e| e.path().join("trace.jsonl").is_file())
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().join("trace.jsonl")))
+        .filter_map(|e| {
+            let trace = e.path().join("trace.jsonl");
+            if !trace.is_file() {
+                return None;
+            }
+            let secs = std::fs::metadata(&trace)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some((secs, e.file_name().to_string_lossy().into_owned(), trace))
+        })
         .collect();
-    out.sort_by(|a, b| b.0.cmp(&a.0)); // newest first (ids sort by time)
-    out
+    // Newest modified first; tie-break by id descending for same-second fixtures.
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    out.into_iter().map(|(_, id, p)| (id, p)).collect()
 }
 
 /// Every run in the directory, newest first.
 pub fn list_runs(dir: &Path) -> Vec<RunSummary> {
     run_dirs(dir)
         .into_iter()
-        .map(|(id, path)| RunSummary { id, events: read_jsonl(&path).len() })
+        .map(|(id, path)| RunSummary {
+            id,
+            events: read_jsonl(&path).len(),
+        })
         .collect()
 }
 
@@ -445,10 +549,20 @@ fn event_text(rec: &Value) -> String {
         ),
         "command" => {
             let line = rec.get("line").and_then(Value::as_str).unwrap_or("");
-            let out = rec.get("outcome").map(|o| {
-                o.get("outcome").and_then(Value::as_str).unwrap_or("").to_string()
-            }).unwrap_or_default();
-            if out.is_empty() { line.to_string() } else { format!("{line} -> {out}") }
+            let out = rec
+                .get("outcome")
+                .map(|o| {
+                    o.get("outcome")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            if out.is_empty() {
+                line.to_string()
+            } else {
+                format!("{line} -> {out}")
+            }
         }
         "safety" => format!(
             "{} [{}]",
@@ -458,9 +572,15 @@ fn event_text(rec: &Value) -> String {
         "timing" => format!(
             "{}: total {} ms",
             rec.get("cmd").and_then(Value::as_str).unwrap_or("?"),
-            rec.get("total_ms").and_then(Value::as_f64).map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into())
+            rec.get("total_ms")
+                .and_then(Value::as_f64)
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "-".into())
         ),
-        other => format!("{other} {}", rec.get("message").and_then(Value::as_str).unwrap_or("")),
+        other => format!(
+            "{other} {}",
+            rec.get("message").and_then(Value::as_str).unwrap_or("")
+        ),
     }
 }
 
@@ -488,12 +608,20 @@ pub fn load_run(dir: &Path, id: &str) -> Option<RunDetail> {
             ReplayEvent {
                 seq: i + 1,
                 ts_ms: rec.get("ts_ms").and_then(Value::as_u64).unwrap_or(0),
-                kind: rec.get("kind").and_then(Value::as_str).unwrap_or("event").to_string(),
+                kind: rec
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("event")
+                    .to_string(),
                 text: event_text(rec),
             }
         })
         .collect();
-    Some(RunDetail { id: id.to_string(), events, clocks })
+    Some(RunDetail {
+        id: id.to_string(),
+        events,
+        clocks,
+    })
 }
 
 fn median_p95(mut values: Vec<f64>) -> (Option<f64>, Option<f64>) {
@@ -521,7 +649,11 @@ pub fn metrics(dir: &Path) -> Metrics {
                 "command" => {
                     m.commands += 1;
                     let line = rec.get("line").and_then(Value::as_str).unwrap_or("");
-                    let outcome = rec.get("outcome").and_then(|o| o.get("outcome")).and_then(Value::as_str).unwrap_or("");
+                    let outcome = rec
+                        .get("outcome")
+                        .and_then(|o| o.get("outcome"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     if line.starts_with("done") && outcome != "failed" {
                         m.done += 1;
                     }
@@ -611,7 +743,10 @@ async fn api_runs(State(s): State<Arc<DashboardState>>) -> Json<Value> {
     Json(json!({ "runs": list_runs(&s.runs_dir) }))
 }
 
-async fn api_replay(State(s): State<Arc<DashboardState>>, UrlPath(id): UrlPath<String>) -> Response {
+async fn api_replay(
+    State(s): State<Arc<DashboardState>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     match load_run(&s.runs_dir, &id) {
         Some(run) => Json(run).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({"error": "no such run"}))).into_response(),
@@ -649,21 +784,38 @@ async fn api_notes_post(
     }
     match notes.save() {
         Ok(()) => Json(json!({"ok": true, "app": app})).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
-async fn api_act(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn api_act(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
     }
     let lines: Vec<String> = body
         .get("lines")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     if lines.is_empty() || lines.len() > 12 {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "lines must have 1..12 entries"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "lines must have 1..12 entries"})),
+        )
+            .into_response();
     }
     match s.desktop.act(&lines) {
         Ok(results) => Json(json!({"results": results})).into_response(),
@@ -671,18 +823,52 @@ async fn api_act(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(
     }
 }
 
-async fn api_task(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn api_task(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
     }
     let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
     if text.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "empty task"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "empty task"})),
+        )
+            .into_response();
     }
     let mode = body.get("mode").and_then(Value::as_str).map(str::to_string);
     match s.desktop.run_task(text, mode, None) {
         Ok(id) => Json(json!({"id": id, "message": format!("task {id} started")})).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+fn friendly_stt_error(e: &windfall_voice::SttError) -> String {
+    match e {
+        windfall_voice::SttError::Http { status: 429, .. } => {
+            "Speech model hit its rate/daily limit (HTTP 429). Try again or switch speech model in Settings.".into()
+        }
+        windfall_voice::SttError::Http { status: 401 | 403, .. } => {
+            "Speech provider rejected the API key. Check Settings -> Models.".into()
+        }
+        windfall_voice::SttError::Http { status, .. } => {
+            format!("Speech service returned HTTP {status}. Try again.")
+        }
+        windfall_voice::SttError::KeyMissing(k) => {
+            format!("Speech API key missing ({k}). Set it in Settings -> Models.")
+        }
+        other => {
+            let s = other.to_string();
+            let first = s.lines().next().unwrap_or(&s);
+            if first.len() > 160 {
+                format!("{}...", &first[..160])
+            } else {
+                first.to_string()
+            }
+        }
     }
 }
 
@@ -723,8 +909,8 @@ async fn api_voice(
     };
 
     let rec = tokio::task::spawn_blocking(move || -> Result<(Vec<i16>, u32), String> {
-        let mic = windfall_voice::MicCapture::start()
-            .map_err(|e| format!("Microphone error: {e}"))?;
+        let mic =
+            windfall_voice::MicCapture::start().map_err(|e| format!("Microphone error: {e}"))?;
         let rate = mic.rate();
         let mut vad = windfall_voice::EnergyVad::new(rate);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(max_seconds);
@@ -774,14 +960,44 @@ async fn api_voice(
             .into_response();
     }
 
-    let transcript = match stt.transcribe(&utterance, rate).await {
-        Ok(t) => t.trim().to_string(),
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Speech recognition failed: {e}")})),
-            )
-                .into_response();
+    let primary_res = stt.transcribe(&utterance, rate).await;
+    let transcript = match primary_res {
+        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+        primary_other => {
+            // If cloud STT failed or returned blank, fall back to offline Windows SAPI.
+            let fallback = if stt_spec != "native" {
+                windfall_voice::resolve_stt("native", &s.cfg)
+                    .ok()
+                    .map(|fb| async move { fb.transcribe(&utterance, rate).await })
+            } else {
+                None
+            };
+            if let Some(fut) = fallback {
+                match fut.await {
+                    Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+                    _ => match primary_other {
+                        Ok(_) => String::new(),
+                        Err(e) => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": friendly_stt_error(&e)})),
+                            )
+                                .into_response();
+                        }
+                    },
+                }
+            } else {
+                match primary_other {
+                    Ok(_) => String::new(),
+                    Err(e) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": friendly_stt_error(&e)})),
+                        )
+                            .into_response();
+                    }
+                }
+            }
         }
     };
 
@@ -813,6 +1029,140 @@ async fn api_voice(
     .into_response()
 }
 
+async fn api_chat_clear(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    s.desktop.clear_chat();
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn api_windows(State(s): State<Arc<DashboardState>>) -> Json<Value> {
+    Json(json!({
+        "apps": s.desktop.running_apps(),
+        "private_app": s.desktop.private_app(),
+    }))
+}
+
+async fn api_frame(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let desktop = s.desktop.clone();
+    let private_app = desktop.private_app();
+    let res = tokio::task::spawn_blocking(move || desktop.observe()).await;
+    match res {
+        Ok(Ok(obs)) => Json(json!({
+            "jpeg_b64": obs.jpeg_b64,
+            "width": obs.width,
+            "height": obs.height,
+            "elements_count": obs.elements.len(),
+            "private_app": private_app,
+        }))
+        .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("frame capture failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_steer(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
+    match s.desktop.steer(text) {
+        Ok(message) => Json(json!({"ok": true, "message": message})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_private(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let app = body.get("app").and_then(Value::as_str).map(str::to_string);
+    match s.desktop.set_private_app(app) {
+        Ok(selected) => Json(json!({
+            "ok": true,
+            "private_app": selected,
+            "message": selected.as_deref().map(|a| format!("Private mode: only {a}")).unwrap_or_else(|| "Whole screen access".into()),
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_model(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let spec = body
+        .get("planner")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match s.desktop.set_planner(spec) {
+        Ok(selected) => Json(json!({
+            "ok": true,
+            "planner": selected,
+            "message": format!("Switched AI model to {selected}"),
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_live_start(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let prompt = body.get("prompt").and_then(Value::as_str);
+    let mode = body.get("mode").and_then(Value::as_str).map(str::to_string);
+    match s.desktop.start_live(prompt, mode) {
+        Ok(message) => {
+            Json(json!({"ok": true, "live_active": true, "message": message})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_live_stop(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match s.desktop.stop_live() {
+        Ok(()) => {
+            Json(json!({"ok": true, "live_active": false, "message": "Live session stopped"}))
+                .into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
 async fn api_stop(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
@@ -823,7 +1173,11 @@ async fn api_stop(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> R
     }
 }
 
-async fn api_mode(State(s): State<Arc<DashboardState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn api_mode(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
     }
@@ -840,16 +1194,33 @@ async fn ws(ws: WebSocketUpgrade, State(s): State<Arc<DashboardState>>) -> Respo
 }
 
 async fn ws_loop(mut socket: WebSocket, s: Arc<DashboardState>) {
+    let mut rx = s.desktop.subscribe_events();
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
-        let snap = status_snapshot(&s);
-        let payload = json!({
-            "kind": "status",
-            "data": snap,
-        });
-        if socket.send(WsMessage::Text(payload.to_string().into())).await.is_err() {
-            return;
+        tokio::select! {
+            _ = tick.tick() => {
+                let snap = status_snapshot(&s);
+                let payload = json!({
+                    "kind": "status",
+                    "data": snap,
+                });
+                if socket.send(WsMessage::Text(payload.to_string().into())).await.is_err() {
+                    return;
+                }
+            }
+            ev = async {
+                match rx.as_mut() {
+                    Some(r) => r.recv().await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(msg) = ev {
+                    if socket.send(WsMessage::Text(msg.to_string().into())).await.is_err() {
+                        return;
+                    }
+                }
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
 
@@ -895,7 +1266,9 @@ mod tests {
     /// All `--var: #hex` pairs of a block (CSS comments stripped first).
     fn tokens_of(css: &str, selector: &str) -> std::collections::BTreeMap<String, String> {
         let mut out = std::collections::BTreeMap::new();
-        let start = css.find(selector).unwrap_or_else(|| panic!("no {selector} block"));
+        let start = css
+            .find(selector)
+            .unwrap_or_else(|| panic!("no {selector} block"));
         let rest = &css[start..];
         // Skip past the selector itself: the first ':' belongs to it.
         let open = rest.find('{').unwrap_or(0) + 1;
@@ -903,7 +1276,9 @@ mod tests {
         let end = rest.find('}').unwrap_or(rest.len());
         let block = strip_comments(&rest[..end]);
         for decl in block.split(';') {
-            let Some((name, value)) = decl.split_once(':') else { continue };
+            let Some((name, value)) = decl.split_once(':') else {
+                continue;
+            };
             let name = name.trim();
             let value = value.trim();
             if name.starts_with("--") && value.starts_with('#') {
@@ -930,26 +1305,43 @@ mod tests {
     }
 
     fn audit_theme(name: &str, vars: &std::collections::BTreeMap<String, String>) {
-        let get = |k: &str| vars.get(k).unwrap_or_else(|| panic!("{name}: missing {k}")).clone();
+        let get = |k: &str| {
+            vars.get(k)
+                .unwrap_or_else(|| panic!("{name}: missing {k}"))
+                .clone()
+        };
         let canvas = get("--bg-canvas");
         let surface = get("--bg-surface");
         // Normal text: 4.5:1 against both backgrounds it can sit on.
         for key in ["--text-primary", "--text-secondary", "--text-muted"] {
             for bg in [&canvas, &surface] {
                 let ratio = contrast(&get(key), bg).unwrap();
-                assert!(ratio >= 4.5, "{name}: {key} on {bg} is {ratio:.2}:1, needs 4.5");
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: {key} on {bg} is {ratio:.2}:1, needs 4.5"
+                );
             }
         }
         // Meaningful UI (focus borders, accents, state dots): 3:1.
-        for key in ["--accent-primary", "--border-strong", "--state-danger", "--state-done", "--state-paused"] {
+        for key in [
+            "--accent-primary",
+            "--border-strong",
+            "--state-danger",
+            "--state-done",
+            "--state-paused",
+        ] {
             let ratio = contrast(&get(key), &canvas).unwrap();
-            assert!(ratio >= 3.0, "{name}: {key} on canvas is {ratio:.2}:1, needs 3.0");
+            assert!(
+                ratio >= 3.0,
+                "{name}: {key} on canvas is {ratio:.2}:1, needs 3.0"
+            );
         }
     }
 
     #[test]
     fn design_tokens_meet_wcag_aa_contrast_in_both_themes() {
-        let css = String::from_utf8_lossy(&Ui::get("tokens.css").expect("tokens.css").data).into_owned();
+        let css =
+            String::from_utf8_lossy(&Ui::get("tokens.css").expect("tokens.css").data).into_owned();
         audit_theme("dark", &tokens_of(&css, ":root {"));
         audit_theme("light", &tokens_of(&css, "[data-theme=\"light\"] {"));
     }
@@ -957,7 +1349,12 @@ mod tests {
     // ---- HTML/ARIA/zero-CDN audit ---------------------------------------
 
     fn ui_file(name: &str) -> String {
-        String::from_utf8_lossy(&Ui::get(name).unwrap_or_else(|| panic!("{name} missing")).data).into_owned()
+        String::from_utf8_lossy(
+            &Ui::get(name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+                .data,
+        )
+        .into_owned()
     }
 
     #[test]
@@ -965,7 +1362,10 @@ mod tests {
         for file in ["index.html", "app.css", "app.js", "tokens.css"] {
             let text = ui_file(file);
             assert!(!text.contains("http://"), "{file} has an http:// reference");
-            assert!(!text.contains("https://"), "{file} has an https:// reference");
+            assert!(
+                !text.contains("https://"),
+                "{file} has an https:// reference"
+            );
             assert!(!text.contains("cdn."), "{file} reaches for a CDN");
         }
     }
@@ -976,10 +1376,19 @@ mod tests {
         for needle in ["<header", "<nav", "<main", "<aside", "<section", "<dialog"] {
             assert!(html.contains(needle), "missing landmark {needle}");
         }
-        assert!(html.contains("aria-live=\"polite\""), "no polite live region");
-        assert!(html.contains("aria-live=\"assertive\""), "no assertive live region for safety");
+        assert!(
+            html.contains("aria-live=\"polite\""),
+            "no polite live region"
+        );
+        assert!(
+            html.contains("aria-live=\"assertive\""),
+            "no assertive live region for safety"
+        );
         assert!(html.contains("aria-label"), "icon buttons must be labeled");
-        assert!(html.contains("role=\"tablist\""), "the mode switch needs a tablist");
+        assert!(
+            html.contains("role=\"tablist\""),
+            "the mode switch needs a tablist"
+        );
         assert!(html.contains("<label"), "form controls need labels");
     }
 
@@ -1005,17 +1414,26 @@ mod tests {
     #[test]
     fn js_uses_raf_batching_and_no_eval() {
         let js = ui_file("app.js");
-        assert!(js.contains("requestAnimationFrame"), "updates must be batched into a frame");
+        assert!(
+            js.contains("requestAnimationFrame"),
+            "updates must be batched into a frame"
+        );
         assert!(!js.contains("eval("), "no eval");
         assert!(!js.contains("document.write"), "no document.write");
-        assert!(js.contains("ArrowLeft"), "segmented control needs arrow-key navigation");
+        assert!(
+            js.contains("ArrowLeft"),
+            "segmented control needs arrow-key navigation"
+        );
     }
 
     #[test]
     fn bundle_stays_under_150kb() {
         let bytes = bundle_bytes();
         assert!(bytes > 0);
-        assert!(bytes < 150 * 1024, "bundle is {bytes} bytes, budget is 153600");
+        assert!(
+            bytes < 150 * 1024,
+            "bundle is {bytes} bytes, budget is 153600"
+        );
     }
 
     // ---- API integration over real JSONL fixtures ------------------------
@@ -1027,18 +1445,24 @@ mod tests {
             std::fs::create_dir_all(&run).unwrap();
             std::fs::write(run.join("trace.jsonl"), lines.join("\n") + "\n").unwrap();
         };
-        write("s_002", &[
-            r#"{"ts_ms":10,"session":"s_002","kind":"session","task":"open notepad","provider":"ollama:qwen2.5-vl","mode":"dry-run"}"#,
-            r#"{"ts_ms":11,"session":"s_002","kind":"command","line":"click 10 10","outcome":{"outcome":"planned"}}"#,
-            r#"{"ts_ms":12,"session":"s_002","kind":"timing","cmd":"click","clocks":{"observe":4.0,"infer":80.0,"dispatch":0.5},"total_ms":84.5,"ttfa_ms":84.5}"#,
-            r#"{"ts_ms":13,"session":"s_002","kind":"safety","line":"type \"send the email\"","verdict":"confirm","risk":1.0}"#,
-        ]);
-        write("s_001", &[
-            r#"{"ts_ms":1,"session":"s_001","kind":"session","task":"x","provider":"openrouter:anthropic/claude","mode":"dry-run"}"#,
-            r#"{"ts_ms":2,"session":"s_001","kind":"command","line":"done \"ok\"","outcome":{"outcome":"ran"}}"#,
-            r#"{"ts_ms":3,"session":"s_001","kind":"safety","line":"type \"rm -rf /\"","verdict":"block"}"#,
-            r#"{"ts_ms":4,"session":"s_001","kind":"timing","cmd":"click","clocks":{"observe":2.0,"infer":200.0,"dispatch":1.0},"total_ms":203.0,"ttfa_ms":203.0}"#,
-        ]);
+        write(
+            "s_002",
+            &[
+                r#"{"ts_ms":10,"session":"s_002","kind":"session","task":"open notepad","provider":"ollama:qwen2.5-vl","mode":"dry-run"}"#,
+                r#"{"ts_ms":11,"session":"s_002","kind":"command","line":"click 10 10","outcome":{"outcome":"planned"}}"#,
+                r#"{"ts_ms":12,"session":"s_002","kind":"timing","cmd":"click","clocks":{"observe":4.0,"infer":80.0,"dispatch":0.5},"total_ms":84.5,"ttfa_ms":84.5}"#,
+                r#"{"ts_ms":13,"session":"s_002","kind":"safety","line":"type \"send the email\"","verdict":"confirm","risk":1.0}"#,
+            ],
+        );
+        write(
+            "s_001",
+            &[
+                r#"{"ts_ms":1,"session":"s_001","kind":"session","task":"x","provider":"openrouter:anthropic/claude","mode":"dry-run"}"#,
+                r#"{"ts_ms":2,"session":"s_001","kind":"command","line":"done \"ok\"","outcome":{"outcome":"ran"}}"#,
+                r#"{"ts_ms":3,"session":"s_001","kind":"safety","line":"type \"rm -rf /\"","verdict":"block"}"#,
+                r#"{"ts_ms":4,"session":"s_001","kind":"timing","cmd":"click","clocks":{"observe":2.0,"infer":200.0,"dispatch":1.0},"total_ms":203.0,"ttfa_ms":203.0}"#,
+            ],
+        );
         dir
     }
 
@@ -1084,7 +1508,10 @@ mod tests {
         let dir = fixture_runs();
         let groups = compare(dir.path());
         assert_eq!(groups.len(), 2);
-        let ollama = groups.iter().find(|g| g.model.starts_with("ollama")).unwrap();
+        let ollama = groups
+            .iter()
+            .find(|g| g.model.starts_with("ollama"))
+            .unwrap();
         assert_eq!(ollama.runs, 1);
         assert_eq!(ollama.commands, 1);
     }
@@ -1103,16 +1530,27 @@ mod tests {
     fn disclosure_is_plain_and_accurate() {
         let mut cfg = WindfallConfig::default();
         cfg.model.planner = "ollama:qwen2.5-vl".into();
-        assert_eq!(disclosure(&cfg, Mode::DryRun, None, false), ("Ready (nothing sent)".into(), "none"));
-        assert!(disclosure(&cfg, Mode::Background, None, true).0.starts_with("Local only -> Ollama"));
+        assert_eq!(
+            disclosure(&cfg, Mode::DryRun, None, false),
+            ("Ready (nothing sent)".into(), "none")
+        );
+        assert!(disclosure(&cfg, Mode::Background, None, true)
+            .0
+            .starts_with("Local only -> Ollama"));
         cfg.model.planner = "openrouter:anthropic/claude-sonnet-4.6".into();
         let (text, vis) = disclosure(&cfg, Mode::Drive, None, true);
         assert!(text.contains("OpenRouter"), "{text}");
         assert_eq!(vis, "cloud");
         cfg.model.planner = "fake:demo".into();
-        assert_eq!(disclosure(&cfg, Mode::DryRun, None, false).0, "Demo mode (offline)");
+        assert_eq!(
+            disclosure(&cfg, Mode::DryRun, None, false).0,
+            "Demo mode (offline)"
+        );
         cfg.model.planner = "ollama:qwen2.5-vl".into();
-        assert_eq!(disclosure(&cfg, Mode::Guide, None, false).0, "Guide (points, never acts)");
+        assert_eq!(
+            disclosure(&cfg, Mode::Guide, None, false).0,
+            "Guide (points, never acts)"
+        );
         let (text, vis) = disclosure(&cfg, Mode::Background, Some("Notepad"), true);
         assert!(text.starts_with("Private: Notepad"), "{text}");
         assert_eq!(vis, "private");
@@ -1132,7 +1570,9 @@ mod tests {
     }
 
     async fn body_string(resp: Response) -> String {
-        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
@@ -1141,7 +1581,15 @@ mod tests {
         use tower::ServiceExt;
         let dir = fixture_runs();
         let app = router(state(dir.path()));
-        let resp = app.oneshot(axum::http::Request::builder().uri("/").body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_string(resp).await;
         assert!(body.contains("<main"));
@@ -1154,11 +1602,19 @@ mod tests {
         let dir = fixture_runs();
         let app = router(state(dir.path()));
         let resp = app
-            .oneshot(axum::http::Request::builder().uri("/assets/app.css").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/assets/app.css")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+        assert_eq!(
+            resp.headers()[header::CONTENT_TYPE],
+            "text/css; charset=utf-8"
+        );
     }
 
     #[tokio::test]
@@ -1194,18 +1650,31 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        let voice_unauth = router(state(dir.path()))
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/voice")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(axum::body::Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(voice_unauth.status(), StatusCode::UNAUTHORIZED);
+        for uri in [
+            "/api/voice",
+            "/api/steer",
+            "/api/private",
+            "/api/model",
+            "/api/live/start",
+            "/api/live/stop",
+        ] {
+            let unauth = router(state(dir.path()))
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(axum::body::Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth.status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri} must require auth"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1215,7 +1684,12 @@ mod tests {
         let app = router(state(dir.path()));
         let resp = app
             .clone()
-            .oneshot(axum::http::Request::builder().uri("/api/runs").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/runs")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let body = body_string(resp).await;
@@ -1223,7 +1697,12 @@ mod tests {
         assert_eq!(v["runs"].as_array().unwrap().len(), 2);
 
         let resp = app
-            .oneshot(axum::http::Request::builder().uri("/api/replay/s_002").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/replay/s_002")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1231,5 +1710,4 @@ mod tests {
         assert_eq!(v["id"], "s_002");
         assert!(v["events"].as_array().unwrap().len() >= 4);
     }
-
 }

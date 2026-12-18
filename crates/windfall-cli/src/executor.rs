@@ -168,6 +168,15 @@ impl Executor {
                 };
             }
             Command::Open { target } => return open_target(target),
+            Command::Point { .. }
+            | Command::Circle { .. }
+            | Command::Arrow { .. }
+            | Command::Highlight { .. }
+            | Command::Clear => {
+                return ExecOutcome::Ran {
+                    detail: format!("overlay: {cmd:?}"),
+                };
+            }
             Command::Window { .. } => {
                 return ExecOutcome::Refused {
                     reason: "window commands change the desktop; use drive mode".into(),
@@ -258,6 +267,13 @@ impl Executor {
             },
             Command::Open { target } => open_target(target),
             Command::Window { action, app } => window_action(action, app),
+            Command::Point { .. }
+            | Command::Circle { .. }
+            | Command::Arrow { .. }
+            | Command::Highlight { .. }
+            | Command::Clear => ExecOutcome::Ran {
+                detail: format!("overlay: {cmd:?}"),
+            },
             other => self.drive_ops(other),
         }
     }
@@ -367,38 +383,122 @@ fn kind_name(cmd: &Command) -> &'static str {
     }
 }
 
-/// Normalize spoken friendly app names to Windows launch targets.
-pub fn resolve_open_target(target: &str) -> &str {
+/// Normalize spoken friendly app, site, domain, and folder names to Windows launch targets.
+pub fn resolve_open_target(target: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
     let trimmed = target.trim();
-    if trimmed.eq_ignore_ascii_case("browser")
-        || trimmed.eq_ignore_ascii_case("web browser")
-        || trimmed.eq_ignore_ascii_case("internet")
-    {
-        "https://www.google.com"
-    } else if trimmed.eq_ignore_ascii_case("calculator") {
-        "calc"
-    } else if trimmed.eq_ignore_ascii_case("files")
-        || trimmed.eq_ignore_ascii_case("file explorer")
-        || trimmed.eq_ignore_ascii_case("explorer")
-    {
-        "explorer"
-    } else if trimmed.eq_ignore_ascii_case("settings") {
-        "ms-settings:"
-    } else if trimmed.eq_ignore_ascii_case("terminal") {
-        "wt"
-    } else if trimmed.eq_ignore_ascii_case("edge")
-        || trimmed.eq_ignore_ascii_case("microsoft edge")
-    {
-        "msedge"
-    } else if trimmed.eq_ignore_ascii_case("chrome")
-        || trimmed.eq_ignore_ascii_case("google chrome")
-    {
-        "chrome"
-    } else if trimmed.eq_ignore_ascii_case("notepad") {
-        "notepad"
-    } else {
-        trimmed
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "browser" | "web browser" | "internet" | "google" => {
+            Cow::Borrowed("https://www.google.com")
+        }
+        "youtube" => Cow::Borrowed("https://www.youtube.com"),
+        "instagram" | "insta" => Cow::Borrowed("https://www.instagram.com"),
+        "whatsapp" => Cow::Borrowed("https://web.whatsapp.com"),
+        "twitter" | "x" => Cow::Borrowed("https://x.com"),
+        "linkedin" => Cow::Borrowed("https://www.linkedin.com"),
+        "reddit" => Cow::Borrowed("https://www.reddit.com"),
+        "spotify" => Cow::Borrowed("https://open.spotify.com"),
+        "netflix" => Cow::Borrowed("https://www.netflix.com"),
+        "twitch" => Cow::Borrowed("https://www.twitch.tv"),
+        "kick" => Cow::Borrowed("https://kick.com"),
+        "discord" => Cow::Borrowed("https://discord.com/app"),
+        "notion" => Cow::Borrowed("https://www.notion.so"),
+        "canva" => Cow::Borrowed("https://www.canva.com"),
+        "claude" => Cow::Borrowed("https://claude.ai"),
+        "gmail" | "email" | "mail" => Cow::Borrowed("https://mail.google.com"),
+        "sheets" | "google sheets" => Cow::Borrowed("https://sheets.new"),
+        "docs" | "google docs" => Cow::Borrowed("https://docs.new"),
+        "slides" | "google slides" => Cow::Borrowed("https://slides.new"),
+        "calendar" | "google calendar" => Cow::Borrowed("https://calendar.google.com"),
+        "github" => Cow::Borrowed("https://github.com"),
+        "chatgpt" => Cow::Borrowed("https://chatgpt.com"),
+        "frame.io" | "frameio" => Cow::Borrowed("https://app.frame.io"),
+        "figma" => Cow::Borrowed("https://www.figma.com"),
+        "maps" | "google maps" => Cow::Borrowed("https://maps.google.com"),
+        "drive" | "google drive" => Cow::Borrowed("https://drive.google.com"),
+        "downloads" => user_folder("Downloads")
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed("explorer")),
+        "desktop" => user_folder("Desktop")
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed("explorer")),
+        "documents" => user_folder("Documents")
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed("explorer")),
+        "notes" | "notepad" => Cow::Borrowed("notepad"),
+        "calculator" | "calc" => Cow::Borrowed("calc"),
+        "files" | "file explorer" | "explorer" => Cow::Borrowed("explorer"),
+        "settings" => Cow::Borrowed("ms-settings:"),
+        "terminal" | "wt" => Cow::Borrowed("wt"),
+        "powershell" => Cow::Borrowed("powershell"),
+        "task manager" | "taskmgr" => Cow::Borrowed("taskmgr"),
+        "vs code" | "vscode" | "visual studio code" | "code" => Cow::Borrowed("code"),
+        "word" => Cow::Borrowed("winword"),
+        "excel" => Cow::Borrowed("excel"),
+        "powerpoint" => Cow::Borrowed("powerpnt"),
+        "outlook" => Cow::Borrowed("outlook"),
+        "edge" | "microsoft edge" => Cow::Borrowed("msedge"),
+        "chrome" | "google chrome" => Cow::Borrowed("chrome"),
+        "paint" => Cow::Borrowed("mspaint"),
+        "snipping tool" => Cow::Borrowed("ms-screenclip:"),
+        "clock" => Cow::Borrowed("ms-clock:"),
+        _ => {
+            if lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("mailto:")
+            {
+                Cow::Borrowed(trimmed)
+            } else if looks_like_domain(trimmed) {
+                Cow::Owned(format!("https://{trimmed}"))
+            } else {
+                Cow::Borrowed(trimmed)
+            }
+        }
     }
+}
+
+fn user_folder(sub: &str) -> Option<String> {
+    std::env::var("USERPROFILE").ok().map(|home| {
+        std::path::PathBuf::from(home)
+            .join(sub)
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+fn looks_like_domain(s: &str) -> bool {
+    if s.is_empty() || s.contains(char::is_whitespace) || s.contains('\\') || s.starts_with('.') {
+        return false;
+    }
+    let host = s.split('/').next().unwrap_or(s);
+    let Some((_, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let ext = tld.to_ascii_lowercase();
+    !matches!(
+        ext.as_str(),
+        "exe"
+            | "lnk"
+            | "bat"
+            | "cmd"
+            | "ps"
+            | "msi"
+            | "txt"
+            | "md"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "zip"
+    )
 }
 
 /// Act on a top-level window: switch to it, arrange it, or ask it to close.
@@ -426,27 +526,48 @@ fn window_action(action: &str, app: &str) -> ExecOutcome {
     }
 }
 
-/// Open an app or folder by name through the shell.
+/// Open an app, URL, or folder by name through the shell without console flash,
+/// waiting briefly for the launched window to take focus so immediate `type` works.
 fn open_target(target: &str) -> ExecOutcome {
     let resolved = resolve_open_target(target);
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let before_hwnd = windfall_core::winlist::foreground().map(|w| w.hwnd);
         match std::process::Command::new("cmd")
-            .args(["/C", "start", "", resolved])
+            .args(["/C", "start", "", resolved.as_ref()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
-            Ok(_) => ExecOutcome::Ran {
-                detail: format!("opened {resolved:?}"),
-            },
+            Ok(_) => {
+                // Wait up to 1.2 s for the new app/browser window to come to foreground.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+                while std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let now_hwnd = windfall_core::winlist::foreground().map(|w| w.hwnd);
+                    if now_hwnd.is_some() && now_hwnd != before_hwnd {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        break;
+                    }
+                }
+                ExecOutcome::Ran {
+                    detail: format!("opened {:?}", resolved.as_ref()),
+                }
+            }
             Err(e) => ExecOutcome::Failed {
-                reason: format!("open {resolved:?}: {e}"),
+                reason: format!("open {:?}: {e}", resolved.as_ref()),
             },
         }
     }
     #[cfg(not(windows))]
     {
         ExecOutcome::Refused {
-            reason: format!("open is Windows-only here ({resolved:?})"),
+            reason: format!("open is Windows-only here ({:?})", resolved.as_ref()),
         }
     }
 }
@@ -634,10 +755,34 @@ mod tests {
 
     #[test]
     fn resolves_friendly_open_aliases() {
-        assert_eq!(resolve_open_target("browser"), "https://www.google.com");
-        assert_eq!(resolve_open_target("Web Browser"), "https://www.google.com");
-        assert_eq!(resolve_open_target("calculator"), "calc");
-        assert_eq!(resolve_open_target("settings"), "ms-settings:");
-        assert_eq!(resolve_open_target("custom.exe"), "custom.exe");
+        assert_eq!(
+            resolve_open_target("browser").as_ref(),
+            "https://www.google.com"
+        );
+        assert_eq!(
+            resolve_open_target("google").as_ref(),
+            "https://www.google.com"
+        );
+        assert_eq!(
+            resolve_open_target("Web Browser").as_ref(),
+            "https://www.google.com"
+        );
+        assert_eq!(
+            resolve_open_target("youtube").as_ref(),
+            "https://www.youtube.com"
+        );
+        assert_eq!(resolve_open_target("sheets").as_ref(), "https://sheets.new");
+        assert_eq!(
+            resolve_open_target("example.com").as_ref(),
+            "https://example.com"
+        );
+        assert_eq!(
+            resolve_open_target("mailto:test@example.com").as_ref(),
+            "mailto:test@example.com"
+        );
+        assert_eq!(resolve_open_target("notes").as_ref(), "notepad");
+        assert_eq!(resolve_open_target("calculator").as_ref(), "calc");
+        assert_eq!(resolve_open_target("settings").as_ref(), "ms-settings:");
+        assert_eq!(resolve_open_target("custom.exe").as_ref(), "custom.exe");
     }
 }

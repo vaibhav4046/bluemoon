@@ -5,19 +5,23 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const params = new URLSearchParams(location.search);
+const metaToken = document.querySelector('meta[name="wf-token"]')?.content || "";
 const hashMatch = location.hash.match(/(?:^#|&)token=([^&]+)/);
 if (hashMatch) {
   localStorage.setItem("windfall_token", decodeURIComponent(hashMatch[1]));
   history.replaceState(null, "", location.pathname + location.search);
+} else if (metaToken) {
+  localStorage.setItem("windfall_token", metaToken);
 }
 const state = {
-  token: localStorage.getItem("windfall_token") || "",
+  token: metaToken || localStorage.getItem("windfall_token") || "",
   theme: localStorage.getItem("windfall_theme") || "dark",
-  view: params.get("view") === "popover" ? "popover" : (localStorage.getItem("windfall_view") || "studio"),
+  view: params.get("view") === "studio" ? "studio" : (params.get("view") === "popover" ? "popover" : (localStorage.getItem("windfall_view") || "popover")),
   mode: "drive",
   live: false,
   listening: false,
   status: null,
+  chat: [],
   runs: [],
   replay: null,
   scrubAt: 0,
@@ -223,6 +227,7 @@ const modeNotes = {
   drive: "Full control: opens apps, clicks, and types for you. Press Esc twice to stop.",
   guide: "Highlights what to click next without acting on its own.",
 };
+const modeLabels = { "dry-run": "Preview", background: "Background", drive: "Control", guide: "Show me" };
 const modeTabs = $$("#mode-switch [role=tab]");
 function selectMode(mode, focus = false) {
   state.mode = mode;
@@ -233,6 +238,8 @@ function selectMode(mode, focus = false) {
     if (on && focus) t.focus();
   });
   $("#mode-note").textContent = modeNotes[mode] || "";
+  const tag = $("#skydive-mode-tag");
+  if (tag) tag.textContent = modeLabels[mode] || mode;
 }
 modeTabs.forEach((tab, i, all) => {
   tab.addEventListener("click", () => {
@@ -262,18 +269,141 @@ async function saveMode(mode) {
   }
 }
 
-// ---------- live switch & mic hint ----------
+// ---------- live switch, private 1-app & mic ----------
 
-$("#live-toggle").addEventListener("click", () => {
-  state.live = !state.live;
+function paintLiveToggle(on) {
+  state.live = Boolean(on);
   $("#live-toggle").setAttribute("aria-checked", String(state.live));
   $("#live-dot").dataset.on = String(state.live);
+  const dock = $("#live-dock-btn");
+  if (dock) dock.setAttribute("aria-pressed", String(state.live));
   const liveModel = state.status?.live;
   $("#live-sub").textContent = state.live
-    ? (liveModel ? `Live session: ${liveModel}` : "Set model.live in windfall.toml or use --live")
-    : (liveModel ? `Ready: ${liveModel}` : "Gemini Live or OpenAI Realtime");
-  if (state.live) {
-    toast(liveModel ? `Live selected (${liveModel})` : "Live selected; run `windfall run --live`");
+    ? (liveModel ? `Live active: ${liveModel} (speak or type to steer)` : "Hands-free listening active")
+    : (liveModel ? `Ready: ${liveModel}` : "Always-listening voice + screen + spoken replies");
+}
+
+$("#live-dock-btn")?.addEventListener("click", () => $("#live-toggle").click());
+
+$("#drawer-toggle")?.addEventListener("click", () => {
+  const dr = $("#skydive-drawer");
+  const btn = $("#drawer-toggle");
+  const open = dr.hidden;
+  dr.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+});
+
+$("#chat-clear-btn")?.addEventListener("click", async () => {
+  try {
+    await api("/api/chat/clear", { method: "POST", body: {} });
+    state.chat = [];
+    state.nowTask = null;
+    renderNow();
+    renderChat();
+    toast("New conversation");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+});
+
+function renderChat() {
+  const thread = $("#chat-thread");
+  const empty = $("#chat-empty");
+  if (!thread || !empty) return;
+  const items = Array.isArray(state.chat) ? state.chat : [];
+  empty.hidden = items.length > 0 || Boolean(state.nowTask);
+  thread.replaceChildren(
+    ...items.map((m) => {
+      const div = document.createElement("div");
+      div.className = `wf-bubble ${m.role === "user" ? "user" : "assistant"}`;
+      div.textContent = m.text || "";
+      return div;
+    }),
+  );
+  const stage = $("#chat-stage");
+  if (stage) stage.scrollTop = stage.scrollHeight;
+}
+
+$("#live-toggle").addEventListener("click", async () => {
+  const want = !state.live;
+  try {
+    if (want) {
+      const r = await api("/api/live/start", { method: "POST", body: { mode: state.mode } });
+      paintLiveToggle(true);
+      toast(r.message || "Live voice+screen started");
+      pushFeed({ kind: "ran", text: r.message || "live started" });
+    } else {
+      const r = await api("/api/live/stop", { method: "POST", body: {} });
+      paintLiveToggle(false);
+      toast(r.message || "Live session stopped");
+      pushFeed({ kind: "blocked", text: "live stopped" });
+    }
+    setTimeout(loadStatus, 400);
+  } catch (e) {
+    paintLiveToggle(false);
+    toast(e.message, "error");
+  }
+});
+
+async function loadWindows() {
+  const sel = $("#private-app-select");
+  if (!sel) return;
+  try {
+    const r = await api("/api/windows");
+    const current = r.private_app || "";
+    const apps = Array.isArray(r.apps) ? r.apps : [];
+    const opts = [document.createElement("option")];
+    opts[0].value = "";
+    opts[0].textContent = "Whole screen (default)";
+    for (const app of apps) {
+      const o = document.createElement("option");
+      o.value = app;
+      o.textContent = `Only ${app}`;
+      opts.push(o);
+    }
+    if (current && !apps.some((a) => a.toLowerCase() === current.toLowerCase())) {
+      const o = document.createElement("option");
+      o.value = current;
+      o.textContent = `Only ${current}`;
+      opts.push(o);
+    }
+    sel.replaceChildren(...opts);
+    sel.value = current;
+  } catch { /* ignore */ }
+}
+
+$("#planner-select")?.addEventListener("change", async (e) => {
+  const planner = e.target.value;
+  if (!planner) return;
+  try {
+    const r = await api("/api/model", { method: "POST", body: { planner } });
+    toast(r.message || `Model: ${planner}`);
+    setTimeout(loadStatus, 250);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+$("#private-app-select")?.addEventListener("change", async (e) => {
+  const app = e.target.value || null;
+  try {
+    const r = await api("/api/private", { method: "POST", body: { app } });
+    toast(r.message || (app ? `Private: only ${app}` : "Whole screen access"));
+    setTimeout(loadStatus, 300);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+    e.preventDefault();
+    if (document.activeElement === $("#ask-input")) {
+      $("#mic-btn").click();
+    } else {
+      $("#ask-input").focus();
+      toast("Typing mode");
+    }
   }
 });
 
@@ -346,27 +476,43 @@ function updateElapsed() {
 
 function renderNow() {
   const card = $("#now-card");
+  const stopBtn = $("#now-stop");
   if (!state.nowTask) {
     card.hidden = true;
+    if (stopBtn) stopBtn.hidden = !state.live;
     return;
   }
   card.hidden = false;
+  if (stopBtn) stopBtn.hidden = false;
   $("#now-title").textContent = state.nowTask.title;
   updateElapsed();
   const ul = $("#now-steps");
   ul.replaceChildren(
-    ...state.nowTask.steps.slice(-6).map((st) => {
+    ...state.nowTask.steps.slice(-5).map((st) => {
       const li = document.createElement("li");
       li.dataset.kind = st.kind || "command";
       li.textContent = st.text;
       return li;
     }),
   );
+  renderChat();
+}
+
+function hasActiveSession() {
+  if (state.live) return true;
+  const tasks = state.status?.tasks;
+  return Array.isArray(tasks) && tasks.some((t) => t.status === "running");
 }
 
 async function submitTask(text) {
   if (!text) return;
   try {
+    if (hasActiveSession()) {
+      const r = await api("/api/steer", { method: "POST", body: { text } });
+      toast(r.message || "Steered active session");
+      pushFeed({ kind: "ran", text: `steer: ${text}` });
+      return;
+    }
     startNow(text);
     const r = await api("/api/task", { method: "POST", body: { text, mode: state.mode } });
     if (r.id) state.activeTaskId = r.id;
@@ -392,7 +538,13 @@ $("#ask-form").addEventListener("submit", async (e) => {
 });
 
 $$(".wf-instant-chip").forEach((chip) => {
-  chip.addEventListener("click", () => submitTask(chip.dataset.instant || chip.textContent.trim()));
+  chip.addEventListener("click", async () => {
+    if (chip.dataset.mode && chip.dataset.mode !== state.mode) {
+      selectMode(chip.dataset.mode);
+      await saveMode(chip.dataset.mode);
+    }
+    submitTask(chip.dataset.instant || chip.textContent.trim());
+  });
 });
 
 // ---------- Answer card ----------
@@ -474,7 +626,57 @@ function renderClocks(clocks) {
     if (fill) fill.style.width = `${Math.min(100, (ms / max) * 100)}%`;
     if (num) num.textContent = ms >= 1 ? `${ms.toFixed(0)} ms` : `${(ms * 1000).toFixed(0)} us`;
   }
+  const pill = $("#speed-pill");
+  if (pill && clocks && typeof clocks.observe === "number" && typeof clocks.infer === "number") {
+    const ttfa = clocks.observe + clocks.infer;
+    pill.hidden = false;
+    if (ttfa <= 0.1) {
+      pill.textContent = "0ms instant";
+      pill.dataset.fast = "true";
+    } else if (ttfa < 1000) {
+      pill.textContent = `${ttfa.toFixed(0)}ms`;
+      pill.dataset.fast = "true";
+    } else {
+      pill.textContent = `${(ttfa / 1000).toFixed(1)}s`;
+      pill.dataset.fast = "false";
+    }
+  }
 }
+
+// ---------- live vision peek ----------
+
+let peekTimer = 0;
+async function refreshPeek() {
+  const card = $("#peek-card");
+  if (!card || card.hidden) return;
+  try {
+    const f = await api("/api/frame");
+    if (f.jpeg_b64) {
+      $("#peek-img").src = `data:image/jpeg;base64,${f.jpeg_b64}`;
+      const scope = f.private_app ? `Private: ${f.private_app}` : "Whole screen";
+      $("#peek-meta").textContent = `${scope} · ${f.width || 0}x${f.height || 0} · ${f.elements_count || 0} UI`;
+    } else {
+      $("#peek-meta").textContent = "No frame captured";
+    }
+  } catch (e) {
+    $("#peek-meta").textContent = e.message || "Capture unavailable";
+  }
+}
+
+$("#peek-toggle")?.addEventListener("click", () => {
+  const card = $("#peek-card");
+  const btn = $("#peek-toggle");
+  const open = card.hidden;
+  card.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+  clearInterval(peekTimer);
+  if (open) {
+    refreshPeek();
+    peekTimer = setInterval(refreshPeek, 3500);
+  }
+});
+
+$("#peek-refresh")?.addEventListener("click", refreshPeek);
 
 // ---------- status ----------
 
@@ -496,17 +698,46 @@ function renderStatus() {
   const st = state.listening ? "listening" : (s.state || "idle");
   badge.dataset.state = st;
   $("#status-glyph").textContent = stateGlyphs[st] || stateGlyphs.idle;
-  $("#status-text").textContent = state.listening ? "Listening..." : (s.label || "Ready");
+  const labelText = state.listening ? "Listening..." : (s.label || "Ready");
+  $("#status-text").textContent = labelText;
+  const orb = $("#skydive-orb");
+  if (orb) orb.dataset.state = st;
+  const skLabel = $("#skydive-state-label");
+  if (skLabel) skLabel.textContent = labelText;
+  const stopBtn = $("#now-stop");
+  if (stopBtn) stopBtn.hidden = !(st === "working" || st === "listening" || state.live);
+  if (Array.isArray(s.chat)) {
+    state.chat = s.chat;
+    renderChat();
+  }
 
   const pill = $("#privacy-pill");
   pill.textContent = s.disclosure || "Ready (nothing sent)";
   pill.dataset.vis = s.visibility || "none";
-  if (s.planner) $("#model-planner").textContent = s.planner;
+  if (s.planner) {
+    $("#model-planner").textContent = s.planner;
+    const ps = $("#planner-select");
+    if (ps) {
+      if (![...ps.options].some((o) => o.value === s.planner)) {
+        const opt = document.createElement("option");
+        opt.value = s.planner;
+        opt.textContent = s.planner;
+        ps.prepend(opt);
+      }
+      ps.value = s.planner;
+    }
+  }
   if (s.decider) $("#model-decider").textContent = s.decider;
   $("#model-stt").textContent = s.stt || "native";
   $("#model-live").textContent = s.live || "off";
-  if (s.live && !state.live) {
+  if (typeof s.live_active === "boolean") {
+    paintLiveToggle(s.live_active);
+  } else if (s.live && !state.live) {
     $("#live-sub").textContent = `Ready: ${s.live}`;
+  }
+  const privSel = $("#private-app-select");
+  if (privSel && typeof s.private_app !== "undefined") {
+    privSel.value = s.private_app || "";
   }
   if (Array.isArray(s.tasks) && state.activeTaskId != null) {
     const active = s.tasks.find((t) => t.id === state.activeTaskId);
@@ -515,14 +746,11 @@ function renderStatus() {
       clearInterval(state.nowTimer);
       const msg = active.summary || active.status;
       if (state.nowTask) {
-        state.nowTask.steps.push({
-          kind: active.status === "done" ? "command" : "blocked",
-          text: `${active.status}: ${msg}`,
-        });
+        state.nowTask = null;
         renderNow();
       }
       pushFeed({ kind: active.status === "done" ? "ran" : "blocked", text: `${active.status}: ${msg}` });
-      if (msg) showAnswer(msg);
+      if (msg && state.view === "studio") showAnswer(msg);
       loadRecent();
     }
   }
@@ -555,7 +783,10 @@ function connectSocket() {
     } else if (msg.kind === "safety") {
       pushSafety(msg.data.text, msg.data.kind);
     } else if (msg.kind === "answer" && msg.data?.text) {
-      showAnswer(msg.data.text);
+      if (state.view === "studio") showAnswer(msg.data.text);
+    } else if (msg.kind === "chat" && msg.data?.text) {
+      state.chat = [...(state.chat || []), msg.data].slice(-24);
+      schedule(renderChat);
     } else if (msg.kind === "clocks") {
       schedule(() => renderClocks(msg.data));
     }
@@ -1059,9 +1290,10 @@ async function boot() {
       );
     }
   }
-  await Promise.all([loadStatus(), loadRecent()]);
+  await Promise.all([loadStatus(), loadRecent(), loadWindows()]);
   connectSocket();
   setInterval(loadStatus, 5000);
+  setInterval(loadWindows, 12000);
   if (!localStorage.getItem("windfall_onboarded") && state.view !== "popover") {
     renderStep();
     onboarding.showModal();

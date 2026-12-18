@@ -86,7 +86,43 @@ pub trait DesktopControl: Send + Sync {
     fn stop(&self) -> Result<(), String>;
     fn set_mode(&self, mode: &str) -> Result<String, String>;
     fn current_mode_str(&self) -> String {
-        self.observe().map(|o| o.mode).unwrap_or_else(|_| "dry-run".into())
+        self.observe()
+            .map(|o| o.mode)
+            .unwrap_or_else(|_| "dry-run".into())
+    }
+    fn start_live(&self, _prompt: Option<&str>, _mode: Option<String>) -> Result<String, String> {
+        Err("live mode is not available in this host".into())
+    }
+    fn stop_live(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn live_active(&self) -> bool {
+        false
+    }
+    fn steer(&self, _message: &str) -> Result<String, String> {
+        Err("no active task or live session to steer".into())
+    }
+    fn private_app(&self) -> Option<String> {
+        None
+    }
+    fn chat_history(&self) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    fn clear_chat(&self) {}
+    fn set_private_app(&self, _app: Option<String>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn running_apps(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn current_planner(&self) -> Option<String> {
+        None
+    }
+    fn set_planner(&self, _spec: &str) -> Result<String, String> {
+        Err("planner switching is not available in this host".into())
+    }
+    fn subscribe_events(&self) -> Option<tokio::sync::broadcast::Receiver<Value>> {
+        None
     }
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String>;
 }

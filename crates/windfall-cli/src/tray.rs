@@ -187,10 +187,10 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HMENU,
-        HWND_MESSAGE, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-        TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-        WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HMENU, HWND_MESSAGE,
+        IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
+        WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
     };
 
     const WM_WINDFALL_TRAY: u32 = WM_APP + 1;
@@ -201,7 +201,7 @@ mod win {
         url: String,
         token: String,
         desktop: Arc<LocalDesktop>,
-        overlay: Option<Overlay>,
+        overlay: Option<Arc<Overlay>>,
     }
 
     thread_local! {
@@ -283,10 +283,26 @@ mod win {
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             for (m, id, label) in [
-                (Mode::DryRun, TrayMenuAction::ID_MODE_DRY_RUN, w!("Mode: Dry-run")),
-                (Mode::Background, TrayMenuAction::ID_MODE_BACKGROUND, w!("Mode: Background")),
-                (Mode::Drive, TrayMenuAction::ID_MODE_DRIVE, w!("Mode: Drive")),
-                (Mode::Guide, TrayMenuAction::ID_MODE_GUIDE, w!("Mode: Guide")),
+                (
+                    Mode::DryRun,
+                    TrayMenuAction::ID_MODE_DRY_RUN,
+                    w!("Mode: Dry-run"),
+                ),
+                (
+                    Mode::Background,
+                    TrayMenuAction::ID_MODE_BACKGROUND,
+                    w!("Mode: Background"),
+                ),
+                (
+                    Mode::Drive,
+                    TrayMenuAction::ID_MODE_DRIVE,
+                    w!("Mode: Drive"),
+                ),
+                (
+                    Mode::Guide,
+                    TrayMenuAction::ID_MODE_GUIDE,
+                    w!("Mode: Guide"),
+                ),
             ] {
                 let flags = MF_STRING | if mode == m { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(menu, flags, id as usize, label);
@@ -298,7 +314,12 @@ mod win {
                 TrayMenuAction::ID_STOP_TASKS as usize,
                 w!("Stop active tasks"),
             );
-            let overlay_flags = MF_STRING | if has_overlay { MF_CHECKED } else { MF_UNCHECKED };
+            let overlay_flags = MF_STRING
+                | if has_overlay {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
             let _ = AppendMenuW(
                 menu,
                 overlay_flags,
@@ -306,7 +327,12 @@ mod win {
                 w!("Companion overlay"),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, TrayMenuAction::ID_QUIT as usize, w!("Quit"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayMenuAction::ID_QUIT as usize,
+                w!("Quit"),
+            );
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -334,7 +360,9 @@ mod win {
         match action {
             TrayMenuAction::OpenPopover => {
                 let target = TRAY_CTX.with(|c| {
-                    c.borrow().as_ref().map(|ctx| (ctx.url.clone(), ctx.token.clone()))
+                    c.borrow()
+                        .as_ref()
+                        .map(|ctx| (ctx.url.clone(), ctx.token.clone()))
                 });
                 if let Some((u, tok)) = target {
                     open_popover(&u, &tok);
@@ -342,7 +370,9 @@ mod win {
             }
             TrayMenuAction::OpenDashboard => {
                 let target = TRAY_CTX.with(|c| {
-                    c.borrow().as_ref().map(|ctx| with_token_fragment(&ctx.url, &ctx.token))
+                    c.borrow()
+                        .as_ref()
+                        .map(|ctx| with_token_fragment(&ctx.url, &ctx.token))
                 });
                 if let Some(u) = target {
                     open_url(&u);
@@ -371,10 +401,12 @@ mod win {
             TrayMenuAction::ToggleOverlay => {
                 TRAY_CTX.with(|c| {
                     if let Some(ctx) = c.borrow_mut().as_mut() {
-                        if let Some(mut ov) = ctx.overlay.take() {
-                            ov.stop();
+                        if ctx.overlay.take().is_some() {
+                            ctx.desktop.set_overlay(None);
                         } else if let Ok(ov) = Overlay::start() {
                             ov.set_orb(CompanionState::Idle);
+                            let ov = Arc::new(ov);
+                            ctx.desktop.set_overlay(Some(ov.clone()));
                             ctx.overlay = Some(ov);
                         }
                     }
@@ -384,9 +416,8 @@ mod win {
                 TRAY_CTX.with(|c| {
                     if let Some(mut ctx) = c.borrow_mut().take() {
                         let _ = ctx.desktop.stop();
-                        if let Some(mut ov) = ctx.overlay.take() {
-                            ov.stop();
-                        }
+                        ctx.desktop.set_overlay(None);
+                        drop(ctx.overlay.take());
                     }
                 });
                 // SAFETY: destroys our own message-only window and exits the loop.
@@ -490,6 +521,8 @@ mod win {
             match Overlay::start() {
                 Ok(ov) => {
                     ov.set_orb(CompanionState::Idle);
+                    let ov = Arc::new(ov);
+                    desktop.set_overlay(Some(ov.clone()));
                     Some(ov)
                 }
                 Err(e) => {
@@ -582,9 +615,8 @@ mod win {
             TRAY_CTX.with(|c| {
                 if let Some(mut ctx) = c.borrow_mut().take() {
                     let _ = ctx.desktop.stop();
-                    if let Some(mut ov) = ctx.overlay.take() {
-                        ov.stop();
-                    }
+                    ctx.desktop.set_overlay(None);
+                    drop(ctx.overlay.take());
                 }
             });
         }
@@ -599,11 +631,14 @@ mod tests {
     #[test]
     fn single_instance_guard_blocks_second_acquire_and_releases_on_drop() {
         let name = format!("Local\\WindfallTestMutex_{}", uuid::Uuid::new_v4().simple());
-        let first = SingleInstanceGuard::try_acquire_named(&name)
-            .expect("first acquire must succeed");
+        let first =
+            SingleInstanceGuard::try_acquire_named(&name).expect("first acquire must succeed");
         if cfg!(windows) {
             let second = SingleInstanceGuard::try_acquire_named(&name);
-            assert!(second.is_err(), "second acquire must fail while first is alive");
+            assert!(
+                second.is_err(),
+                "second acquire must fail while first is alive"
+            );
         }
         drop(first);
         let third = SingleInstanceGuard::try_acquire_named(&name)
