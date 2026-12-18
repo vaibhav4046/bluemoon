@@ -1,8 +1,8 @@
 # Windfall configuration - every model role is bring-your-own-model (100% Freefall parity + native Windows).
 # Docs: README.md. Check this file with `windfall doctor`.
-# Copy to `windfall.toml` (or run `windfall init`), or uncomment one of the four
+# Copy to `windfall.toml` (or run `windfall init`), or uncomment one of the five
 # ready presets at the bottom: Cloud Dual, 6 GB VRAM Local Single, Hybrid-Local,
-# Offline Demo.
+# Offline Demo, Headroom Token Saver.
 
 [model]
 # The vision model that plans. Any `provider:model`:
@@ -53,6 +53,15 @@ key_env = "OPENROUTER_API_KEY"
 [providers.ollama]
 kind = "openai-compatible"
 base_url = "http://127.0.0.1:11434/v1"
+key_env = ""
+
+# Optional token-saving proxy: Headroom (https://pypi.org/project/headroom-ai/,
+# `pip install "headroom-ai[code]"` then `headroom proxy --port 8787`).
+# Loopback HTTP is allowed by `check_base_url`; point planner/decider at
+# `headroom:<model>` (see PRESET 5 below). Nothing in Windfall requires it.
+[providers.headroom]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:8787/v1"
 key_env = ""
 
 [safety]
@@ -108,6 +117,13 @@ dir = ""
 # PRESET 4 - Offline Demo: no key, no network, nothing touched.
 # [model]
 # planner = "fake:demo"
+# decider = "local"
+# routing = "single"
+#
+# ---------------------------------------------------------------------------
+# PRESET 5 - Headroom Token Saver: local Headroom proxy on port 8787 (optional).
+# [model]
+# planner = "headroom:anthropic/claude-sonnet-4.6"
 # decider = "local"
 # routing = "single"
 #

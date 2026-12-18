@@ -19,26 +19,55 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 
 ## Results (release build, this machine)
 
-Windows 11, x86_64, rustc 1.100.1, LTO release profile, `windfall bench -n 10`:
+Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
+`target\release\windfall.exe bench -n 10` (18 Dec 2026, release binary SHA-256
+`57a875ddc46fa524cf147bc2d60bcdb7b2a2323a483484bba6c1c3e9b70b8d67`):
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.022 ms |
-| Safety Tier-1 (3 commands) | 2.597 ms |
-| Risk heuristic (1 command) | 0.418 ms |
-| JPEG encode 1280x720 | 10.07 ms |
-| Change gate (thumb + diff) | 0.007 ms |
-| Input plan (click) | 0.0011 ms |
-| Live capture (full screen) | 14.8 fps, 67.4 ms/frame |
-| UIA tree (foreground window) | 997.9 ms, 150 elements |
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 0.965 ms |
+| Risk heuristic (1 command) | 0.244 ms |
+| JPEG encode 1280x720 | 9.69 ms |
+| Change gate (thumb + diff) | 0.008 ms |
+| Input plan (click) | 0.0021 ms |
+| Live capture (full screen) | 20.0 fps, 49.9 ms/frame |
+| UIA tree (foreground window) | 870.5 ms, 142 elements |
+
+An earlier run the same day, before the embedded CSS `[hidden]` fix (Rust
+code otherwise identical, binary SHA-256
+`cd41f6149f68503d155568464e91d5a55821ac74448d7e24d81c6ff25b5cd942`), read:
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 1.016 ms |
+| Risk heuristic (1 command) | 0.252 ms |
+| JPEG encode 1280x720 | 9.88 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0026 ms |
+| Live capture (full screen) | 5.2 fps, 193.6 ms/frame |
+| UIA tree (foreground window) | 110.5 ms, 14 elements |
+
+Previous runs on the same machine for context (same code, different load and
+different foreground window): live capture read 14.8 fps / 67.4 ms/frame
+earlier the same day and 27.0 fps / 37.0 ms/frame on 17 Dec; a UIA walk of a
+150-element window was 486.9 ms after the bulk-cache redesign (down from
+998 ms).
 
 ## Honest reading
 
-- Capture runs at the display's copy speed: the frame is a full-screen
-  D3D11 readback plus JPEG, which is why the agent targets a handful of
-  frames per second, not sixty.
-- The UIA walk is dominated by the target app's tree size. It is a single
-  cross-process round trip with a bulk cache request; the remaining cost is
-  proportional to how many nodes the app exposes.
-- Numbers are single-run per row on a shared machine; treat the third
-  significant digit as noise.
+- Capture runs at the display's copy speed plus JPEG encode: the frame is a
+  full-screen D3D11 readback plus JPEG, which is why the agent targets a
+  handful of frames per second, not sixty. The live-capture row varied from
+  27.0 fps to 5.2 fps to 20.0 fps across runs on this shared desktop, so treat
+  it as a load-sensitive range, not a spec.
+- The UIA walk is dominated by the target app's tree size: it is a single
+  cross-process round trip with a bulk cache request, and the remaining cost
+  is proportional to how many nodes the app exposes. The same binary measured
+  110.5 ms against a 14-element window, 870.5 ms against a 142-element
+  window, and 486.9 ms against a 150-element window in the earlier run. The
+  bench row is only comparable when the foreground app and its tree size are
+  recorded.
+- Numbers are single-run-per-row averages over n = 10 on a shared machine;
+  treat the third significant digit as noise.

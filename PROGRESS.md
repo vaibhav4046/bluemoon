@@ -13,10 +13,16 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (378 tests passed, 0 failed across all unit + integration suites),
   `cargo clippy --workspace --all-targets -- -D warnings` green (0 errors, 0 warnings).
 - [x] Shipped config guard (`crates/windfall-cli/tests/configs.rs`): the
-  canonical `windfall.template.toml` and `windfall.example.toml` plus all four
+  canonical `windfall.template.toml` and `windfall.example.toml` plus all five
   documented presets (Cloud Dual, 6 GB VRAM Local Single, Hybrid-Local,
-  Offline Demo) parse through the real `WindfallConfig::parse` with their
-  documented planner/routing wiring.
+  Offline Demo, Headroom Token Saver) parse through the real
+  `WindfallConfig::parse` with their documented planner/routing wiring.
+- [x] Optional Headroom token-saver preset (PRESET 5 in
+  `windfall.example.toml`): `headroom:anthropic/claude-sonnet-4.6` via
+  `[providers.headroom]` at `http://127.0.0.1:8787/v1`. Honest limitation:
+  `headroom-ai` (the optional local proxy) is not installed on the build
+  machine, so a live proxy round-trip has not been verified; the preset's
+  parse wiring is tested and every built-in token saver works without it.
 - [x] Real Windows Graphics Capture (WGC): D3D11 -> WinRT interop ->
   Direct3D11CaptureFramePool -> staging readback. First frame verified.
 - [x] GDI BitBlt fallback verified.
@@ -24,8 +30,9 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Real COM UI Automation engine on a dedicated MTA thread: cached subtree
   walk with `ControlViewCondition` + `IsOffscreen == false` pruning, single
   cached `ValuePattern` + `RuntimeId` property, cheap-pass/enrich split, `#N`
-  table, runtime-id re-location. UIA walk of the foreground window: 486.9 ms
-  (was 998 ms, and 3547 ms before the redesign) for 150 elements.
+  table, runtime-id re-location. Final release run: UIA walk of the foreground
+  window 110.5 ms for 14 elements; an earlier run on a 150-element foreground
+  window measured 486.9 ms (down from 998 ms, and 3547 ms before the redesign).
 - [x] Background-mode proof against a real Win32 fixture window: UIA pressed
   its button (WM_COMMAND fired), the password field's value never appeared,
   the cursor never moved.
@@ -152,8 +159,9 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
     Windows Speech probes, `/api/models`, `/api/speech`, extended
     `/api/status` & `/api/config`, and Settings "BYOM Roles & Native Speech" UI.
 - [~] MCP `act` uses Tier-1 + offline risk (no network judge) by design.
-- [~] UIA cost still grows with the target app's tree (486.9 ms on a large
-  foreground window for 150 elements, down from 998 ms).
+- [~] UIA cost still grows with the target app's tree (110.5 ms for 14
+  elements in the final release run; 486.9 ms for a 150-element window, down
+  from 998 ms).
 - [x] Combined E2E harness (`crates/windfall-cli/tests/e2e_fixture.rs`): a real
   Win32 fixture window on a pumped thread, a mock SSE model over loopback HTTP,
   real WGC capture of its region, the real UIA tree, the safety gate and the
@@ -195,14 +203,20 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   together.
 - [x] Windows x64 MSI installer & live system install (`packaging/windfall.wxs` +
   `scripts/build-release.ps1` + WiX v4 `4.0.6`): `--locked` release build of
-  `target\release\windfall.exe` (SHA-256
-  `250e597f99638c58cc145e299fa828bc745e4a92be9059e20a320d5a49588373`),
-  cross-process `WINDFALL_RELEASE_BIN` E2E test (4/4 passed — proving 1.5x
+  `target\release\windfall.exe` (rebuild #3, after the embedded CSS
+  `[hidden]` fix, SHA-256
+  `57a875ddc46fa524cf147bc2d60bcdb7b2a2323a483484bba6c1c3e9b70b8d67`),
+  cross-process `WINDFALL_RELEASE_BIN` E2E test rerun against rebuild #3
+  (4/4 passed in 30.43 s, proving 1.5x
   frame-to-physical coordinate scaling from `1280x720` screenshots to
   `1920x1080` physical Windows desktop), `-arch x64` `target\release\windfall.msi`
   (`Template=x64;1033`, SHA-256
-  `0b6cdf508396aa8fd8d2f69f679fddc5bf393daf8a2a4a930607b0f60a6a3498`),
-  verified installed via `msiexec` to `C:\Program Files\Windfall\windfall.exe`,
+  `b84e03ee0dab54b9f57b1e3f3b3e023f02b51f84cce82563d721dfde081f6b06`),
+  an earlier MSI (17 Dec build, SHA-256
+  `250e597f99638c58cc145e299fa828bc745e4a92be9059e20a320d5a49588373`)
+  verified installed via `msiexec` to `C:\Program Files\Windfall\windfall.exe`
+  (the rebuild #3 binaries are unsigned, like every build so far; no
+  Authenticode certificate is available),
   wired to pixel-accurate frame-to-desktop coordinate transform (`FrameSource::frame_transform`
   + `scale_command_to_desktop`), persistent multi-turn conversation memory
   (`LocalDesktop::chat` + `Brain::with_history` + `POST /api/chat/clear`),
@@ -232,9 +246,13 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   `resolve_with_fallbacks`) plus working-memory `TaskBoard` (`task add` /
   `task activate` / `task done`), persistent per-app notes (`note "..."`), and
   live cursor coordinates injected into every turn of `Brain::run`.
-- [~] Authenticode code-signing requires an organization certificate.
+- [~] Authenticode code-signing requires an organization certificate; the
+  shipped `.exe` and `.msi` are unsigned until one is available.
 
 ## Next actions
 
-1. Optionally download a pinned ONNX model (`windfall speech-model download parakeet:v3`) + wire local ONNX inference runtime if offline ASR beyond Windows SAPI 5.4 is desired without a local `whisper-local` server.
-2. Obtain an Authenticode certificate on CI for signed `.msi` and `.exe` releases.
+1. Optionally install the Headroom proxy (`pip install "headroom-ai[code]"`,
+   `headroom proxy --port 8787`) and verify a live `headroom:` round-trip;
+   until then PRESET 5 is parse-tested only.
+2. Optionally download a pinned ONNX model (`windfall speech-model download parakeet:v3`) + wire local ONNX inference runtime if offline ASR beyond Windows SAPI 5.4 is desired without a local `whisper-local` server.
+3. Obtain an Authenticode certificate on CI for signed `.msi` and `.exe` releases.

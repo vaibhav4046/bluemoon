@@ -1,184 +1,263 @@
-# Windfall
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/windfall-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/windfall-logo-light.png">
+    <img src="assets/windfall-logo-light.png" alt="Windfall" width="340">
+  </picture>
+</h1>
 
-**Windows-native voice + screen agent in Rust. Bring your own model.**
+<p align="center">
+  <a href="https://github.com/vaibhav4046/windfall/actions/workflows/ci.yml"><img src="https://github.com/vaibhav4046/windfall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?logo=windows" alt="Windows 10 and 11 x64">
+  <img src="https://img.shields.io/badge/Rust-single%20exe-orange?logo=rust" alt="Rust single binary">
+  <img src="https://img.shields.io/badge/models-BYOM-2A3342" alt="Bring your own model">
+</p>
 
-Windfall watches your screen, hears what you say, and operates your desktop:
-it plans in short command lines that execute as they stream. It runs entirely
-as one native Rust binary - no Python runtime, no Electron - and every model
-role (planner, decision model, speech-to-text, live model) is a
-`provider:model` string you choose, from a cloud API down to a local server
-on your laptop.
+<p align="center"><b>Windows-native voice + screen agent in Rust. Bring your own model. Own your desktop.</b></p>
 
-Inspired by [Freefall](https://github.com/walidboulanouar/freefall) (MIT), the
-open-source alternative to OpenAI Skydive - rebuilt clean-room for Windows.
+<p align="center">
+  <img src="assets/windfall-demo.gif" alt="Windfall in motion: Canopy Glass popover and Studio dashboard in dark and light themes." width="760">
+</p>
+
+Windfall is a Windows-native, open-source alternative to OpenAI Skydive. It watches your screen, hears what you say, and operates your desktop: it plans in short command lines that execute the moment each line streams in. One about-13 MB Rust binary, no Python runtime, no Electron, no CDN, no telemetry. Every model role (planner, decider, speech-to-text, live voice) is a `provider:model` string you choose, from a hosted API down to a local server on your laptop.
+
+It was rebuilt clean-room for Windows after studying [Freefall](https://github.com/walidboulanouar/freefall) (MIT). Where Freefall pairs a Python brain with a macOS Swift app, Windfall is a single MSVC binary using Windows Graphics Capture, COM UI Automation, SendInput, low-level hooks, Direct2D, WASAPI and Windows Speech.
 
 ## Why Windfall
 
-|  | OpenAI Skydive | Freefall | **Windfall** |
+| | OpenAI Skydive | Freefall | **Windfall** |
 |---|---|---|---|
 | Open source | No | Yes (MIT) | **Yes (MIT)** |
-| Platform | macOS | macOS app; Windows/Linux preview CLI | **Windows-native** |
-| Models | OpenAI only | Any (BYOM) | **Any (BYOM)** |
-| Stack | - | Python brain + Swift app | **Rust, single binary** |
-| Price | Paid ChatGPT plans | Free | **Free** |
+| Platform | macOS | macOS app; Windows and Linux preview CLI | **Windows 10 / 11 x64 native** |
+| Stack | Closed | Python brain + Swift app | **Rust workspace, one `windfall.exe`** |
+| Models | OpenAI only | Any (BYOM) | **Any (BYOM), 5 ready presets** |
+| Surface | macOS companion | macOS companion + CLI | **Skydive-style glass popover, 12-column Studio dashboard, system tray, CLI, MCP server** |
+| Token savers | n/a | local instant commands, live session trims | **Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom proxy preset** |
+| Price | Paid ChatGPT plans | Free, you pay model usage | **Free, MIT, you pay model usage** |
 
-Both Skydive and Freefall are macOS-first. Windows users had no native agent
-of their own - Windfall is that: Windows Graphics Capture, UI Automation
-background control, SendInput, low-level hooks, Direct2D overlay, per-monitor
-DPI v2.
+## Install
 
-## Quickstart (Windows)
+**Prebuilt (Releases).** Grab `windfall.msi` (x64 installer) or the portable `windfall.exe` from [Releases](https://github.com/vaibhav4046/windfall/releases/latest), then verify the SHA-256 printed in the release notes.
 
-```powershell
-cargo build --release
-.\target\release\windfall.exe demo      # scripted dry run: no key, nothing touched
-.\target\release\windfall.exe doctor    # checks OS, hardware tier, displays, capture, UIA, hooks, models
-.\target\release\windfall.exe discover  # lists installed AI apps, running local servers, configured keys
-.\target\release\windfall.exe connect --all   # connects Windfall MCP to Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode
-.\target\release\windfall.exe bench     # real measured timings on this machine
-.\target\release\windfall.exe tray      # single-instance system tray + dashboard + overlay
-.\target\release\windfall.exe serve     # the local dashboard (web UI + JSON API)
-.\target\release\windfall.exe voice     # talk instead of typing (needs model.stt)
-.\target\release\windfall.exe replay    # six-clock latency table of the newest run
-.\target\release\windfall.exe notes add Notepad "Use short lines"
-```
+> **Honest note:** binaries are not Authenticode-signed yet (no organization certificate yet), so Windows SmartScreen may warn on first launch. Verify the hash or build from source below.
 
-Pass `--overlay` to `windfall run` to show the Direct2D Drop companion (arc
-flight, trail, speech bubble), status pill, and on-screen countdown modal during
-a CLI run. In `windfall tray`, left-clicking the tray icon or pressing
-`Ctrl+Shift+Space` opens the compact Skydive Companion Popover (`?view=popover`)
-with Live switch, 4-mode track, Answer card, and live `Now` step timeline. To
-build and verify the release binary (and package `target\release\windfall.msi`
-when WiX v4 is installed):
+**From source** (needs Windows 10/11 x64 and a Rust stable MSVC toolchain):
 
 ```powershell
-.\scripts\build-release.ps1
+git clone https://github.com/vaibhav4046/windfall.git
+cd windfall
+cargo build --release --locked
+.\target\release\windfall.exe --help
 ```
 
-Try it on your desktop (dry run is the default, and it injects nothing):
+`.\scripts\build-release.ps1` does the full release path: locked release build, the cross-process `WINDFALL_RELEASE_BIN` E2E test against the built exe, SHA-256 printout, and `target\release\windfall.msi` when WiX v4 is installed (`dotnet tool install --global wix`).
+
+## Quickstart
 
 ```powershell
-.\target\release\windfall.exe run "open notepad and type hello" --provider ollama:qwen2.5-vl
+windfall demo          # scripted dry run: no key, no network, nothing touched
+windfall doctor        # checks OS, hardware tier, displays, capture, UIA, hooks, models
+windfall bench         # real measured timings on this machine
+windfall discover      # finds installed AI apps, local servers, configured keys
+windfall connect --all # registers Windfall MCP with Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode
+windfall serve         # local dashboard on loopback (web UI + JSON API)
+windfall tray          # single-instance tray daemon; Ctrl+Shift+Space opens the Companion Popover
+windfall voice         # push-to-talk: record one utterance, transcribe it, run it
+windfall say "All done."  # offline Windows SAPI speech: no network, no key
 ```
 
-Act for real - background mode controls the target window through UI
-Automation while your pointer stays put:
+Try a task without a key (dry-run is the default and posts nothing):
 
 ```powershell
-.\target\release\windfall.exe run "search for windfall in the browser" --mode background --provider openrouter:anthropic/claude-sonnet-4.6 --target-app chrome
+windfall run "open notepad and type hello" --provider fake:demo
 ```
 
-Drive mode uses your real mouse and keyboard; moving the mouse takes over
-instantly, Esc twice stops everything:
+Act for real inside one app while your pointer stays put (background mode uses UI Automation):
 
 ```powershell
-.\target\release\windfall.exe run "fill the form" --mode drive --provider openai:gpt-4o
+windfall run "search for windfall in the browser" --mode background --provider openrouter:anthropic/claude-sonnet-4.6 --target-app chrome
 ```
 
-Live WebSocket mode streams frames and audio over Gemini Live or OpenAI Realtime.
-The session is full duplex: your microphone streams in (resampled to the model's input rate)
-while replies play through WASAPI, and speaking over the agent cuts its audio instantly (barge-in):
+Use your real mouse and keyboard, with instant human takeover (drive mode):
 
 ```powershell
-.\target\release\windfall.exe run "watch the browser and summarize errors" --live --provider gemini-live:gemini-2.5-flash
-.\target\release\windfall.exe run "help me fill this form" --live --mode background --provider openai-realtime:gpt-4o-realtime-preview
+windfall run "fill the form" --mode drive --provider openai:gpt-4o
 ```
+
+Full-duplex Live mode over WebSocket (microphone streams in, replies play through WASAPI, speaking cuts the agent's audio for barge-in):
+
+```powershell
+windfall run "watch the browser and summarize errors" --live --provider gemini-live:gemini-2.5-flash
+windfall run "help me fill this form" --live --mode background --provider openai-realtime:gpt-4o-realtime-preview
+```
+
+## Four modes
+
+| Mode | What it does | Your pointer | When you touch mouse or keyboard |
+|---|---|---|---|
+| **dry-run** (default) | Plans the input and shows each step. Posts nothing. | untouched | current command stops |
+| **background** | Acts inside the target app through UI Automation (press, focus, insert text), falling back to app-directed input. Another app can stay in front. | never moves | nothing, keep working in other apps |
+| **drive** | Real mouse and keyboard input through SendInput, like a person. | moves | you take over: the command stops and held keys and buttons are released |
+| **guide** | Answers "how do I...?" and draws on the screen (point, circle, arrow, highlight, ink). Refuses acting commands. | never moves | nothing, you are meant to follow along |
+
+In every mode, **Esc twice within one second** stops everything. Risky actions open a native Hold-Amber countdown confirmation (Cancel on Esc, Now on Enter); no answer means no. Moving the mouse or typing also preempts a run.
+
+## Instant commands
+
+These phrases are answered locally by the built-in fast path before any planner request, so they cost zero model tokens (a test proves the provider is never called):
+
+| Say or type | Runs |
+|---|---|
+| scroll up / down [N], a little more, again | `scroll` at the pointer or screen centre |
+| next tab, previous tab | `press control+tab`, `press control+shift+tab` |
+| zoom in, zoom out | `press control+=`, `press control+-` |
+| click, double click, right click | click at the pointer |
+| type hello, type "see you at 5, ok" | `type "..."` |
+| open notepad, open chrome, open example.com | `open "..."` (apps, folders, bare domains, `mailto:`) |
+| pause the music, next track, previous track, stop media | media transport keys |
+| switch to chrome, put notepad on the left, maximize it, close it | real Win32 window move / arrange / close (close is confirm-gated) |
 
 ## Bring your own model
 
-Every role is independent. Built-in presets: `openai`, `openai-realtime`,
-`anthropic`, `gemini`, `gemini-live`, `openrouter`, `groq`, `deepseek`, `xai`,
-`qwen`, `vercel`, `azure-openai`, `ollama`, `lmstudio`, `jan`, `gpt4all`,
-`koboldcpp`, `anythingllm`, `foundry-local`, `vllm`, `llama-cpp`, `custom`.
+Every role is independent:
 
 ```toml
 [model]
 planner  = "openrouter:anthropic/claude-sonnet-4.6"   # the VLM that plans
-decider  = "local"                                    # fast judgments: offline or any model
-stt      = "openai:gpt-4o-mini-transcribe"             # or whisper-local
+decider  = "local"                                    # fast judgments: offline heuristics or any model
+stt      = "native"                                   # offline Windows SAPI, whisper-local, openai:..., groq:..., gemini:...
 live     = ""                                         # realtime model for Live mode
 routing  = "dual"                                     # dual | single | hybrid-local
 ```
 
-A 6 GB VRAM laptop preset:
+Provider presets built in: `openai`, `openai-realtime`, `anthropic`, `gemini`, `gemini-live`, `gemini-computer-use`, `openrouter`, `groq`, `deepseek`, `xai`, `qwen-live`, `vercel`, `azure-openai`, `chatgpt` / `codex`, `ollama`, `lmstudio`, `jan`, `gpt4all`, `koboldcpp`, `anythingllm`, `foundry-local`, `vllm`, `llama-cpp`, `openai-compatible`, `whisper-local`, `custom`, plus `fake:demo` for offline runs.
 
-```toml
-[model]
-planner = "llama-cpp:qwen2.5-vl-7b"
-decider = "local"
-routing = "single"
-max_tokens = 512
-```
+`windfall.example.toml` carries five presets that are parse-tested against the real config parser:
 
-Keys are read from the environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...)
-at call time and never written to disk. Local servers need no key at all.
+1. **Cloud Dual**: strong cloud planner plus a cheap decider model.
+2. **6 GB VRAM Local Single**: `llama-cpp:qwen2.5-vl-7b` with `max_tokens = 512`.
+3. **Hybrid-Local**: local planner first, cloud fallback only when a command visibly failed.
+4. **Offline Demo**: `fake:demo`, no key, no network, nothing touched.
+5. **Headroom Token Saver**: points `headroom:...` at a local Headroom proxy on `127.0.0.1:8787` (optional third-party tool, see below).
+
+Keys are read at call time from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) or from Windows Credential Manager (`windfall vault set/get/list/delete`, never echoes secrets). Local servers need no key. Keys are scrubbed from errors and never written by Windfall to config files or logs.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    S[WGC screen stream<br/>change-gated] --> P
+    S[WGC / GDI screen stream<br/>change-gated] --> P
     V[Voice<br/>VAD + STT] --> P
-    P[Planner VLM<br/>one command per line] -->|each line as written| G
-    D[Decision model<br/>fast bounded questions] --> G
-    G[Safety gate<br/>rules + risk + confirmation] --> E[Executor<br/>UIA or SendInput]
+    P[Planner VLM<br/>one command per line] -->|each line dispatched as written| G
+    D[Decider<br/>fast bounded questions] --> G
+    G[Two-tier safety gate<br/>rules + risk + confirm] --> E[Executor<br/>UIA background or SendInput]
     E --> M[Your Windows desktop]
     M -->|fresh frames| S
     U[You: Esc twice,<br/>mouse or keyboard] -.->|takeover| E
+    I[Instant commands] --> G
 ```
 
-Four modes: **dry-run** (plans, clicks nothing), **background** (acts in the
-target app through UI Automation, pointer untouched), **drive** (real input,
-instant human takeover), **guide** (explains, points and draws, never acts).
+Frames arrive as the screen changes instead of as screenshot turns, and each command line is gated and executed while the model is still writing the next one. Element commands like `press #3` or `type #5 "text"` target UI Automation elements by table number; the element is re-checked before acting and password field values are never read. `windfall tray` adds the system tray icon and the `Ctrl+Shift+Space` glass Companion Popover (`?view=popover`) next to the full Studio dashboard.
 
 ## Measured, not claimed
 
-`windfall bench` on this machine (Windows 11, release with LTO, x86_64):
+`windfall bench -n 10` on the release build (Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO):
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.022 ms |
-| Safety Tier-1 (3 commands) | 2.6 ms |
-| JPEG encode 1280x720 | 10.1 ms |
-| Change gate (thumb + diff) | 0.007 ms |
-| Input plan (click) | 0.001 ms |
-| Live capture (full screen) | 13.5 fps, 74.1 ms/frame |
-| UIA tree (foreground window) | 486.9 ms, 150 elements |
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 0.965 ms |
+| Risk heuristic (1 command) | 0.244 ms |
+| JPEG encode 1280x720 | 9.69 ms |
+| Change gate (thumb + diff) | 0.008 ms |
+| Input plan (click) | 0.0021 ms |
+| Live capture (full screen) | 20.0 fps, 49.9 ms/frame |
+| UIA tree (foreground window) | 870.5 ms, 142 elements |
 
-Full methodology: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture read 5.2 fps in an earlier run and 27.0 fps the day before; the UIA walk read 110.5 ms against a 14-element window in the earlier run and 870.5 ms against this 142-element one. Treat them as measured range, not a spec. Methodology and both full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Saving tokens
+
+Before spending a call, Windfall tries not to make it. The built-in savers always work with no proxy: instant commands skip the planner, change-gated capture skips JPEG encoding on unchanged screens (about 0.01 ms), the UIA element table is cached for 400 ms or until frames advance, chat history is bounded to the newest 24 entries with 10 lines per turn, adaptive escalation reaches for a bigger model only after a visible failure, hardware tiers tune capture FPS and quality, and Live sessions enable context compression, session resumption and image pruning.
+
+**Optional Headroom proxy:** [Headroom](https://pypi.org/project/headroom-ai/) (`headroom-ai` 0.46.0) is a separate local proxy that compresses tool output and history. `[providers.headroom]` points at `http://127.0.0.1:8787/v1`, and PRESET 5 wires `planner = "headroom:anthropic/claude-sonnet-4.6"`. The preset is parse-tested; `headroom-ai` was not installed on the build machine, so a live proxy round-trip is unverified and no compression percentage is claimed. Details: [docs/TOKEN_SAVING.md](docs/TOKEN_SAVING.md).
 
 ## Safety
-- The gate is non-bypassable: destructive shell commands are blocked,
-  irreversible actions (send, delete, pay, credentials) need your yes, and a
-  failed risk score fails closed.
-- Password fields are never read; values never appear in the element table.
-- The overlay is excluded from capture, so the agent never sees its own
-  drawings.
-- Nothing leaves your machine except frames and text sent to the model you
-  picked. No telemetry.
+
+- **Two-tier deterministic gate.** Tier 1 blocks destructive shell patterns and risky key combinations. Tier 2 asks a bounded risk model (or the offline heuristic); a failed or timed-out risk check fails closed. Sending, deleting, paying and entering credentials require your explicit yes.
+- **Passwords stay out.** Password and secure fields are never read; their values never appear in the UIA table or traces, and acting on them by element number is refused.
+- **Your input wins.** Esc twice stops everything. In drive mode a human mouse or keyboard event preempts the agent and releases held keys; assistive pointer tolerance is configurable.
+- **No self-capture.** The Direct2D overlay uses `WDA_EXCLUDEFROMCAPTURE`, so the agent never sees its own ink or dialogs. Excluded apps (password managers by default) and Private one-app mode keep other windows out of frames.
+- **Nothing leaves your machine** except frames, text and audio sent to the model provider you chose. No telemetry. Local APIs bind loopback and require a bearer token.
 
 ## Use it from other agents (MCP)
 
 ```powershell
-windfall mcp                     # stdio: claude mcp add windfall -- windfall mcp
-windfall mcp --http 127.0.0.1:8766   # HTTP with a bearer token
+windfall mcp                            # stdio: claude mcp add windfall -- windfall mcp
+windfall mcp --http 127.0.0.1:8766      # streamable HTTP with a bearer token
+windfall connect --all                  # register with every detected AI app on this PC
 ```
 
-Tools: `windfall_observe`, `windfall_run_task`, `windfall_task_status`,
-`windfall_tasks`, `windfall_act`, `windfall_decide`, `windfall_stop`,
-`windfall_set_mode`.
+| Tool | What it does |
+|---|---|
+| `windfall_observe` | Latest frame label, mode, active tasks and desktop state |
+| `windfall_run_task` | Start a task (`text`, `mode`, optional provider/target app), returns a task id |
+| `windfall_task_status`, `windfall_tasks` | Follow one task or list them |
+| `windfall_act` | Send command lines through the Tier 1 gate and offline risk check |
+| `windfall_decide` | Ask the decision model a bounded question about the current frame |
+| `windfall_stop` | Stop the planner and cancel pending commands |
+| `windfall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+
+## Windows internals
+
+- **Capture:** Windows Graphics Capture (`Direct3D11CaptureFramePool` to staging readback) with a GDI BitBlt fallback, change-gated by a 64x36 luma thumbnail diff and heartbeat.
+- **UI Automation:** COM MTA engine on a dedicated thread with a cached subtree walk (`ControlViewCondition`, offscreen pruning), `#N` element tables and runtime-id relocation, verified against real Win32 fixture windows.
+- **Input:** SendInput with absolute virtual-desktop coordinates and unicode typing, low-level keyboard and mouse hooks, Bezier cursor motion, human preemption.
+- **Overlay:** Direct2D click-through layered window with the 7-state companion orb, status pill, Freefall-style Drop flight along a quadratic Bezier arc with a 12-dot trail, speech bubble, click ripple and Hold-Amber confirmation countdown.
+- **System integration:** Windows Credential Manager vault, WASAPI audio in/out, SAPI 5.4 offline TTS and STT, per-monitor DPI v2, system tray with single-instance mutex and global hotkey.
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) - crates, loop, invariants, threads.
-- [Windows internals](docs/WINDOWS_INTERNALS.md) - WGC, UIA, hooks, overlay.
-- [Freefall parity spec](docs/FREEFALL_PARITY_SPEC.md) - what was studied and
-  how it maps to Windows.
-- [Benchmarks](docs/BENCHMARKS.md) - measured, not claimed.
-- [Demo script](docs/DEMO.md) - the 20-second pitch.
-- [Progress](PROGRESS.md) - what is done, what is honest-limitation.
+- [Architecture](docs/ARCHITECTURE.md): ten crates, brain loop, invariants, threads.
+- [Windows internals](docs/WINDOWS_INTERNALS.md): WGC, UIA, hooks, overlay, tray.
+- [Freefall parity spec](docs/FREEFALL_PARITY_SPEC.md): what was studied and how it maps to Windows.
+- [Benchmarks](docs/BENCHMARKS.md): measured numbers and methodology.
+- [Saving tokens](docs/TOKEN_SAVING.md): built-in savers and the optional Headroom preset.
+- [Design system](docs/DESIGN_SYSTEM.md): Canopy Glass tokens, themes and accessibility.
+- [Use-case UAT matrix](docs/USE_CASE_UAT.md): honest status of 80 real use cases (5 implemented, 71 partial, 4 gaps).
+- [Demo script](docs/DEMO.md): the 20-second pitch.
+- [Progress](PROGRESS.md): what is done and every known limitation.
+- [Security policy](SECURITY.md) and [Contributing](CONTRIBUTING.md).
+
+## FAQ
+
+**Do I need an API key?** Not to try it. `windfall demo` is scripted and offline, `fake:demo` needs no key, and a local Ollama, LM Studio, llama.cpp or vLLM server needs none either. Cloud providers need their own key in the environment or `windfall vault`.
+
+**Why did `windfall doctor` exit 1?** It reports every check and fails when the configured cloud provider's key is missing or a probe fails. Point the config at a local model or set the named environment variable.
+
+**Is it code-signed?** Not yet. There is no Authenticode certificate, so the shipped `.exe` and `.msi` are unsigned. Verify the SHA-256 in the release notes.
+
+**What about offline speech-to-text?** Offline TTS and STT default to Windows SAPI 5.4 (`native`, no network, no key). `windfall speech-model install <name>` downloads pinned Freefall-compatible ONNX models (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`) with SHA-256 verification, but the local ONNX inference runtime is not wired yet. For offline ASR beyond SAPI, point `stt` at a loopback `whisper-local` server.
+
+**Is Headroom integrated?** As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.
+
+**Why is the use-case matrix mostly partial?** Many tasks are reachable through generic primitives (planner, safety gate, executor, UIA, SendInput) but lack app-specific automation and a dedicated test. The [UAT matrix](docs/USE_CASE_UAT.md) marks every row honestly; gaps are camera/gesture input, timers/reminders/calendar, live fact-check/web search, and screen recording.
+
+**Windows only?** Yes. Windfall targets Windows 10/11 x64 and uses Windows-only APIs throughout.
+
+## Roadmap
+
+- Authenticode-signed `.exe` and `.msi` releases.
+- Local ONNX inference runtime behind `windfall speech-model`.
+- Verified live Headroom proxy round-trip and measured token savings.
+- App-specific automation for the remaining use-case gaps.
+- Wider live-provider test coverage.
+
+## Contributing
+
+Pull requests are welcome. Tests run offline with no network and no real input injection; see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the local gate commands, and the rules that keep the safety gate trustworthy. Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Architecture inspired by Freefall (MIT); see
-[NOTICE](NOTICE).
+MIT. See [LICENSE](LICENSE). Architecture inspired by Freefall (MIT); see [NOTICE](NOTICE). Not affiliated with OpenAI, Anthropic, or the Freefall maintainers.

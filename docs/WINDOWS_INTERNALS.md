@@ -26,9 +26,20 @@ Two backends, one interface:
 - **GDI BitBlt** - the fallback that always exists (RDP, CI, old GPUs).
 
 The **session** (`session.rs`) runs on its own thread: grab -> crop to region
--> mask excluded apps' window rectangles to black -> 64x36 luma thumbnail ->
-`ChangeGate` (send on change past threshold, or heartbeat) -> downscale to
-`max_edge` -> JPEG -> bounded channel. Consumers never block capture.
+-> mask privacy rectangles to black -> 64x36 luma thumbnail -> `ChangeGate`
+(send on change past threshold, or heartbeat) -> downscale to `max_edge` ->
+JPEG -> bounded channel. Consumers never block capture.
+
+Privacy masking happens here, before any frame is shared:
+
+- `exclude_apps` lists apps whose window rectangles are painted black.
+- `only_app` (Private one-app mode) keeps only the selected app's window
+  rectangles; everything else on screen is painted black
+  (`mask_excluded` -> `mask_outside_rects`). A unit test,
+  `mask_outside_keeps_only_private_app_pixels`, asserts pixels outside the
+  keep-rect stay black while inside pixels survive.
+- `LocalDesktop` passes the same `exclude_apps` / `only_app` options to every
+  task's `CaptureOptions` in `desktop.rs` (observe, task threads, live task).
 
 ## UI Automation (`windfall-uia`)
 
@@ -73,13 +84,17 @@ The **session** (`session.rs`) runs on its own thread: grab -> crop to region
 
 ## Overlay (`windfall-overlay`)
 
-`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
-WS_EX_NOACTIVATE` popup the size of the virtual desktop, black color-keyed
-transparent, excluded from capture with
-`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the agent never sees its
-own drawings. Drawing is Direct2D on an `ID2D1HwndRenderTarget` (casting to the
-base `ID2D1RenderTarget` for brushes and primitives), DirectWrite for labels.
-Ink lives in a shared mutex; a private `WM_APP` message wakes the pump.
+`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
+popup covering the virtual desktop, black color-keyed transparent.
+`WM_NCHITTEST` returns `HTTRANSPARENT` for every non-widget pixel, so only the
+status pill and the safety modal are interactive. It is excluded from capture
+with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the agent never sees
+its own drawings. Drawing is Direct2D on an `ID2D1HwndRenderTarget` (casting to
+the base `ID2D1RenderTarget` for brushes and primitives), DirectWrite for
+labels. Ink, the Drop flight/outline, click ripple, type-on speech bubble,
+status pill and modal live in a shared mutex; a private `WM_APP + 1` message
+wakes the pump, and a 16 ms timer (`ANIM_INTERVAL_MS`) drives the orb animation
+only while it is moving.
 
 ## System tray & single instance (`windfall-cli/src/tray.rs`)
 
@@ -104,8 +119,16 @@ same app.
 | WGC first frame | test captures the primary monitor |
 | GDI grab | test grabs a 64x48 region |
 | Capture session | test receives a gated frame |
+| Privacy mask | `mask_outside_keeps_only_private_app_pixels` (outside the keep-rect black, inside survives) |
 | UIA tree + press | fixture window test: WM_COMMAND fired, cursor still |
 | Password privacy | fixture test scans the whole table |
-| Overlay | test opens, draws, clears, closes |
-| Hooks | doctor installs and unhooks them |
+| Overlay ink | `overlay_shows_ink_and_clears` |
+| Overlay pill + modal | `pill_click_toggles_detail_in_the_real_window`, `modal_confirm_and_cancel_clicks_are_honoured`, `modal_times_out_fail_closed_and_ignores_clicks_inside_the_card` |
+| Hooks | `esc_twice_through_the_real_hooks_stops_the_brain`; doctor installs and unhooks them |
+| Real fixture E2E | `fixture_window_end_to_end_background_run` - real WGC/UIA/safety/executor against a loopback model |
+| Real binary press | `the_real_binary_presses_the_fixture_button` (4/4 E2E passed with `WINDFALL_RELEASE_BIN`) |
+| Window control | `window_control_arranges_the_fixture` via Win32 `winlist` activate/arrange/close |
+| Self-check + escalation | `adaptive_escalation_and_visual_check_trigger_on_failure` |
+| Steering | `mid_task_steering_reaches_brain_turn_context` |
+| Dashboard auth | `mutating_routes_require_the_token` |
 | SendInput | planned and unit-tested; Drive mode injects for real via `backend.rs`, so tests stay on planning |

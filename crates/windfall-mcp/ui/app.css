@@ -9,6 +9,12 @@
   box-sizing: border-box;
 }
 
+/* Authored display rules must never reveal elements the app hides with the
+ * `hidden` attribute (idle answer/working cards, stop pill, drawers). */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;

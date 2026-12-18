@@ -22,10 +22,10 @@ Summary: **5 implemented, 71 partial, 4 gap** out of 80.
 | # | Use case | Status | Evidence / what is missing |
 |---|----------|--------|----------------------------|
 | 1 | Open/close/switch apps, arrange windows, fullscreen, split view | implemented | `open <app>` (`executor.rs::resolve_open_target`/`open_target`), and `window switch|left|right|center|maximize|minimize|restore|close "App"` backed by real Win32 calls (`crates/windfall-core/src/winlist.rs::find_window/activate/arrange/close_window`, `SetForegroundWindow` with a foreground-lock retry, `SetWindowPos` on the monitor work area, `WM_CLOSE`). `close` is confirm-gated (`crates/windfall-safety/src/rules.rs`). Tests: `dsl::tests::parses_window_commands`, `executor::tests::{window_commands_plan_in_dry_run_and_never_act, background_refuses_window_commands, drive_window_on_unknown_app_fails_without_acting}`, `rules::tests::closing_a_window_confirms_but_tiling_does_not`, `instant::tests::window_phrases_map_to_window_commands`, E2E `window_control_arranges_the_fixture` (moves a real window). Fullscreen is maximize; split view is left + right. |
-| 2 | Dictate notes, packing lists, to-dos | partial | `windfall voice` records one utterance, transcribes it and runs it (`crates/windfall-cli/src/main.rs::voice`, `crates/windfall-voice/src/stt.rs`); `type` DSL; per-app notes (`crates/windfall-core/src/notes.rs`). No continuous dictation. |
+| 2 | Dictate notes, packing lists, to-dos | partial | `windfall voice` records one utterance, transcribes it and runs it (`crates/windfall-cli/src/main.rs::voice`, `crates/windfall-voice/src/stt.rs`); `type` DSL; per-app notes (`crates/windfall-core/src/notes.rs`). STT is pluggable (offline SAPI, OpenAI, Gemini, DeepSeek, and `OpenAiChatAudioStt` for `opencode*` providers - test `resolve_stt_routes_opencode_zen_to_chat_audio`). No continuous dictation. |
 | 3 | Read screen aloud / summarise what is open | partial | TTS exists (`crates/windfall-voice/src/tts.rs::WindowsTts`, `windfall say`), screen text via `inspect` and capture frames, `Command::Say` in `crates/windfall-cli/src/brain.rs`. No dedicated read-aloud/summarise flow. |
 | 4 | Point-and-teach any UI ("point only, circle it") | implemented | Guide mode allows only Point/Circle/Arrow/Highlight/Clear (`crates/windfall-cli/src/executor.rs`), overlay ink board (`crates/windfall-overlay/src/ink.rs`, `overlay.rs::set_ink`). Tests: `executor::tests::guide_refuses_acting_commands`, `overlay::tests::overlay_shows_ink_and_clears`, `ink::tests::ink_commands_map`. |
-| 5 | Full voice control with limited mobility | partial | Full-duplex live voice with mic pump and barge-in (`crates/windfall-cli/src/brain.rs::pump_mic`, `crates/windfall-llm/src/live.rs`), STT/TTS, Drive mode and the safety gate. No app-specific browse/message automation. |
+| 5 | Full voice control with limited mobility | partial | Full-duplex live voice with mic pump and barge-in (`crates/windfall-cli/src/brain.rs::pump_mic`, `crates/windfall-llm/src/live.rs`), STT/TTS, Drive mode and the safety gate. Live desktop (`crates/windfall-cli/src/desktop.rs::LocalDesktop`) adds background task threads, steering (`POST /api/steer`, test `mid_task_steering_reaches_brain_turn_context`), adaptive escalation, and the embedded Companion UI (`crates/windfall-mcp/src/dashboard.rs`). No app-specific browse/message automation. |
 | 6 | Gesture/snap triggers via camera/screen | gap | No camera capture and no gesture recognition anywhere in `crates/`; WGC captures the screen only. |
 | 7 | Music/media: playlist, pause, skip, volume, DJ | partial | Volume/mute and media transport keys (playpause, nexttrack, prevtrack, stopmedia) are mapped in `crates/windfall-input/src/keys.rs`; instant phrases ("pause the music", "next track") map to them. No playlist or DJ automation. |
 | 8 | Timers, reminders, calendar check/reschedule | gap | No timer, reminder or calendar module; only generic open/type primitives. |
@@ -80,7 +80,7 @@ email/calendar/messaging connector or app-specific automation, and no test.
 |---|----------|--------|----------------------------|
 | 34 | YouTube thumbnail in Photoshop | partial | Generic open/type/keyboard control of the app; no Photoshop-specific automation. |
 | 35 | Illustrator drawing by description | partial | Generic app control. |
-| 36 | Instant expert mode: describe outcome, watch, then Guide repeat | partial | Guide mode (point/circle/arrow/highlight) is implemented and tested; the "watch and learn" loop is not. |
+| 36 | Instant expert mode: describe outcome, watch, then Guide repeat | partial | Guide mode (point/circle/arrow/highlight) is implemented and tested; the mid-task steering channel and adaptive escalation exist (`Brain::with_steer`/`with_escalation`), but the "watch and learn" repeat loop is not. |
 | 37 | Figma variants/mockups from spoken changes | partial | Generic app control. |
 | 38 | Photo edits on copies | partial | Generic app control; no image-processing code. |
 | 39 | Blender 3D from one picture | partial | Generic app control. |
@@ -108,7 +108,7 @@ email/calendar/messaging connector or app-specific automation, and no test.
 | 51 | Shader/creative code tweak live, capture proof | partial | Generic editor control + capture; no shader tooling. |
 | 52 | QA clicking, screenshot bugs, file issues as drafts | partial | Drive-mode clicks and capture; filing issues is generic browser work. |
 | 53 | DevOps GUI chores, export reports | partial | Generic app control; no API dashboards beyond MCP/`serve`. |
-| 54 | Freefall-as-MCP: coding agent observes screen and clicks | implemented | `windfall mcp` (stdio) and `mcp --http 127.0.0.1:8766` serve 8 tools - `windfall_observe`, `windfall_run_task`, `windfall_task_status`, `windfall_tasks`, `windfall_act`, `windfall_decide`, `windfall_stop`, `windfall_set_mode` - over JSON-RPC 2.0 (`crates/windfall-mcp/src/lib.rs`, 10 tests; dashboard in `dashboard.rs`). |
+| 54 | Freefall-as-MCP: coding agent observes screen and clicks | implemented | `windfall mcp` (stdio) and `mcp --http 127.0.0.1:8766` serve 8 tools - `windfall_observe`, `windfall_run_task`, `windfall_task_status`, `windfall_tasks`, `windfall_act`, `windfall_decide`, `windfall_stop`, `windfall_set_mode` - over JSON-RPC 2.0 (`crates/windfall-mcp/src/lib.rs`, 10 tests). The loopback dashboard (`dashboard.rs`) exposes the same `LocalDesktop` over HTTP with bearer-token-gated mutating routes (test `mutating_routes_require_the_token`) and an embedded Companion/Studio UI. |
 | 55 | Reverse-engineer an interface by using it, rebuild | partial | Generic use + capture; no specialised RE tooling. |
 | 56 | Accessibility audit by voice: tab order, labels, contrast | partial | UIA tree exposes roles/names (`crates/windfall-uia/src/tree.rs`), screenshots exist; no contrast checker or tab-order report. |
 
@@ -148,13 +148,13 @@ email/calendar/messaging connector or app-specific automation, and no test.
 | # | Use case | Status | Evidence / what is missing |
 |---|----------|--------|----------------------------|
 | 73 | Provenant demos: drive browser/terminal, record proof clips | partial | Browser/terminal open + generic control; proof clip recording is a gap (#47). |
-| 74 | CV tailoring workspace: JD + CV side by side, highlight gaps, draft bullets | partial | Can open both files, capture, highlight via overlay ink; no side-by-side window arrange. |
+| 74 | CV tailoring workspace: JD + CV side by side, highlight gaps, draft bullets | partial | Side-by-side is reachable with two real Win32 `window left|right "App"` commands (`crates/windfall-core/src/winlist.rs::arrange`, E2E `window_control_arranges_the_fixture`), and gap highlighting via overlay ink; no CV-specific tailoring flow. |
 | 75 | Portfolio/LinkedIn updates drafted live, approve before posting | partial | Generic app control; no posting automation (human posts). |
 | 76 | Hackathon builds: voice-drive design tools, video edit, Devpost draft | partial | Generic design-tool control; video editing is a gap (#43/#47). |
 | 77 | COMP exam revision companion, past-paper walkthroughs point-only | partial | Guide mode point-only is implemented and tested; the companion loop is not. |
 | 78 | Job-search admin: tracker, deadline calendar, draft follow-ups | partial | Notes + generic apps; no calendar or tracker integration. |
-| 79 | Refund/bank evidence packs, never type banking secrets | partial | Screenshot capture works; no batch folder organisation. Password fields are never read (`crates/windfall-uia/src/tree.rs`), and risky actions go through the confirm gate, but there is no explicit bank-secret policy. |
-| 80 | Freefall in the UK instead of Skydive: any model, local option | implemented | 100% BYOM: OpenAI-compatible, Anthropic, Gemini, Responses, local OpenAI-compatible servers, live backends (`crates/windfall-llm/src/registry.rs`); tests `resolves_mock_without_any_config`, `local_provider_needs_no_key`, `missing_key_is_a_clear_error`; hermetic preset parsing in `crates/windfall-cli/tests/configs.rs`. |
+| 79 | Refund/bank evidence packs, never type banking secrets | partial | Screenshot capture works; no batch folder organisation. Password fields are never read (`crates/windfall-uia/src/tree.rs`), Private one-app mode masks everything outside the selected app to black before frames leave the capture session (`mask_outside_rects`, test `mask_outside_keeps_only_private_app_pixels`), and risky actions go through the confirm gate, but there is no explicit bank-secret policy. |
+| 80 | Freefall in the UK instead of Skydive: any model, local option | implemented | 100% BYOM: OpenAI-compatible, Anthropic, Gemini, OpenCode Zen (`opencode`/`opencode-go`, `OpenAiChatAudioStt`), Responses, ChatGPT/Codex, local OpenAI-compatible servers, live backends (`crates/windfall-llm/src/registry.rs`, `crates/windfall-core/src/config.rs`, test `resolve_stt_routes_opencode_zen_to_chat_audio`); tests `resolves_mock_without_any_config`, `local_provider_needs_no_key`, `missing_key_is_a_clear_error`; hermetic preset parsing in `crates/windfall-cli/tests/configs.rs`. |
 
 ---
 
@@ -162,11 +162,11 @@ email/calendar/messaging connector or app-specific automation, and no test.
 
 | Limit | Windfall today |
 |-------|-----------------|
-| No guarantee of correctness; verify every step | Frames + six-clock trace (`crates/windfall-core/src/trace.rs`) and task status exist; verification is still the human's job. |
+| No guarantee of correctness; verify every step | Frames + six-clock trace (`crates/windfall-core/src/trace.rs`), the frame-diff self-check (`Brain` warns when screen pixels did not change after an action), and adaptive escalation on failed turns exist; verification is still the human's job. |
 | Logins, passwords, OTPs, CAPTCHAs, payments, banking: hand back | Password fields are never read (`windfall-uia/src/tree.rs`); the gate confirms irreversible/system actions (`windfall-safety/src/{gate,rules}.rs`). There is no CAPTCHA solving by design. |
 | Sending, deleting, paying, submitting: confirm first | Confirm/Block verdicts for destructive and dangerous actions; ordinary send clicks are not specially blocked, so review stays with the human. |
 | Prompt injection from screen content | Untrusted context is fenced in prompts (`crates/windfall-cli/src/prompt.rs`) and scanned (`crates/windfall-safety/src/injection.rs`); this reduces, not eliminates, the risk. |
-| Quota/cost burn | BYOM (no vendor subscription); long runs are bounded by `--max-turns`. Live listening still costs provider tokens. |
+| Quota/cost burn | BYOM (no vendor subscription); `model.fallback_models` drives both resolution fallback and automatic escalation to a stronger model on failed/repeated turns; long runs are bounded by `--max-turns`. Live listening still costs provider tokens. |
 | Platform limits | Native Windows-only. macOS/Linux are not supported; the MSI and exe are unsigned until an Authenticode organisation certificate exists. |
 | Repetitive automation belongs in code | `windfall mcp` exposes the desktop to coding agents, and `serve`/CLI cover scripted use. |
 | Exams, applications, messages in your name | Only confirm-first defaults; no explicit policy engine. Draft/organise, human submits. |

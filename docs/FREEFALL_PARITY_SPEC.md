@@ -192,8 +192,61 @@ blocks fenced by `windfall-safety/src/injection.rs`.
 | app bundle ids for exclusion | exe names for exclusion |
 | VM-based speech models | Native Windows Speech (SAPI offline STT/TTS) + HTTP STT (cloud or local whisper server) |
 | Swift menu-bar app | Rust CLI/daemon + system tray (`windfall tray`) |
-| Private mode: one app's windows | same: target app windows, others masked |
+| Private mode: one app's windows | same: target app windows, others masked — `only_app` keeps only that app's window rects and paints everything else black in `windfall-capture/src/session.rs` (`mask_outside_rects`) |
 
 Windows-only advantages Windfall adds: true background UIA actuation across
 Win32/WPF/WinUI3/Electron, virtual-desktop coordinates with negative origins,
 per-monitor DPI v2 from the first call, and a layered capture-excluded overlay.
+
+## 9. Windfall current implementation (18 Dec 2026)
+
+The sections above are the Phase-0 record of Freefall's architecture. This
+section records where Windfall's shipped code now matches or extends it; the
+same parity gaps as the UAT matrix apply (no camera/gesture input, no
+timers/reminders/calendar, no live fact-check/web search, no screen recording,
+and SAPI 5.4 offline speech instead of ONNX models).
+
+- **Instant phrases** (`crates/windfall-core/src/instant.rs`) skip the model
+  for scroll, tab, zoom, click, type, open, "again"/"a little more", window
+  commands (`window_phrases_map_to_window_commands`) and media transport
+  (test `media_phrases_map_to_transport_keys`: "pause the music" ->
+  `press playpause`, "next track" -> `press nexttrack`). On Windows the
+  transport keys map to VK 0xB3/0xB0/0xB1/0xB2 with the extended-key flag
+  (`crates/windfall-input/src/keys.rs`, test `media_transport_keys`).
+- **Window control**: the `window ACTION [app]` DSL line
+  (`crates/windfall-core/src/dsl.rs`) dispatches to real Win32
+  `winlist::activate` / `arrange` / `close_window`
+  (`crates/windfall-core/src/winlist.rs`); close is confirm-gated and dry-run
+  only plans. Covered by the `window_control_arranges_the_fixture` E2E test.
+- **OpenCode Zen providers and chat-audio STT**: `opencode` and
+  `opencode-go` base URLs and key env names live in
+  `crates/windfall-core/src/config.rs`; `windfall-voice/src/stt.rs` routes
+  them to `OpenAiChatAudioStt` (`resolve_stt_routes_opencode_zen_to_chat_audio`).
+  `windfall-llm/src/fallback.rs` + `resolve_with_fallbacks` in `registry.rs`
+  implement the `model.fallback_models` chain
+  (`resolve_with_fallbacks_keeps_primary_identity`).
+- **Private one-app mode**: `CaptureSession` takes `only_app` alongside
+  `exclude_apps` and masks before any frame leaves the session
+  (`mask_outside_keeps_only_private_app_pixels`). `LocalDesktop` in
+  `crates/windfall-cli/src/desktop.rs` propagates both options to every task's
+  capture; `POST /api/private` drives it.
+- **Live desktop, steering, escalation and visual self-check**:
+  `LocalDesktop` (`crates/windfall-cli/src/desktop.rs`) runs observe and live
+  tasks with the real capture session; `Brain::with_steer` injects mid-task
+  user messages into the next turn (`mid_task_steering_reaches_brain_turn_context`);
+  `Brain::with_escalation` switches to the escalation provider after failed
+  verification or an unchanged frame, alongside the FNV-1a frame hash visual
+  check (`adaptive_escalation_and_visual_check_trigger_on_failure`).
+- **Companion UI and Direct2D overlay**: the loopback dashboard API
+  (`crates/windfall-mcp/src/dashboard.rs`) serves the embedded UI from
+  `crates/windfall-mcp/ui/` with bearer-gated mutating routes
+  (`mutating_routes_require_the_token`, `index_serves_the_ui`,
+  `no_external_urls_anywhere_in_the_bundle`); the layered overlay
+  (`crates/windfall-overlay/src/overlay.rs`) renders ink, Drop flight/ripple,
+  the status pill and the safety modal through Direct2D with four real-window
+  tests.
+- **Real-binary E2E**: `crates/windfall-cli/tests/e2e_fixture.rs` drives a
+  real Win32 fixture window through Win32 press, window control, Esc-twice
+  through real low-level hooks, and the background run loop against a
+  loopback model server, with `WINDFALL_RELEASE_BIN` pointing at the release
+  executable.

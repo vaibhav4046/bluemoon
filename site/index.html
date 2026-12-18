@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Windfall: Windows-native voice + screen agent, bring your own model</title>
+  <meta name="description" content="Windfall is an open-source, MIT-licensed Windows desktop agent in one Rust executable. It sees your screen, hears your voice, and operates your apps in command lines that run as they stream. Bring your own model, local or cloud.">
+  <meta name="theme-color" content="#0D1016">
+  <meta name="color-scheme" content="dark light">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://windfall-nine.vercel.app/">
+  <link rel="sitemap" type="application/xml" href="sitemap.xml">
+  <link rel="alternate" type="text/plain" href="llms.txt" title="Windfall summary for LLMs">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Windfall">
+  <meta property="og:url" content="https://windfall-nine.vercel.app/">
+  <meta property="og:title" content="Windfall: Your desktop. Your model. One executable.">
+  <meta property="og:description" content="Open-source Windows-native alternative to OpenAI Skydive. Screen, voice, UI Automation, safety gate, MCP server. One Rust binary, bring your own model.">
+  <meta property="og:image" content="https://windfall-nine.vercel.app/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Windfall: Windows-native voice and screen agent in one executable">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Windfall: Your desktop. Your model. One executable.">
+  <meta name="twitter:description" content="Open-source Windows-native desktop agent in Rust. Bring your own model, local or cloud.">
+  <meta name="twitter:image" content="https://windfall-nine.vercel.app/og.png">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "Windfall",
+      "url": "https://windfall-nine.vercel.app/",
+      "description": "Open-source, MIT-licensed Windows desktop agent in one Rust executable. Sees the screen, hears your voice, operates apps through UI Automation, and runs command lines as they stream. Bring your own model, local or cloud.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Windows 10, Windows 11",
+      "softwareVersion": "0.1.0",
+      "license": "https://github.com/vaibhav4046/windfall/blob/master/LICENSE",
+      "codeRepository": "https://github.com/vaibhav4046/windfall",
+      "downloadUrl": "https://github.com/vaibhav4046/windfall/releases/latest",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    }
+  </script>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('windfall-site-theme');
+        var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        document.documentElement.dataset.theme = saved || (prefersLight ? 'light' : 'dark');
+        document.documentElement.classList.add('js');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="atmo" aria-hidden="true">
+    <span class="atmo-blob atmo-coral"></span>
+    <span class="atmo-blob atmo-sky"></span>
+    <span class="atmo-grid"></span>
+  </div>
+
+  <header class="site-header" id="top">
+    <div class="wrap header-row">
+      <a class="brand" href="#top" aria-label="Windfall home">
+        <img src="assets/windfall-mark.svg" width="30" height="30" alt="">
+        <span>Windfall</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#showcase">Interface</a>
+        <a href="#modes">Modes</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#tokens">Token saving</a>
+        <a href="#compare">Compare</a>
+        <a href="#install">Install</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/vaibhav4046/windfall" rel="noopener">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          <span data-star-label>GitHub</span>
+        </a>
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="Switch to light theme" title="Switch theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================== HERO ============================== -->
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> Open source (MIT) &middot; Windows 10 / 11 x64 &middot; Bring your own model</p>
+          <h1>Your desktop.<br><span class="accent">Your model.</span><br>One executable.</h1>
+          <p class="lede">Windfall is a Windows-native, open-source alternative to OpenAI Skydive. It sees your screen, hears your voice, and operates your apps in short command lines that run the moment each line streams in. Built in Rust after <a href="https://github.com/walidboulanouar/freefall" rel="noopener">Freefall</a> (MIT).</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/vaibhav4046/windfall/releases/latest" rel="noopener">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+              Download for Windows
+            </a>
+            <a class="btn btn-glass" href="https://github.com/vaibhav4046/windfall" rel="noopener">Read the source</a>
+          </div>
+          <div class="hero-install">
+            <code><span class="prompt" aria-hidden="true">$</span> cargo build --release --locked</code>
+            <button class="copy-btn" type="button" data-copy="cargo build --release --locked" aria-label="Copy build command">Copy</button>
+          </div>
+          <p class="fineprint">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6L12 3Zm-2.6 8.8 2 2 3.8-4"/></svg>
+            Prebuilt binaries are unsigned today, so SmartScreen may warn on first launch. Verify the SHA-256 in the release notes or build from source.
+          </p>
+        </div>
+
+        <div class="hero-stage" id="stage">
+          <canvas class="flight-canvas" id="flightCanvas" aria-hidden="true"></canvas>
+          <figure class="stage-frame glass reveal">
+            <img class="only-dark" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Windfall Studio dashboard in dark theme: Canopy Glass sidebar with Companion orb, History and Replay timeline, Metrics, Compare, and Settings.">
+            <img class="only-light" src="assets/ui-studio-light.png" width="2880" height="1800" alt="Windfall Studio dashboard in light theme with the same panels on frosted daylight alabaster.">
+          </figure>
+          <figure class="stage-pop glass reveal" style="--i:2">
+            <img class="only-dark" src="assets/ui-popover-dark.png" width="784" height="1400" alt="Windfall companion popover in dark theme, compact Skydive-style glass panel with the Drop orb and Ask well.">
+            <img class="only-light" src="assets/ui-popover-light.png" width="784" height="1400" alt="Windfall companion popover in light theme.">
+          </figure>
+          <div class="orb-chip glass reveal" style="--i:3" aria-hidden="true">
+            <span class="orb" id="heroOrb" data-state="listening"></span>
+            <div class="orb-text">
+              <strong id="orbState">Listening</strong>
+              <span id="orbDetail">Microphone open, native speech</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wrap">
+        <dl class="stat-strip glass reveal" aria-label="Measured on the release build, n = 10">
+          <div><dt>DSL assemble + parse</dt><dd>0.007<small>ms</small></dd></div>
+          <div><dt>Safety Tier-1, 3 checks</dt><dd>0.965<small>ms</small></dd></div>
+          <div><dt>Change gate</dt><dd>0.008<small>ms</small></dd></div>
+          <div><dt>Single executable</dt><dd>13<small>MB</small></dd></div>
+        </dl>
+        <p class="stat-note">Real <code>windfall bench -n 10</code> readings on Windows 11 x64, rustc 1.100.1, LTO release. Capture and UIA timings vary with load and target window; the full table is below.</p>
+      </div>
+    </section>
+
+    <!-- ============================== SHOWCASE ============================== -->
+    <section class="section" id="showcase">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">The interface</p>
+          <h2>Canopy Glass, built for Windows 11</h2>
+          <p class="section-lede">Two surfaces over one local API: the compact 392 px companion popover that sits next to whatever you are doing, and a full Studio workspace for runs, history, metrics and settings. Both are embedded in the executable. No web server to install, no CDN, no external fonts.</p>
+        </header>
+        <div class="gallery reveal">
+          <figure class="gallery-main glass">
+            <div class="gallery-mat">
+              <img id="galleryMain" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Windfall Studio dashboard, dark theme" decoding="async">
+            </div>
+            <figcaption>
+              <strong id="galleryTitle">Studio, dark theme</strong>
+              <span id="galleryCaption">Companion, History &amp; Replay, Metrics, Compare and Settings in one asymmetric 12-column workspace.</span>
+            </figcaption>
+          </figure>
+          <div class="gallery-thumbs" role="group" aria-label="Choose a screenshot">
+            <button class="thumb is-active" type="button" data-src="assets/ui-studio-dark.png" data-title="Studio, dark theme" data-caption="Companion, History &amp; Replay, Metrics, Compare and Settings in one asymmetric 12-column workspace." data-w="2880" data-h="1800" aria-pressed="true">
+              <img src="assets/ui-studio-dark.png" alt="" loading="lazy" decoding="async"><span>Studio &middot; dark</span>
+            </button>
+            <button class="thumb" type="button" data-src="assets/ui-studio-light.png" data-title="Studio, light theme" data-caption="The same workspace on frosted daylight alabaster. Every token pair is contrast-audited in both themes." data-w="2880" data-h="1800" aria-pressed="false">
+              <img src="assets/ui-studio-light.png" alt="" loading="lazy" decoding="async"><span>Studio &middot; light</span>
+            </button>
+            <button class="thumb" type="button" data-src="assets/ui-popover-dark.png" data-title="Companion popover, dark theme" data-caption="The Ctrl+Shift+Space popover: Drop mark, status badge, Ask well, instant chips, mode track and live step timeline." data-w="784" data-h="1400" aria-pressed="false">
+              <img src="assets/ui-popover-dark.png" alt="" loading="lazy" decoding="async"><span>Popover &middot; dark</span>
+            </button>
+            <button class="thumb" type="button" data-src="assets/ui-popover-light.png" data-title="Companion popover, light theme" data-caption="The same popover in the light palette, with Canopy Coral reserved for active attention and the primary action." data-w="784" data-h="1400" aria-pressed="false">
+              <img src="assets/ui-popover-light.png" alt="" loading="lazy" decoding="async"><span>Popover &middot; light</span>
+            </button>
+            <button class="thumb" type="button" data-src="assets/ui-popover-drawer.png" data-title="Run drawer" data-caption="A live run opens in the drawer with streamed command lines, gate decisions and steps you can replay." data-w="784" data-h="1400" aria-pressed="false">
+              <img src="assets/ui-popover-drawer.png" alt="" loading="lazy" decoding="async"><span>Popover &middot; drawer</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== MODES ============================== -->
+    <section class="section section-alt" id="modes">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">Four modes</p>
+          <h2>From dry run to taking the wheel</h2>
+          <p class="section-lede">Windfall is not a remote VM and it does not take your pointer hostage. Pick how much of your desktop the agent is allowed to touch. You can stop it at any moment.</p>
+        </header>
+        <div class="mode-grid">
+          <article class="mode-card glass reveal">
+            <div class="mode-top"><span class="mode-tag">dry-run</span><span class="mode-pill">default</span></div>
+            <h3>Plan it, touch nothing</h3>
+            <p>Plans the input and shows each step. Posts nothing and moves nothing. The safe way to see what the planner would do.</p>
+            <dl class="mode-meta">
+              <div><dt>Your pointer</dt><dd>untouched</dd></div>
+              <div><dt>When you type</dt><dd>current command stops</dd></div>
+            </dl>
+          </article>
+          <article class="mode-card glass reveal" style="--i:1">
+            <div class="mode-top"><span class="mode-tag">background</span><span class="mode-pill">UIA</span></div>
+            <h3>Work inside the app</h3>
+            <p>Acts through UI Automation: press, focus, insert text. Another app can stay in front while your pointer stays exactly where it is.</p>
+            <dl class="mode-meta">
+              <div><dt>Your pointer</dt><dd>never moves</dd></div>
+              <div><dt>When you type</dt><dd>keep working elsewhere</dd></div>
+            </dl>
+          </article>
+          <article class="mode-card glass reveal" style="--i:2">
+            <div class="mode-top"><span class="mode-tag">drive</span><span class="mode-pill">SendInput</span></div>
+            <h3>Your real mouse and keyboard</h3>
+            <p>Drives real input like a person. The first human mouse move or key press preempts the run and releases held keys and buttons.</p>
+            <dl class="mode-meta">
+              <div><dt>Your pointer</dt><dd>moves</dd></div>
+              <div><dt>When you type</dt><dd>you take over</dd></div>
+            </dl>
+          </article>
+          <article class="mode-card glass reveal" style="--i:3">
+            <div class="mode-top"><span class="mode-tag">guide</span><span class="mode-pill">overlay</span></div>
+            <h3>Show me how</h3>
+            <p>Answers questions and draws on screen: point, circle, arrow, highlight, ink. Acting commands are refused.</p>
+            <dl class="mode-meta">
+              <div><dt>Your pointer</dt><dd>never moves</dd></div>
+              <div><dt>When you type</dt><dd>follow along</dd></div>
+            </dl>
+          </article>
+        </div>
+        <p class="safety-line reveal">
+          <span class="keycap">Esc</span><span class="keycap">Esc</span>
+          <span>twice within one second stops everything. Risky actions open a native Hold-Amber countdown; no answer means no.</span>
+        </p>
+      </div>
+    </section>
+
+    <!-- ============================== INSTANT ============================== -->
+    <section class="section" id="instant">
+      <div class="wrap split">
+        <div class="split-copy reveal">
+          <p class="kicker">Zero-token fast path</p>
+          <h2>Common phrases never reach the planner</h2>
+          <p class="section-lede">Next tab, zoom in, pause the music, open Notepad, tile two windows. The local fast path answers these before any planner request. A test proves the provider is never called, so the common case costs zero model tokens.</p>
+          <div class="preempt glass">
+            <div class="preempt-keys" aria-hidden="true">
+              <span class="keycap big">Esc</span><span class="keycap big">Esc</span>
+            </div>
+            <div>
+              <strong>Your input always wins</strong>
+              <p>Esc twice within one second halts the planner. In drive mode a real mouse or keyboard event preempts the agent and releases anything it is holding. The overlay is excluded from capture, so it never sees itself.</p>
+            </div>
+          </div>
+        </div>
+        <div class="terminal glass reveal" aria-label="Examples of instant commands and the lines they run">
+          <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span><em>instant commands</em></div>
+          <ul class="inst-list" id="instList">
+            <li class="inst"><span class="inst-phrase">&ldquo;next tab&rdquo;</span><span class="inst-out">press control+tab</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;zoom in&rdquo;</span><span class="inst-out">press control+=</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;pause the music&rdquo;</span><span class="inst-out">press playpause</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;next track&rdquo;</span><span class="inst-out">press nexttrack</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;open notepad&rdquo;</span><span class="inst-out">open &quot;notepad&quot;</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;type hello&rdquo;</span><span class="inst-out">type &quot;hello&quot;</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;switch to chrome&rdquo;</span><span class="inst-out">window switch &quot;chrome&quot;</span></li>
+            <li class="inst"><span class="inst-phrase">&ldquo;put notepad on the left&rdquo;</span><span class="inst-out">window left &quot;notepad&quot;</span></li>
+          </ul>
+          <div class="terminal-foot">
+            <span class="live-dot" aria-hidden="true"></span>
+            instant path match, planner skipped. Closing a window still asks for confirmation.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== BENCHMARKS ============================== -->
+    <section class="section section-alt" id="benchmarks">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">Measured, not claimed</p>
+          <h2>Milliseconds where it matters</h2>
+          <p class="section-lede">One <code>windfall bench -n 10</code> run on the release executable, 18 Dec 2026. Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile. Third significant digits are noise.</p>
+        </header>
+        <div class="bench-grid">
+          <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.007<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">0.965<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.244<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">9.69<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
+          <div class="bench-tile glass reveal"><span class="bench-label">Change gate</span><span class="bench-val">0.008<small>ms</small></span><span class="bench-sub">thumbnail + diff</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0021<small>ms</small></span><span class="bench-sub">one click</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">20.0<small>fps</small></span><span class="bench-sub">full screen, 49.9 ms/frame</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">870.5<small>ms</small></span><span class="bench-sub">foreground window, 142 elements</span></div>
+        </div>
+        <div class="range-row">
+          <div class="range-card glass reveal">
+            <strong>Live capture is load-sensitive</strong>
+            <p>Same machine and code: 5.2 fps in an earlier run, 27.0 fps the day before, 20.0 fps here. Treat it as a measured range on a shared desktop, not a spec.</p>
+          </div>
+          <div class="range-card glass reveal" style="--i:1">
+            <strong>UIA scales with the target app</strong>
+            <p>The walk is one cross-process round trip with a bulk cache request. Same binary: 110.5 ms against a 14-element window, 870.5 ms against this 142-element window.</p>
+          </div>
+        </div>
+        <p class="bench-foot reveal">Binary SHA-256 <code>57a875dd...b70b8d67</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
+      </div>
+    </section>
+
+    <!-- ============================== TOKENS ============================== -->
+    <section class="section" id="tokens">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">Token saving</p>
+          <h2>Before spending a call, Windfall tries not to make it</h2>
+          <p class="section-lede">Every saver below is built into the binary and covered by tests. No proxy, no extra service, no key.</p>
+        </header>
+        <div class="token-grid">
+          <article class="token-card glass reveal"><h3>Instant fast path</h3><p>Common desktop phrases are answered locally before any planner request. Zero planner tokens, and a test asserts the provider is never called.</p></article>
+          <article class="token-card glass reveal" style="--i:1"><h3>Change-gated capture</h3><p>A 64 &times; 36 luma thumbnail diff decides whether a new frame needs JPEG encoding. An unchanged screen skips it in about 0.008 ms.</p></article>
+          <article class="token-card glass reveal" style="--i:2"><h3>UIA element cache</h3><p>The accessibility tree is cached for 400 ms or until frames advance, so repeated element commands skip the COM walk.</p></article>
+          <article class="token-card glass reveal"><h3>Bounded history</h3><p>Chat history keeps the newest 24 entries with 10 lines per turn, so prompts do not grow without bound over a long session.</p></article>
+          <article class="token-card glass reveal" style="--i:1"><h3>Adaptive escalation</h3><p>Routing can stay local first and reach for a bigger planner only after a command visibly failed. Hardware tiers tune capture FPS and quality.</p></article>
+          <article class="token-card glass reveal" style="--i:2"><h3>Live session trims</h3><p>Full-duplex Live mode enables context compression, session resumption and image pruning.</p></article>
+        </div>
+        <aside class="headroom glass reveal">
+          <div class="headroom-copy">
+            <p class="kicker">Optional proxy</p>
+            <h3>Headroom, if you already run it</h3>
+            <p><a href="https://pypi.org/project/headroom-ai/" rel="noopener">Headroom</a> (<code>headroom-ai</code> 0.46.0) is a separate local proxy that compresses tool output and history. Preset 5 in <code>windfall.example.toml</code> points <code>headroom:anthropic/claude-sonnet-4.6</code> at <code>http://127.0.0.1:8787/v1</code>.</p>
+          </div>
+          <div class="headroom-status">
+            <span class="status-pill">Parse-tested preset only</span>
+            <p>Headroom is not bundled. It was not installed on the build machine, so a live proxy round-trip is unverified and no compression percentage is claimed.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================== COMPARE ============================== -->
+    <section class="section section-alt" id="compare">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">How it compares</p>
+          <h2>A Windows-native take on the Skydive idea</h2>
+          <p class="section-lede">Skydive is closed and macOS-only. Freefall is the open-source macOS companion with a Python brain. Windfall rebuilds that idea clean-room for Windows as one Rust executable.</p>
+        </header>
+        <div class="table-wrap glass reveal" tabindex="0" role="region" aria-label="Comparison table">
+          <table class="compare-table">
+            <thead>
+              <tr><th scope="col"><span class="sr-only">Feature</span></th><th scope="col">OpenAI Skydive</th><th scope="col">Freefall</th><th scope="col" class="col-us">Windfall</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Open source</th><td>No</td><td>Yes (MIT)</td><td class="col-us"><strong>Yes (MIT)</strong></td></tr>
+              <tr><th scope="row">Platform</th><td>macOS</td><td>macOS app; Windows and Linux preview CLI</td><td class="col-us"><strong>Windows 10 / 11 x64 native</strong></td></tr>
+              <tr><th scope="row">Stack</th><td>Closed</td><td>Python brain + Swift app</td><td class="col-us"><strong>Rust workspace, one windfall.exe</strong></td></tr>
+              <tr><th scope="row">Models</th><td>OpenAI only</td><td>Any (BYOM)</td><td class="col-us"><strong>Any (BYOM), 5 ready presets</strong></td></tr>
+              <tr><th scope="row">Surface</th><td>macOS companion</td><td>macOS companion + CLI</td><td class="col-us"><strong>Glass popover, Studio dashboard, tray, CLI, MCP server</strong></td></tr>
+              <tr><th scope="row">Token savers</th><td>Not applicable</td><td>Local instant commands, live session trims</td><td class="col-us"><strong>Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom preset</strong></td></tr>
+              <tr><th scope="row">Price</th><td>Paid ChatGPT plans</td><td>Free, you pay model usage</td><td class="col-us"><strong>Free, MIT, you pay model usage</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="bench-foot reveal">Windfall is not affiliated with OpenAI, the Freefall maintainers, or Anthropic. Freefall is MIT-licensed work by Walid Boulanouar; see <a href="https://github.com/vaibhav4046/windfall/blob/master/NOTICE" rel="noopener">NOTICE</a>.</p>
+      </div>
+    </section>
+
+    <!-- ============================== INSTALL ============================== -->
+    <section class="section" id="install">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="kicker">Get started</p>
+          <h2>Install and try it without a key</h2>
+          <p class="section-lede">Prebuilt <code>windfall.msi</code> and portable <code>windfall.exe</code> live on the Releases page. Building from source needs Windows 10 / 11 x64 and a stable Rust MSVC toolchain.</p>
+        </header>
+        <div class="install-grid">
+          <div class="code-card glass reveal">
+            <div class="code-head"><span>Build from source</span><button class="copy-btn" type="button" data-copy="git clone https://github.com/vaibhav4046/windfall.git&#10;cd windfall&#10;cargo build --release --locked&#10;.\target\release\windfall.exe --help">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> git clone https://github.com/vaibhav4046/windfall.git
+<span class="c-prompt">PS&gt;</span> cd windfall
+<span class="c-prompt">PS&gt;</span> cargo build --release --locked
+<span class="c-prompt">PS&gt;</span> .\target\release\windfall.exe --help</code></pre>
+          </div>
+          <div class="code-card glass reveal" style="--i:1">
+            <div class="code-head"><span>Try it offline, no key</span><button class="copy-btn" type="button" data-copy="windfall demo&#10;windfall doctor&#10;windfall bench&#10;windfall run &quot;open notepad and type hello&quot; --provider fake:demo">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> windfall demo       <span class="c-comment"># scripted dry run</span>
+<span class="c-prompt">PS&gt;</span> windfall doctor     <span class="c-comment"># check this machine</span>
+<span class="c-prompt">PS&gt;</span> windfall bench      <span class="c-comment"># real timings</span>
+<span class="c-prompt">PS&gt;</span> windfall run "open notepad and type hello" --provider fake:demo</code></pre>
+          </div>
+          <div class="code-card glass reveal" style="--i:2">
+            <div class="code-head"><span>Tray, dashboard, voice</span><button class="copy-btn" type="button" data-copy="windfall tray&#10;windfall serve&#10;windfall voice&#10;windfall say &quot;All done.&quot;">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> windfall tray       <span class="c-comment"># Ctrl+Shift+Space popover</span>
+<span class="c-prompt">PS&gt;</span> windfall serve      <span class="c-comment"># loopback dashboard</span>
+<span class="c-prompt">PS&gt;</span> windfall voice      <span class="c-comment"># push-to-talk, offline SAPI</span>
+<span class="c-prompt">PS&gt;</span> windfall say "All done."</code></pre>
+          </div>
+          <div class="code-card glass reveal" style="--i:3">
+            <div class="code-head"><span>Use it from other agents</span><button class="copy-btn" type="button" data-copy="windfall mcp&#10;windfall mcp --http 127.0.0.1:8766&#10;windfall connect --all">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> windfall mcp        <span class="c-comment"># stdio MCP server</span>
+<span class="c-prompt">PS&gt;</span> windfall mcp --http 127.0.0.1:8766
+<span class="c-prompt">PS&gt;</span> windfall connect --all  <span class="c-comment"># register with detected AI apps</span></code></pre>
+          </div>
+        </div>
+
+        <div class="pipeline glass reveal" aria-label="How a task flows through Windfall">
+          <div class="pipe-step"><span class="pipe-num">01</span><strong>Capture</strong><span>Windows Graphics Capture or GDI, change-gated</span></div>
+          <div class="pipe-arrow" aria-hidden="true"></div>
+          <div class="pipe-step"><span class="pipe-num">02</span><strong>Planner</strong><span>Your vision model writes one command per line</span></div>
+          <div class="pipe-arrow" aria-hidden="true"></div>
+          <div class="pipe-step"><span class="pipe-num">03</span><strong>Safety gate</strong><span>Rules, bounded risk check, confirm when risky</span></div>
+          <div class="pipe-arrow" aria-hidden="true"></div>
+          <div class="pipe-step"><span class="pipe-num">04</span><strong>Executor</strong><span>UIA background actions or real SendInput</span></div>
+          <div class="pipe-arrow" aria-hidden="true"></div>
+          <div class="pipe-step"><span class="pipe-num">05</span><strong>Desktop</strong><span>Fresh frames flow back as the screen changes</span></div>
+        </div>
+
+        <div class="internals-grid">
+          <article class="internal glass reveal"><h3>Windows Graphics Capture</h3><p>Direct3D11 frame pool to staging readback with a GDI BitBlt fallback, so capture is native and does not need a browser engine.</p></article>
+          <article class="internal glass reveal" style="--i:1"><h3>COM UI Automation</h3><p>An MTA engine on a dedicated thread walks a cached subtree, exposes numbered <code>#N</code> elements, and re-checks each target before acting.</p></article>
+          <article class="internal glass reveal" style="--i:2"><h3>Direct2D overlay</h3><p>Click-through layered window with the companion orb, status pill, Bezier Drop flight with a 12-dot trail and Hold-Amber countdown.</p></article>
+          <article class="internal glass reveal" style="--i:3"><h3>Windows speech and audio</h3><p>WASAPI audio in and out, SAPI 5.4 offline text-to-speech and speech recognition. No Python runtime, no Electron, no Node.</p></article>
+          <article class="internal glass reveal"><h3>Credential Manager vault</h3><p><code>windfall vault set/get/list/delete</code> stores provider keys without echoing them. Keys are scrubbed from errors and never written to config or logs.</p></article>
+          <article class="internal glass reveal" style="--i:1"><h3>Loopback by default</h3><p>The dashboard and HTTP MCP endpoints bind loopback and require a bearer token. Nothing leaves your machine except what you send to the model you chose.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== FAQ ============================== -->
+    <section class="section section-alt" id="faq">
+      <div class="wrap faq-wrap">
+        <header class="section-head reveal">
+          <p class="kicker">Questions</p>
+          <h2>Straight answers</h2>
+        </header>
+        <div class="faq-list">
+          <details class="glass reveal" open>
+            <summary>Do I need an API key?</summary>
+            <p>Not to try it. <code>windfall demo</code> is scripted and offline, <code>fake:demo</code> needs no key, and a local Ollama, LM Studio, llama.cpp or vLLM server needs none either. Cloud providers need their own key in the environment or <code>windfall vault</code>.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>Why did <code>windfall doctor</code> exit 1?</summary>
+            <p>It reports every check and fails when the configured cloud provider's key is missing or a probe fails. Point the config at a local model or set the named environment variable.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>Is it code-signed?</summary>
+            <p>Not yet. There is no Authenticode certificate, so the shipped <code>.exe</code> and <code>.msi</code> are unsigned. Verify the SHA-256 in the release notes or build from source.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>What about offline speech recognition?</summary>
+            <p>Offline text-to-speech and speech-to-text default to Windows SAPI 5.4 (<code>native</code>, no network, no key). <code>windfall speech-model install &lt;name&gt;</code> downloads pinned Freefall-compatible ONNX models with SHA-256 verification, but the local ONNX inference runtime is not wired yet. For offline ASR beyond SAPI, point <code>stt</code> at a loopback <code>whisper-local</code> server.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>Is Headroom integrated?</summary>
+            <p>As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>How complete is the use-case coverage?</summary>
+            <p>The UAT matrix tracks 80 real use cases: 5 implemented, 71 partial and 4 gaps. Many tasks are reachable through the generic primitives but lack app-specific automation and a dedicated test. The four gaps are camera and gesture input, timers and reminders, live fact-checking and web search, and screen recording. <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/USE_CASE_UAT.md" rel="noopener">Read the matrix</a>.</p>
+          </details>
+          <details class="glass reveal">
+            <summary>Is it Windows only?</summary>
+            <p>Yes. Windfall targets Windows 10 and 11 x64 and uses Windows-only APIs throughout. Freefall covers macOS, and its CLI has Windows and Linux preview support.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="Back to top">
+          <img src="assets/windfall-mark.svg" width="28" height="28" alt="">
+          <span>Windfall</span>
+        </a>
+        <p>Windows-native voice and screen agent. Bring your own model. Own your desktop.</p>
+        <p class="footer-fine">MIT licensed. Not affiliated with OpenAI, Anthropic, or the Freefall maintainers.</p>
+      </div>
+      <nav class="footer-col" aria-label="Project">
+        <h3>Project</h3>
+        <a href="https://github.com/vaibhav4046/windfall" rel="noopener">Source on GitHub</a>
+        <a href="https://github.com/vaibhav4046/windfall/releases" rel="noopener">Releases</a>
+        <a href="https://github.com/vaibhav4046/windfall/issues" rel="noopener">Issues</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/SECURITY.md" rel="noopener">Security policy</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/CONTRIBUTING.md" rel="noopener">Contributing</a>
+      </nav>
+      <nav class="footer-col" aria-label="Documentation">
+        <h3>Docs</h3>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/ARCHITECTURE.md" rel="noopener">Architecture</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/WINDOWS_INTERNALS.md" rel="noopener">Windows internals</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">Benchmarks</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/TOKEN_SAVING.md" rel="noopener">Token saving</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/USE_CASE_UAT.md" rel="noopener">Use-case UAT matrix</a>
+        <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/FREEFALL_PARITY_SPEC.md" rel="noopener">Freefall parity spec</a>
+      </nav>
+    </div>
+    <div class="wrap footer-base">
+      <span>Built with Rust, Windows APIs and Canopy Glass. Zero external fonts on this page.</span>
+      <a href="#top">Back to top</a>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="main.js" defer></script>
+</body>
+</html>

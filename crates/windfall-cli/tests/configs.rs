@@ -1,5 +1,5 @@
 //! Guard tests for the two configs we ship: the starter template written by
-//! `windfall init` and the annotated example with its four ready presets.
+//! `windfall init` and the annotated example with its five ready presets.
 //!
 //! Pure string parsing through the real `WindfallConfig::parse`: no filesystem,
 //! no environment, no network.
@@ -71,8 +71,8 @@ fn every_example_preset_parses() {
     let blocks = preset_blocks(EXAMPLE);
     assert_eq!(
         blocks.len(),
-        4,
-        "expected four presets in windfall.example.toml, got {:?}",
+        5,
+        "expected five presets in windfall.example.toml, got {:?}",
         blocks.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
     );
 
@@ -81,6 +81,7 @@ fn every_example_preset_parses() {
         ("llama-cpp:qwen2.5-vl-7b", RoutingMode::Single),
         ("ollama:qwen2.5-vl", RoutingMode::HybridLocal),
         ("fake:demo", RoutingMode::Single),
+        ("headroom:anthropic/claude-sonnet-4.6", RoutingMode::Single),
     ];
     for ((name, body), (planner, routing)) in blocks.iter().zip(expected) {
         let cfg = WindfallConfig::parse(body)
@@ -99,4 +100,7 @@ fn every_example_preset_parses() {
         .1
         .contains(r#"fallback_models = ["openrouter:anthropic/claude-sonnet-4.6"]"#));
     assert!(blocks[3].1.contains(r#"planner = "fake:demo""#));
+    assert!(blocks[4]
+        .1
+        .contains(r#"planner = "headroom:anthropic/claude-sonnet-4.6""#));
 }
