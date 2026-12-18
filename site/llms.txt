@@ -15,6 +15,7 @@ Windfall is one `windfall.exe` for Windows 10 / 11 x64. It sees the screen (GDI 
 - Benchmarks: https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md
 - Token saving and Headroom: https://github.com/vaibhav4046/windfall/blob/master/docs/TOKEN_SAVING.md
 - Freefall parity spec: https://github.com/vaibhav4046/windfall/blob/master/docs/FREEFALL_PARITY_SPEC.md
+- Comparison with Skydive and Freefall: https://github.com/vaibhav4046/windfall/blob/master/docs/COMPARISON.md
 - Use case UAT matrix: https://github.com/vaibhav4046/windfall/blob/master/docs/USE_CASE_UAT.md
 - Security policy: https://github.com/vaibhav4046/windfall/blob/master/SECURITY.md
 - Contributing: https://github.com/vaibhav4046/windfall/blob/master/CONTRIBUTING.md
@@ -25,7 +26,7 @@ Windfall is one `windfall.exe` for Windows 10 / 11 x64. It sees the screen (GDI 
 - Hands-free: full voice loop (wake word, commands, follow-up, stop), guided app playbooks, text automation, vision fallback planner, shell and file tools, window controls, media transport keys.
 - Local tools: `timer 5m "tea"` reminders that fire while Windfall runs, `search "query"` keyless web retrieval (Bing, DuckDuckGo fallback), `record 3` motion-JPEG AVI proof clips, and `clipboard copy|paste|read`.
 - Bring your own model: OpenCode Zen, Anthropic, OpenAI, DeepSeek, OpenRouter, local llama.cpp / Ollama / LM Studio. Keys are stored in Windows Credential Manager; environment variables work too. `windfall doctor` checks the configured provider.
-- Safety: Tier-1 rule gate (0.921 ms in the recorded release run), confirmation prompts, deny list, Esc twice within one second to stop, native Hold-Amber countdown for risky actions.
+- Safety: Tier-1 rule gate (1.103 ms in the recorded release run), confirmation prompts, deny list, Esc twice within one second to stop, native Hold-Amber countdown for risky actions.
 - Token saving: built-in pruning, frame-diff change gate, history trimming, and a parse-tested Headroom preset (`http://127.0.0.1:8787/v1`). Headroom itself is an optional external Python proxy and is not bundled or live-verified.
 - MCP server: embedded Model Context Protocol endpoint and a Windows-native drop-in for the OpenAI Skydive MCP surface.
 - Windows internals: GDI BitBlt and Windows Graphics Capture, UI Automation with bounding, SendInput, Direct2D overlay, embedded WebView2 UI.
@@ -33,12 +34,13 @@ Windfall is one `windfall.exe` for Windows 10 / 11 x64. It sees the screen (GDI 
 ## Measured numbers (recorded release build, `windfall bench -n 10`)
 
 - DSL assemble and parse: 0.008 ms
-- Safety Tier-1, 3 checks: 0.921 ms
-- Change gate: 0.009 ms
-- Input plan: 0.0013 ms
-- JPEG encode 1280x720: 9.51 ms
+- Safety Tier-1, 3 checks: 1.103 ms
+- Change gate: 0.010 ms
+- Input plan: 0.0017 ms
+- Local command pipeline (instant match to input plan): 0.0013 ms p50, 0.0231 ms p95
+- JPEG encode 1280x720: 10.49 ms
 - Live capture: 21.5 fps, 46.5 ms per frame
-- UIA tree read: 2094.0 ms for 150 elements (varies with load and target window)
+- UIA tree read: 1012.0 ms for 145 elements (varies with load and target window)
 
 These are real readings from one Windows 11 x64 machine with variance across runs; see docs/BENCHMARKS.md for the full table and caveats.
 

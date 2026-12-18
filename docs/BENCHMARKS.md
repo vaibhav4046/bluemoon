@@ -16,13 +16,34 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 | Input plan | `plan()` of one click against a fresh held state. |
 | Live capture | A real capture session at 60 fps with the gate forced open: delivered frames per second. |
 | UIA tree | The real COM walk of the foreground window, up to 150 elements. |
+| Local command pipeline | Instant phrase match, DSL parse, Tier-1 gate and input plan for one scroll command, reported as p50 / p95 over the samples. |
 
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (18 Dec 2026, rebuild #5 with the
-local tools, binary SHA-256
-`f3b3db7ea6159c0ff7bfbc153b982d2b1a8edf421dbafa959a41d5f923bcfddc`):
+`target\release\windfall.exe bench -n 10` (18 Dec 2026, rebuild #6 with the
+local-tools comparison work and the latency row, binary SHA-256
+`92a5f824678a29ec9211e2617864c7418f5000fc54e8623174cfe1320f5afa42`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.008 ms |
+| Safety Tier-1 (3 commands) | 1.103 ms |
+| Risk heuristic (1 command) | 0.273 ms |
+| JPEG encode 1280x720 | 10.49 ms |
+| Change gate (thumb + diff) | 0.010 ms |
+| Input plan (click) | 0.0017 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0231 ms |
+| Live capture (full screen) | 21.5 fps, 46.5 ms/frame |
+| UIA tree (foreground window) | 1012.0 ms, 145 elements |
+
+A 30-sample run of the same binary read 0.005 / 0.439 / 0.088 / 12.72 / 0.010 /
+0.0017 ms, a local pipeline of 0.0024 / 0.0031 ms, 21.7 fps (46.1 ms) and
+1228.1 ms for the same 145-element window. The p95 from 10 samples is one
+outlier, so trust the 30-sample p95 more.
+
+Rebuild #5, before the latency row (binary SHA-256
+`f3b3db7ea6159c0ff7bfbc153b982d2b1a8edf421dbafa959a41d5f923bcfddc`), read:
 
 | What | Measured |
 |---|---|
@@ -34,11 +55,6 @@ local tools, binary SHA-256
 | Input plan (click) | 0.0013 ms |
 | Live capture (full screen) | 21.5 fps, 46.5 ms/frame |
 | UIA tree (foreground window) | 2094.0 ms, 150 elements |
-
-A second run of the same binary read 0.010 / 0.944 / 0.236 / 9.70 / 0.008 /
-0.0010 ms, 23.1 fps (43.2 ms) and 1969.4 ms for the same 150-element window.
-Both UIA runs hit the 150-element cap on a different foreground app than
-rebuild #4, which is why that row is higher than the 857.1 ms below.
 
 Rebuild #4, before the local tools (binary SHA-256
 `e51b1ee555afa07bdb9dc6100a1422886de1f95770d13567d7d7d827144b9292`), read:

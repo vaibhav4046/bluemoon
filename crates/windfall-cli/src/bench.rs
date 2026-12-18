@@ -124,6 +124,50 @@ pub fn run(n: u32) -> Vec<Row> {
         metric: format!("{ms:.4} ms"),
     });
 
+    // Local command pipeline: instant match -> parse -> Tier-1 gate -> input
+    // plan. This is the part Windfall owns; model time and OS dispatch are not
+    // in it. Reported as p50/p95 because single-run averages hide tail cost.
+    {
+        let ctx_gate = GateContext {
+            platform: "windows".into(),
+            mode: Mode::Drive,
+            foreground: Some("notepad".into()),
+        };
+        let ictx = windfall_core::instant::InstantCtx {
+            frame: Some((1280, 720)),
+            pointer: Some((640.0, 360.0)),
+            platform: "windows",
+        };
+        let mut state = windfall_core::instant::InstantState::default();
+        let mut samples: Vec<f64> = Vec::with_capacity(n.max(20) as usize);
+        for i in 0..n.max(20) {
+            let start = Instant::now();
+            if let Some(lines) = windfall_core::instant::match_instant(
+                "scroll down",
+                &ictx,
+                &mut state,
+                u64::from(i),
+            ) {
+                for line in &lines {
+                    if let Ok(cmd) = parse_command(line) {
+                        let _ = gate.tier1(&cmd, &ctx_gate);
+                        let mut held = windfall_input::plan::Held::new();
+                        let mut ptr = None;
+                        let _ = windfall_input::plan::plan(&cmd, &mut held, &mut ptr);
+                    }
+                }
+            }
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p50 = samples[samples.len() / 2];
+        let p95 = samples[(samples.len() * 95) / 100];
+        rows.push(Row {
+            what: "Local command pipeline (p50 / p95)",
+            metric: format!("{p50:.4} / {p95:.4} ms"),
+        });
+    }
+
     // Real capture, if this machine allows it. Force every frame through the
     // change gate (threshold 0, no heartbeat wait) so this measures capture
     // speed, not how often the screen happens to change.

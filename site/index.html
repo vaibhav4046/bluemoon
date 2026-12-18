@@ -140,8 +140,8 @@
       <div class="wrap">
         <dl class="stat-strip glass reveal" aria-label="Measured on the release build, n = 10">
           <div><dt>DSL assemble + parse</dt><dd>0.008<small>ms</small></dd></div>
-          <div><dt>Safety Tier-1, 3 checks</dt><dd>0.921<small>ms</small></dd></div>
-          <div><dt>Change gate</dt><dd>0.009<small>ms</small></dd></div>
+          <div><dt>Safety Tier-1, 3 checks</dt><dd>1.103<small>ms</small></dd></div>
+          <div><dt>Change gate</dt><dd>0.010<small>ms</small></dd></div>
           <div><dt>Single executable</dt><dd>13<small>MB</small></dd></div>
         </dl>
         <p class="stat-note">Real <code>windfall bench -n 10</code> readings on Windows 11 x64, rustc 1.100.1, LTO release. Capture and UIA timings vary with load and target window; the full table is below.</p>
@@ -287,13 +287,13 @@
         </header>
         <div class="bench-grid">
           <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.008<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">0.921<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
-          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.244<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">9.51<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
-          <div class="bench-tile glass reveal"><span class="bench-label">Change gate</span><span class="bench-val">0.009<small>ms</small></span><span class="bench-sub">thumbnail + diff</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0013<small>ms</small></span><span class="bench-sub">one click</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">1.103<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.273<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">10.49<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
+          <div class="bench-tile glass reveal"><span class="bench-label">Change gate</span><span class="bench-val">0.010<small>ms</small></span><span class="bench-sub">thumbnail + diff</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0017<small>ms</small></span><span class="bench-sub">one click</span></div>
           <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">21.5<small>fps</small></span><span class="bench-sub">full screen, 46.5 ms/frame</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">2094.0<small>ms</small></span><span class="bench-sub">foreground window, 150 elements</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">1012.0<small>ms</small></span><span class="bench-sub">foreground window, 145 elements</span></div>
         </div>
         <div class="range-row">
           <div class="range-card glass reveal">
@@ -302,10 +302,10 @@
           </div>
           <div class="range-card glass reveal" style="--i:1">
             <strong>UIA scales with the target app</strong>
-            <p>The walk is one cross-process round trip with a bulk cache request. Same code: 110.5 ms against a 14-element window, 857.1 ms against a 130-element one in the previous build, 2094.0 ms against this 150-element window.</p>
+            <p>The walk is one cross-process round trip with a bulk cache request. Same code: 110.5 ms against a 14-element window, 857.1 ms against a 130-element one in an older build, 1012.0 ms against this 145-element window (2094.0 ms against a different 150-element one).</p>
           </div>
         </div>
-        <p class="bench-foot reveal">Binary SHA-256 <code>f3b3db7e...23bcfddc</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
+        <p class="bench-foot reveal">Local command pipeline (instant match, parse, safety gate, input plan): <code>0.0013 ms</code> p50 and <code>0.0231 ms</code> p95 at n = 10. Binary SHA-256 <code>92a5f824...0f5afa42</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
       </div>
     </section>
 
@@ -345,7 +345,7 @@
         <header class="section-head reveal">
           <p class="kicker">How it compares</p>
           <h2>A Windows-native take on the Skydive idea</h2>
-          <p class="section-lede">Skydive is closed and macOS-only. Freefall is the open-source macOS companion with a Python brain. Windfall rebuilds that idea clean-room for Windows as one Rust executable.</p>
+          <p class="section-lede">Skydive is closed and lives in the ChatGPT desktop app. Freefall is the open-source macOS companion with a Python brain. Windfall rebuilds that idea clean-room for Windows as one Rust executable.</p>
         </header>
         <div class="table-wrap glass reveal" tabindex="0" role="region" aria-label="Comparison table">
           <table class="compare-table">
@@ -354,12 +354,12 @@
             </thead>
             <tbody>
               <tr><th scope="row">Open source</th><td>No</td><td>Yes (MIT)</td><td class="col-us"><strong>Yes (MIT)</strong></td></tr>
-              <tr><th scope="row">Platform</th><td>macOS</td><td>macOS app; Windows and Linux preview CLI</td><td class="col-us"><strong>Windows 10 / 11 x64 native</strong></td></tr>
+              <tr><th scope="row">Platform</th><td>macOS and Windows (ChatGPT desktop app)</td><td>macOS app; Windows and Linux preview CLI</td><td class="col-us"><strong>Windows 10 / 11 x64 native</strong></td></tr>
               <tr><th scope="row">Stack</th><td>Closed</td><td>Python brain + Swift app</td><td class="col-us"><strong>Rust workspace, one windfall.exe</strong></td></tr>
               <tr><th scope="row">Models</th><td>OpenAI only</td><td>Any (BYOM)</td><td class="col-us"><strong>Any (BYOM), 5 ready presets</strong></td></tr>
-              <tr><th scope="row">Surface</th><td>macOS companion</td><td>macOS companion + CLI</td><td class="col-us"><strong>Glass popover, Studio dashboard, tray, CLI, MCP server</strong></td></tr>
+              <tr><th scope="row">Surface</th><td>ChatGPT desktop interface</td><td>macOS companion + CLI</td><td class="col-us"><strong>Glass popover, Studio dashboard, tray, CLI, MCP server</strong></td></tr>
               <tr><th scope="row">Token savers</th><td>Not applicable</td><td>Local instant commands, live session trims</td><td class="col-us"><strong>Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom preset</strong></td></tr>
-              <tr><th scope="row">Price</th><td>Paid ChatGPT plans</td><td>Free, you pay model usage</td><td class="col-us"><strong>Free, MIT, you pay model usage</strong></td></tr>
+              <tr><th scope="row">Price</th><td>ChatGPT Pro / Business Premium</td><td>Free, you pay model usage</td><td class="col-us"><strong>Free, MIT, you pay model usage</strong></td></tr>
             </tbody>
           </table>
         </div>

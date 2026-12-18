@@ -29,12 +29,12 @@ It was rebuilt clean-room for Windows after studying [Freefall](https://github.c
 | | OpenAI Skydive | Freefall | **Windfall** |
 |---|---|---|---|
 | Open source | No | Yes (MIT) | **Yes (MIT)** |
-| Platform | macOS | macOS app; Windows and Linux preview CLI | **Windows 10 / 11 x64 native** |
+| Platform | macOS and Windows (ChatGPT desktop app) | macOS app; Windows and Linux preview CLI | **Windows 10 / 11 x64 native** |
 | Stack | Closed | Python brain + Swift app | **Rust workspace, one `windfall.exe`** |
 | Models | OpenAI only | Any (BYOM) | **Any (BYOM), 5 ready presets** |
-| Surface | macOS companion | macOS companion + CLI | **Skydive-style glass popover, 12-column Studio dashboard, system tray, CLI, MCP server** |
+| Surface | ChatGPT desktop interface | macOS companion + CLI | **Skydive-style glass popover, 12-column Studio dashboard, system tray, CLI, MCP server** |
 | Token savers | n/a | local instant commands, live session trims | **Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom proxy preset** |
-| Price | Paid ChatGPT plans | Free, you pay model usage | **Free, MIT, you pay model usage** |
+| Price | ChatGPT Pro / Business Premium subscription | Free, you pay model usage | **Free, MIT, you pay model usage** |
 
 ## Install
 
@@ -180,15 +180,16 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 | What | Measured |
 |---|---|
 | DSL assemble + parse (5 lines) | 0.008 ms |
-| Safety Tier-1 (3 commands) | 0.921 ms |
-| Risk heuristic (1 command) | 0.244 ms |
-| JPEG encode 1280x720 | 9.51 ms |
-| Change gate (thumb + diff) | 0.009 ms |
-| Input plan (click) | 0.0013 ms |
+| Safety Tier-1 (3 commands) | 1.103 ms |
+| Risk heuristic (1 command) | 0.273 ms |
+| JPEG encode 1280x720 | 10.49 ms |
+| Change gate (thumb + diff) | 0.010 ms |
+| Input plan (click) | 0.0017 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0231 ms |
 | Live capture (full screen) | 21.5 fps, 46.5 ms/frame |
-| UIA tree (foreground window) | 2094.0 ms, 150 elements |
+| UIA tree (foreground window) | 1012.0 ms, 145 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 27.0 fps across runs (21.5 fps here); the UIA walk read 110.5 ms against a 14-element window earlier, 857.1 ms against a 130-element one in the previous build, and 2094.0 ms against this 150-element one. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 27.0 fps across runs (21.5 fps here); the UIA walk read 110.5 ms against a 14-element window earlier, 857.1 ms against a 130-element one in an older build, and 1012.0 ms against this 145-element one (2094.0 ms against a different 150-element window in the previous build). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 
@@ -239,6 +240,7 @@ windfall connect --all                  # register with every detected AI app on
 - [Saving tokens](docs/TOKEN_SAVING.md): built-in savers and the optional Headroom preset.
 - [Design system](docs/DESIGN_SYSTEM.md): Canopy Glass tokens, themes and accessibility.
 - [Use-case UAT matrix](docs/USE_CASE_UAT.md): honest status of 80 real use cases (5 implemented, 74 partial, 1 gap).
+- [How Windfall compares with Skydive and Freefall](docs/COMPARISON.md): sourced facts, a feature matrix and where each product actually leads.
 - [Demo script](docs/DEMO.md): the 20-second pitch.
 - [Progress](PROGRESS.md): what is done and every known limitation.
 - [Security policy](SECURITY.md) and [Contributing](CONTRIBUTING.md).

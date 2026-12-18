@@ -255,6 +255,22 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   motion-JPEG AVI with a real idx1 index; `windfall_core::clipboard` wraps the
   Win32 clipboard behind a trait. UAT: three gaps closed (5 implemented, 74
   partial, 1 gap).
+- [x] Competitor research + comparison (`docs/COMPARISON.md`): read the
+  official Skydive page/docs (14-18 Dec 2026), the YouTube trailer and
+  livestream metadata, and Freefall's README/docs site (MIT, 30.3k stars on
+  18 Dec 2026). Corrected the public comparison (Skydive now ships in the
+  ChatGPT desktop app on macOS and Windows; price is a ChatGPT Pro/Business
+  Premium subscription) and added a p50/p95 local command pipeline row to
+  `windfall bench` so Windfall's own latency is measured, not claimed.
+- [x] Release rebuild #6: `target\release\windfall.exe` SHA-256
+  `92a5f824678a29ec9211e2617864c7418f5000fc54e8623174cfe1320f5afa42`,
+  cross-process E2E 4/4 passed in 30.96 s against it,
+  `target\release\windfall.msi` SHA-256
+  `2cbf04322b4be5eda4e0231496ae491d18de76c06062fe2c23b2acbaab491339`.
+  Full gate: 397 passed / 0 failed. Bench (`-n 10`): local command pipeline
+  0.0013 ms p50 / 0.0231 ms p95 (0.0024 / 0.0031 at n = 30), safety Tier-1
+  1.103 ms, DSL 0.008 ms, JPEG 10.49 ms, live capture 21.5 fps / 46.5 ms,
+  UIA 1012.0 ms / 145 elements.
 - [x] Release rebuild #5 (local tools): `target\release\windfall.exe`
   SHA-256 `f3b3db7ea6159c0ff7bfbc153b982d2b1a8edf421dbafa959a41d5f923bcfddc`,
   cross-process E2E 4/4 passed in 30.33 s against it, `target\release\windfall.msi`
