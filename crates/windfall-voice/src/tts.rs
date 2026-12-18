@@ -154,6 +154,18 @@ impl Drop for WindowsTts {
     }
 }
 
+/// Map SAPI failures to messages a user can act on. A machine with no voice
+/// token reports SPERR_NOT_FOUND from `Speak`, not a missing voice object.
+#[cfg(windows)]
+fn speak_error(e: windows::core::Error) -> String {
+    const SPERR_NOT_FOUND: i32 = 0x8004_503A_u32 as i32;
+    if e.code().0 == SPERR_NOT_FOUND {
+        "no speech voice is installed".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
 fn speech_thread(rx: crossbeam_channel::Receiver<TtsCmd>, voice_filter: Option<String>, rate: i32) {
     #[cfg(windows)]
     {
@@ -254,9 +266,9 @@ fn speech_thread(rx: crossbeam_channel::Receiver<TtsCmd>, voice_filter: Option<S
                             match said {
                                 Ok(()) => {
                                     let waited = unsafe { v.WaitUntilDone(u32::MAX) };
-                                    waited.map_err(|e| e.to_string())
+                                    waited.map_err(speak_error)
                                 }
-                                Err(e) => Err(e.to_string()),
+                                Err(e) => Err(speak_error(e)),
                             }
                         }
                         None => Err("no speech voice is installed".to_string()),

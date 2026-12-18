@@ -246,6 +246,21 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   `resolve_with_fallbacks`) plus working-memory `TaskBoard` (`task add` /
   `task activate` / `task done`), persistent per-app notes (`note "..."`), and
   live cursor coordinates injected into every turn of `Brain::run`.
+- [x] Release rebuild #4 + CI portability fix
+  (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
+  (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)
+  now maps to "no speech voice is installed" instead of a raw HRESULT.
+  Full gate re-run after the change: `cargo fmt --check`, clippy
+  `--workspace --all-targets -- -D warnings`, and
+  `cargo test --workspace -- --test-threads=1` with 378 passed / 0 failed
+  (log `gate6`). Rebuilt `target\release\windfall.exe` (SHA-256
+  `e51b1ee555afa07bdb9dc6100a1422886de1f95770d13567d7d7d827144b9292`),
+  cross-process E2E 4/4 passed in 31.17 s against it, and rebuilt
+  `target\release\windfall.msi` (SHA-256
+  `ac1d607ae1097daf1984dfe0eeb9d91c08827811de6085409d71f6b0aace4ff8`).
+  Bench on rebuild #4 (`-n 10`): DSL 0.007 ms, safety Tier-1 1.116 ms,
+  risk 0.240 ms, JPEG 9.78 ms, change gate 0.008 ms, input plan 0.0012 ms,
+  live capture 11.8 fps / 84.6 ms, UIA 857.1 ms / 130 elements.
 - [~] Authenticode code-signing requires an organization certificate; the
   shipped `.exe` and `.msi` are unsigned until one is available.
 

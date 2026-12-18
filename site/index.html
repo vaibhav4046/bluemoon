@@ -140,7 +140,7 @@
       <div class="wrap">
         <dl class="stat-strip glass reveal" aria-label="Measured on the release build, n = 10">
           <div><dt>DSL assemble + parse</dt><dd>0.007<small>ms</small></dd></div>
-          <div><dt>Safety Tier-1, 3 checks</dt><dd>0.965<small>ms</small></dd></div>
+          <div><dt>Safety Tier-1, 3 checks</dt><dd>1.116<small>ms</small></dd></div>
           <div><dt>Change gate</dt><dd>0.008<small>ms</small></dd></div>
           <div><dt>Single executable</dt><dd>13<small>MB</small></dd></div>
         </dl>
@@ -287,25 +287,25 @@
         </header>
         <div class="bench-grid">
           <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.007<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">0.965<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
-          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.244<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">9.69<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">1.116<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.240<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">9.78<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
           <div class="bench-tile glass reveal"><span class="bench-label">Change gate</span><span class="bench-val">0.008<small>ms</small></span><span class="bench-sub">thumbnail + diff</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0021<small>ms</small></span><span class="bench-sub">one click</span></div>
-          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">20.0<small>fps</small></span><span class="bench-sub">full screen, 49.9 ms/frame</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">870.5<small>ms</small></span><span class="bench-sub">foreground window, 142 elements</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0012<small>ms</small></span><span class="bench-sub">one click</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">11.8<small>fps</small></span><span class="bench-sub">full screen, 84.6 ms/frame</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">857.1<small>ms</small></span><span class="bench-sub">foreground window, 130 elements</span></div>
         </div>
         <div class="range-row">
           <div class="range-card glass reveal">
             <strong>Live capture is load-sensitive</strong>
-            <p>Same machine and code: 5.2 fps in an earlier run, 27.0 fps the day before, 20.0 fps here. Treat it as a measured range on a shared desktop, not a spec.</p>
+            <p>Same machine and code: 5.2 fps in an earlier run, 27.0 fps the day before, 20.0 fps in the previous build, 11.8 fps here. Treat it as a measured range on a shared desktop, not a spec.</p>
           </div>
           <div class="range-card glass reveal" style="--i:1">
             <strong>UIA scales with the target app</strong>
-            <p>The walk is one cross-process round trip with a bulk cache request. Same binary: 110.5 ms against a 14-element window, 870.5 ms against this 142-element window.</p>
+            <p>The walk is one cross-process round trip with a bulk cache request. Same binary: 110.5 ms against a 14-element window, 857.1 ms against this 130-element window.</p>
           </div>
         </div>
-        <p class="bench-foot reveal">Binary SHA-256 <code>57a875dd...b70b8d67</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
+        <p class="bench-foot reveal">Binary SHA-256 <code>e51b1ee5...144b9292</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
       </div>
     </section>
 

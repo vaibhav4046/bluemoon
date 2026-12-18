@@ -167,15 +167,15 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 | What | Measured |
 |---|---|
 | DSL assemble + parse (5 lines) | 0.007 ms |
-| Safety Tier-1 (3 commands) | 0.965 ms |
-| Risk heuristic (1 command) | 0.244 ms |
-| JPEG encode 1280x720 | 9.69 ms |
+| Safety Tier-1 (3 commands) | 1.116 ms |
+| Risk heuristic (1 command) | 0.240 ms |
+| JPEG encode 1280x720 | 9.78 ms |
 | Change gate (thumb + diff) | 0.008 ms |
-| Input plan (click) | 0.0021 ms |
-| Live capture (full screen) | 20.0 fps, 49.9 ms/frame |
-| UIA tree (foreground window) | 870.5 ms, 142 elements |
+| Input plan (click) | 0.0012 ms |
+| Live capture (full screen) | 11.8 fps, 84.6 ms/frame |
+| UIA tree (foreground window) | 857.1 ms, 130 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture read 5.2 fps in an earlier run and 27.0 fps the day before; the UIA walk read 110.5 ms against a 14-element window in the earlier run and 870.5 ms against this 142-element one. Treat them as measured range, not a spec. Methodology and both full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture read 5.2 fps in an earlier run, 27.0 fps the day before and 20.0 fps in the previous build; the UIA walk read 110.5 ms against a 14-element window in the earlier run and 857.1 ms against this 130-element one. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 

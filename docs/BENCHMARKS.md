@@ -20,8 +20,23 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (18 Dec 2026, release binary SHA-256
-`57a875ddc46fa524cf147bc2d60bcdb7b2a2323a483484bba6c1c3e9b70b8d67`):
+`target\release\windfall.exe bench -n 10` (18 Dec 2026, rebuild #4 after the
+SAPI no-voice error mapping, binary SHA-256
+`e51b1ee555afa07bdb9dc6100a1422886de1f95770d13567d7d7d827144b9292`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 1.116 ms |
+| Risk heuristic (1 command) | 0.240 ms |
+| JPEG encode 1280x720 | 9.78 ms |
+| Change gate (thumb + diff) | 0.008 ms |
+| Input plan (click) | 0.0012 ms |
+| Live capture (full screen) | 11.8 fps, 84.6 ms/frame |
+| UIA tree (foreground window) | 857.1 ms, 130 elements |
+
+Rebuild #3, the same code before that mapping (binary SHA-256
+`57a875ddc46fa524cf147bc2d60bcdb7b2a2323a483484bba6c1c3e9b70b8d67`), read:
 
 | What | Measured |
 |---|---|
@@ -60,14 +75,14 @@ earlier the same day and 27.0 fps / 37.0 ms/frame on 17 Dec; a UIA walk of a
 - Capture runs at the display's copy speed plus JPEG encode: the frame is a
   full-screen D3D11 readback plus JPEG, which is why the agent targets a
   handful of frames per second, not sixty. The live-capture row varied from
-  27.0 fps to 5.2 fps to 20.0 fps across runs on this shared desktop, so treat
-  it as a load-sensitive range, not a spec.
+  27.0 fps to 5.2 fps to 20.0 fps to 11.8 fps across runs on this shared
+  desktop, so treat it as a load-sensitive range, not a spec.
 - The UIA walk is dominated by the target app's tree size: it is a single
   cross-process round trip with a bulk cache request, and the remaining cost
   is proportional to how many nodes the app exposes. The same binary measured
   110.5 ms against a 14-element window, 870.5 ms against a 142-element
-  window, and 486.9 ms against a 150-element window in the earlier run. The
-  bench row is only comparable when the foreground app and its tree size are
-  recorded.
+  window, 857.1 ms against a 130-element window in rebuild #4, and 486.9 ms
+  against a 150-element window in the earlier run. The bench row is only
+  comparable when the foreground app and its tree size are recorded.
 - Numbers are single-run-per-row averages over n = 10 on a shared machine;
   treat the third significant digit as noise.
