@@ -51,6 +51,8 @@ enum Cmd {
     Timer(TimerArgs),
     /// Web search and print the top results
     Search(SearchArgs),
+    /// Transcribe a WAV file with the configured (or given) speech-to-text
+    Transcribe(TranscribeArgs),
     /// Record the screen for a few seconds into a motion-JPEG AVI
     Record(RecordArgs),
     /// Start the single-instance system tray daemon (dashboard + optional companion overlay)
@@ -258,6 +260,18 @@ struct SearchArgs {
 }
 
 #[derive(clap::Args)]
+struct TranscribeArgs {
+    /// WAV file to transcribe
+    file: std::path::PathBuf,
+    /// STT spec override (default: model.stt, else native Windows SAPI)
+    #[arg(long)]
+    stt: Option<String>,
+    /// Language hint (ISO 639-1)
+    #[arg(long)]
+    language: Option<String>,
+}
+
+#[derive(clap::Args)]
 struct RecordArgs {
     /// Seconds to record (0.5 to 600)
     seconds: f64,
@@ -382,6 +396,7 @@ fn main() {
                 Cmd::Say(args) => Box::pin(async move { say(args) }),
                 Cmd::Timer(args) => Box::pin(async move { timer(args).await }),
                 Cmd::Search(args) => Box::pin(async move { search(args).await }),
+                Cmd::Transcribe(args) => Box::pin(transcribe(args, config)),
                 Cmd::Record(args) => Box::pin(async move { record(args).await }),
                 Cmd::Init => Box::pin(async move { init(config) }),
                 Cmd::Connect(args) => Box::pin(async move { connect_cmd(args) }),
@@ -819,6 +834,46 @@ async fn search(args: SearchArgs) -> i32 {
         }
         Err(e) => {
             eprintln!("search failed: {e}");
+            1
+        }
+    }
+}
+
+/// `windfall transcribe clip.wav`: speech to text through the configured STT.
+async fn transcribe(args: TranscribeArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let mut cfg = load_config(config_path.as_deref());
+    if let Some(language) = &args.language {
+        cfg.voice.language = language.clone();
+    }
+    let (samples, rate) = match windfall_voice::read_wav(&args.file) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", args.file.display());
+            return 2;
+        }
+    };
+    let spec = args.stt.clone().unwrap_or_else(|| {
+        if cfg.model.stt.is_empty() {
+            "native".to_string()
+        } else {
+            cfg.model.stt.clone()
+        }
+    });
+    let stt = match windfall_voice::resolve_stt(&spec, &cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("stt {spec:?}: {e}");
+            return 2;
+        }
+    };
+    println!("# {} on {} samples at {rate} Hz", stt.name(), samples.len());
+    match stt.transcribe(&samples, rate).await {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("transcription failed: {e}");
             1
         }
     }

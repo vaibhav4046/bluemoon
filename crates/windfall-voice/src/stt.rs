@@ -600,9 +600,25 @@ pub fn resolve_stt(
             OpenAiCompatStt::new("whisper-local", base, None, model, true).with_language(lang),
         ));
     }
+    if crate::local_onnx::LOADABLE
+        .iter()
+        .any(|s| trimmed.eq_ignore_ascii_case(s))
+        || trimmed.eq_ignore_ascii_case("local")
+        || trimmed.eq_ignore_ascii_case("sherpa")
+        || trimmed.eq_ignore_ascii_case("onnx")
+    {
+        let spec = crate::local_onnx::LOADABLE
+            .iter()
+            .find(|s| trimmed.eq_ignore_ascii_case(s))
+            .copied();
+        return match crate::local_onnx::LocalOnnxStt::from_spec(spec, lang.as_deref()) {
+            Ok(stt) => Ok(Box::new(stt)),
+            Err(e) => Err(SttError::Transport(e)),
+        };
+    }
     if crate::local_speech::is_local_spec(trimmed) {
         return Err(SttError::Transport(format!(
-            "local speech model {trimmed:?} weights managed via `windfall speech-model`; pair with `whisper-local` server or `native` Windows SAPI for inference"
+            "local speech model {trimmed:?} weights are managed via `windfall speech-model`, but only the sherpa:whisper-* specs load in-process today; use `stt = \"local\"`, or pair this model with a `whisper-local` server or `native` Windows SAPI"
         )));
     }
     let (provider_name, model) = trimmed.split_once(':').unwrap_or(("openai", trimmed));

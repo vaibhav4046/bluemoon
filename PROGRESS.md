@@ -280,6 +280,26 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   gate 0.009 ms, input plan 0.0013 ms, live capture 21.5 fps / 46.5 ms, UIA
   2094.0 ms / 150 elements (a second run read 1969.4 ms; the foreground app,
   not the code, dominates that row).
+- [x] Local ONNX speech engine (`windfall-voice/src/local_onnx.rs` +
+  `sherpa-rs` 0.6.8, statically linked): `stt = "local"` runs Whisper through
+  sherpa-onnx with no server and no Python; `windfall transcribe clip.wav`
+  transcribes any WAV with the configured (or `--stt` given) engine. Pinned
+  loadable models `sherpa:whisper-base.en` / `sherpa:whisper-tiny.en` were
+  added to the SHA-256 catalog and installed through the existing verified
+  downloader. Verified live: a SAPI-generated 16 kHz WAV ("open notepad and
+  type hello world") transcribed as "Open Notepad and Type Hello World." with
+  base.en and tiny.en (opt-in test `crates/windfall-voice/tests/sherpa_smoke.rs`).
+  Builds need libclang for bindgen (documented); `.cargo/config.toml` adds the
+  Windows system libs the static sherpa/ONNX Runtime archives reference.
+- [x] Release rebuild #7 (local ONNX speech): `target\release\windfall.exe`
+  27,788,288 bytes, SHA-256
+  `b7a945eb21a6214c0c445f751556f623b9943a3cc8df5a58f7cf84c8f0575334`,
+  cross-process E2E 4/4 passed in 29.57 s, `target\release\windfall.msi`
+  SHA-256 `862e373d87b2847b76395006764a3796e13584300aea983039b19c5fab5a0bcb`.
+  Full gate: 401 passed / 0 failed. Bench (`-n 10`): DSL 0.007 ms, safety
+  Tier-1 1.399 ms, risk 0.238 ms, JPEG 10.78 ms, change gate 0.010 ms, input
+  plan 0.0016 ms, local pipeline 0.0013 / 0.0175 ms p50/p95, live capture
+  16.3 fps / 61.2 ms, UIA 456.4 ms / 128 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

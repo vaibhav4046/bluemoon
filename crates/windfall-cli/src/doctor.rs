@@ -255,7 +255,7 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
                 ok: false,
                 detail: format!("{}: {e}", cfg.model.stt),
                 fix: Some(
-                    "Set stt = \"native\" or configure the STT key via `windfall vault set`."
+                    "Install a local model with `windfall speech-model install sherpa:whisper-base.en`, set stt = \"native\", or configure the STT key via `windfall vault set`."
                         .into(),
                 ),
             }),

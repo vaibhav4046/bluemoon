@@ -139,10 +139,10 @@
 
       <div class="wrap">
         <dl class="stat-strip glass reveal" aria-label="Measured on the release build, n = 10">
-          <div><dt>DSL assemble + parse</dt><dd>0.008<small>ms</small></dd></div>
-          <div><dt>Safety Tier-1, 3 checks</dt><dd>1.103<small>ms</small></dd></div>
+          <div><dt>DSL assemble + parse</dt><dd>0.007<small>ms</small></dd></div>
+          <div><dt>Safety Tier-1, 3 checks</dt><dd>1.399<small>ms</small></dd></div>
           <div><dt>Change gate</dt><dd>0.010<small>ms</small></dd></div>
-          <div><dt>Single executable</dt><dd>13<small>MB</small></dd></div>
+          <div><dt>Single executable</dt><dd>28<small>MB</small></dd></div>
         </dl>
         <p class="stat-note">Real <code>windfall bench -n 10</code> readings on Windows 11 x64, rustc 1.100.1, LTO release. Capture and UIA timings vary with load and target window; the full table is below.</p>
       </div>
@@ -286,26 +286,26 @@
           <p class="section-lede">One <code>windfall bench -n 10</code> run on the release executable, 18 Dec 2026. Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile. Third significant digits are noise.</p>
         </header>
         <div class="bench-grid">
-          <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.008<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">1.103<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
-          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.273<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">10.49<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
+          <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.007<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Safety Tier-1</span><span class="bench-val">1.399<small>ms</small></span><span class="bench-sub">3 destructive-pattern checks</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Risk heuristic</span><span class="bench-val">0.238<small>ms</small></span><span class="bench-sub">1 command, offline</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">JPEG encode</span><span class="bench-val">10.78<small>ms</small></span><span class="bench-sub">1280 &times; 720 frame</span></div>
           <div class="bench-tile glass reveal"><span class="bench-label">Change gate</span><span class="bench-val">0.010<small>ms</small></span><span class="bench-sub">thumbnail + diff</span></div>
-          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0017<small>ms</small></span><span class="bench-sub">one click</span></div>
-          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">21.5<small>fps</small></span><span class="bench-sub">full screen, 46.5 ms/frame</span></div>
-          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">1012.0<small>ms</small></span><span class="bench-sub">foreground window, 145 elements</span></div>
+          <div class="bench-tile glass reveal" style="--i:1"><span class="bench-label">Input plan</span><span class="bench-val">0.0016<small>ms</small></span><span class="bench-sub">one click</span></div>
+          <div class="bench-tile glass reveal" style="--i:2"><span class="bench-label">Live capture</span><span class="bench-val">16.3<small>fps</small></span><span class="bench-sub">full screen, 61.2 ms/frame</span></div>
+          <div class="bench-tile glass reveal" style="--i:3"><span class="bench-label">UIA tree walk</span><span class="bench-val">456.4<small>ms</small></span><span class="bench-sub">foreground window, 128 elements</span></div>
         </div>
         <div class="range-row">
           <div class="range-card glass reveal">
             <strong>Live capture is load-sensitive</strong>
-            <p>Same machine and code: 5.2 fps in an earlier run, 27.0 fps the day before, 20.0 fps in an older build, 21.5 fps here. Treat it as a measured range on a shared desktop, not a spec.</p>
+            <p>Same machine and code: 5.2 fps in an earlier run, 27.0 fps the day before, 16.3 fps here. Treat it as a measured range on a shared desktop, not a spec.</p>
           </div>
           <div class="range-card glass reveal" style="--i:1">
             <strong>UIA scales with the target app</strong>
-            <p>The walk is one cross-process round trip with a bulk cache request. Same code: 110.5 ms against a 14-element window, 857.1 ms against a 130-element one in an older build, 1012.0 ms against this 145-element window (2094.0 ms against a different 150-element one).</p>
+            <p>The walk is one cross-process round trip with a bulk cache request. Same code: 110.5 ms against a 14-element window, about 2 s against a 150-element one, 456.4 ms against this 128-element window.</p>
           </div>
         </div>
-        <p class="bench-foot reveal">Local command pipeline (instant match, parse, safety gate, input plan): <code>0.0013 ms</code> p50 and <code>0.0231 ms</code> p95 at n = 10. Binary SHA-256 <code>92a5f824...0f5afa42</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
+        <p class="bench-foot reveal">Local command pipeline (instant match, parse, safety gate, input plan): <code>0.0013 ms</code> p50 and <code>0.0175 ms</code> p95 at n = 10. Binary SHA-256 <code>b7a945eb...f0575334</code>. Read the numbers with the methodology: <a href="https://github.com/vaibhav4046/windfall/blob/master/docs/BENCHMARKS.md" rel="noopener">docs/BENCHMARKS.md</a>.</p>
       </div>
     </section>
 
@@ -421,7 +421,7 @@
           <article class="internal glass reveal"><h3>Windows Graphics Capture</h3><p>Direct3D11 frame pool to staging readback with a GDI BitBlt fallback, so capture is native and does not need a browser engine.</p></article>
           <article class="internal glass reveal" style="--i:1"><h3>COM UI Automation</h3><p>An MTA engine on a dedicated thread walks a cached subtree, exposes numbered <code>#N</code> elements, and re-checks each target before acting.</p></article>
           <article class="internal glass reveal" style="--i:2"><h3>Direct2D overlay</h3><p>Click-through layered window with the companion orb, status pill, Bezier Drop flight with a 12-dot trail and Hold-Amber countdown.</p></article>
-          <article class="internal glass reveal" style="--i:3"><h3>Windows speech and audio</h3><p>WASAPI audio in and out, SAPI 5.4 offline text-to-speech and speech recognition. No Python runtime, no Electron, no Node.</p></article>
+          <article class="internal glass reveal" style="--i:3"><h3>Windows speech and audio</h3><p>WASAPI audio in and out, SAPI 5.4 offline text-to-speech and speech recognition, and in-process ONNX Whisper through sherpa-onnx. No Python runtime, no Electron, no Node.</p></article>
           <article class="internal glass reveal"><h3>Credential Manager vault</h3><p><code>windfall vault set/get/list/delete</code> stores provider keys without echoing them. Keys are scrubbed from errors and never written to config or logs.</p></article>
           <article class="internal glass reveal" style="--i:1"><h3>Loopback by default</h3><p>The dashboard and HTTP MCP endpoints bind loopback and require a bearer token. Nothing leaves your machine except what you send to the model you chose.</p></article>
         </div>
@@ -450,7 +450,7 @@
           </details>
           <details class="glass reveal">
             <summary>What about offline speech recognition?</summary>
-            <p>Offline text-to-speech and speech-to-text default to Windows SAPI 5.4 (<code>native</code>, no network, no key). <code>windfall speech-model install &lt;name&gt;</code> downloads pinned Freefall-compatible ONNX models with SHA-256 verification, but the local ONNX inference runtime is not wired yet. For offline ASR beyond SAPI, point <code>stt</code> at a loopback <code>whisper-local</code> server.</p>
+            <p>Offline text-to-speech and speech-to-text default to Windows SAPI 5.4 (<code>native</code>, no network, no key). Windfall also runs ONNX speech models in-process through sherpa-onnx: <code>windfall speech-model install sherpa:whisper-base.en</code>, then <code>stt = "local"</code> (or <code>windfall transcribe clip.wav --stt local</code>). The pinned Freefall-compatible catalog (<code>parakeet:v3</code>, <code>canary:180m-flash</code>, <code>whisper:small</code>, <code>whisper:turbo</code>) is managed with SHA-256 verification too, but those four are not loadable by the built-in engine yet; pair them with a loopback <code>whisper-local</code> server.</p>
           </details>
           <details class="glass reveal">
             <summary>Is Headroom integrated?</summary>

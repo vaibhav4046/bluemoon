@@ -165,6 +165,19 @@ not move the pointer:
   test double). `clipboard paste` is rewritten to `press control+v`, so it is
   planned in dry-run and refused in background mode like any shortcut.
 
+## Local ONNX speech (`windfall-voice/src/local_onnx.rs`)
+
+The built-in local recognizer runs Whisper through sherpa-onnx (ONNX Runtime,
+statically linked into the executable). Weights come from the pinned catalog in
+`local_speech.rs` (`sherpa:whisper-base.en`, `sherpa:whisper-tiny.en`) and are
+installed with `windfall speech-model install <spec>` after SHA-256
+verification. `stt = "local"` loads the best installed model;
+`windfall transcribe clip.wav --stt local` runs it on a file. Audio is
+resampled to 16 kHz mono and inferred on a blocking thread, so the async voice
+loop stays free. The four Freefall-compatible catalog entries (parakeet,
+canary, whisper-small/turbo) are downloaded and verified but not loadable by
+this engine yet.
+
 ## Threads
 
 | Thread | Owns | Talks via |

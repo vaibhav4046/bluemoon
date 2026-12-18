@@ -21,9 +21,24 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (18 Dec 2026, rebuild #6 with the
-local-tools comparison work and the latency row, binary SHA-256
-`92a5f824678a29ec9211e2617864c7418f5000fc54e8623174cfe1320f5afa42`):
+`target\release\windfall.exe bench -n 10` (18 Dec 2026, rebuild #7 with the
+in-process ONNX speech engine, binary SHA-256
+`b7a945eb21a6214c0c445f751556f623b9943a3cc8df5a58f7cf84c8f0575334`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 1.399 ms |
+| Risk heuristic (1 command) | 0.238 ms |
+| JPEG encode 1280x720 | 10.78 ms |
+| Change gate (thumb + diff) | 0.010 ms |
+| Input plan (click) | 0.0016 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0175 ms |
+| Live capture (full screen) | 16.3 fps, 61.2 ms/frame |
+| UIA tree (foreground window) | 456.4 ms, 128 elements |
+
+Rebuild #6, before the speech engine (binary SHA-256
+`92a5f824678a29ec9211e2617864c7418f5000fc54e8623174cfe1320f5afa42`), read:
 
 | What | Measured |
 |---|---|

@@ -24,6 +24,7 @@ base64 = { workspace = true }
 cpal = { workspace = true }
 parking_lot = { workspace = true }
 uuid = { workspace = true }
+sherpa-rs = { version = "0.6.8", default-features = false, features = ["download-binaries", "static"] }
 
 [dev-dependencies]
 tempfile = "3"

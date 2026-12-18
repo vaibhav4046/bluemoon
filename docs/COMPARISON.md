@@ -119,6 +119,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 | Confirmation before irreversible actions | Yes | Yes | **Yes** |
 | MCP server for other agents | No public MCP surface documented | Yes | **Yes** |
 | Local model support | No | Yes | **Yes** |
+| Local speech-to-text | No (OpenAI speech only) | Yes (ONNX Whisper/Parakeet, local) | **Yes (ONNX Whisper via sherpa-onnx, 2 pinned models)** |
 | Private one-app capture | Not documented | Yes | **Yes** |
 | Published latency numbers | Relative speedups only | Yes (p50/p95 table) | **Component timings; local pipeline p50/p95** |
 | Price | ChatGPT subscription | Free + model usage | **Free + model usage** |
@@ -129,6 +130,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 
 - Windows-native and open source: neither competitor ships an MIT Windows-native desktop agent as one Rust executable.
 - Model freedom and interoperability: BYOM including local servers, plus an MCP server and loopback dashboard.
+- In-process ONNX speech on Windows: `stt = "local"` runs Whisper without a server or Python.
 - No subscription, no telemetry, local keys in Credential Manager.
 - Overlay, guide mode, element targeting, Esc twice, confirmation gate, private one-app capture: all present and tested.
 - Local command overhead is microseconds, measured, and published.
@@ -140,9 +142,12 @@ safety gate. Each wins somewhere; none wins everywhere.
   and change-gated frames, not continuous video.
 - Skydive has OpenAI's frontier models; Windfall has whatever model the user
   brings. Model quality is not something the Windfall code can fix.
-- Freefall has a macOS-native app, 30k stars of community, local ONNX speech
-  models, and a public p50/p95 latency page. Windfall's speech falls back to
-  SAPI, its ONNX runtime is unwired, and its latency evidence is component-level.
+- Freefall has a macOS-native app, 30k stars of community, a broader local
+  ONNX speech catalog (parakeet, canary, whisper variants) and a public
+  p50/p95 latency page. Windfall now runs ONNX Whisper in-process too
+  (sherpa-onnx, statically linked, `stt = "local"`) but its pinned loadable
+  catalog is two English Whisper models, and its latency evidence is
+  component-level.
 - Freefall also covers macOS and preview Linux; Windfall is Windows-only.
 
 ## Rules this project keeps

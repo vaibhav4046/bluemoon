@@ -2,6 +2,7 @@
 //! speculative early-start pipeline.
 
 pub mod audio_out;
+pub mod local_onnx;
 pub mod local_speech;
 pub mod mic;
 pub mod native_stt;
@@ -11,6 +12,7 @@ pub mod vad;
 pub mod wav;
 
 pub use audio_out::AudioPlayer;
+pub use local_onnx::LocalOnnxStt;
 pub use mic::{devices, resample, MicCapture};
 pub use native_stt::{recognizer_available, WindowsNativeStt};
 pub use stt::{

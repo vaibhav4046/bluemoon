@@ -178,6 +178,60 @@ pub const CATALOG: &[LocalSpeechModel] = &[
             },
         ],
     },
+    LocalSpeechModel {
+        spec: "sherpa:whisper-tiny.en",
+        folder: "sherpa-whisper-tiny.en",
+        repo: "csukuangfj/sherpa-onnx-whisper-tiny.en",
+        revision: "d026532c022fa99fd789d6b32446a1df7b6bfc43",
+        kind: "sherpa-whisper",
+        files: &[
+            ModelFileSpec {
+                local_name: "tiny.en-encoder.int8.onnx",
+                remote_path: "tiny.en-encoder.int8.onnx",
+                bytes: 12_937_772,
+                sha256: "0ce578b827c94a961aacb8fa14b02f096504b337e5c94be37c36238cbe3e8bc6",
+            },
+            ModelFileSpec {
+                local_name: "tiny.en-decoder.int8.onnx",
+                remote_path: "tiny.en-decoder.int8.onnx",
+                bytes: 89_853_865,
+                sha256: "06c0e6ff6348d427e51839219d1c886c18cfdf411e629e33f5e1679bff9c1527",
+            },
+            ModelFileSpec {
+                local_name: "tiny.en-tokens.txt",
+                remote_path: "tiny.en-tokens.txt",
+                bytes: 835_554,
+                sha256: "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930",
+            },
+        ],
+    },
+    LocalSpeechModel {
+        spec: "sherpa:whisper-base.en",
+        folder: "sherpa-whisper-base.en",
+        repo: "csukuangfj/sherpa-onnx-whisper-base.en",
+        revision: "59eea950fc76df2453efb57e6c0fd334548e8ffe",
+        kind: "sherpa-whisper",
+        files: &[
+            ModelFileSpec {
+                local_name: "base.en-encoder.int8.onnx",
+                remote_path: "base.en-encoder.int8.onnx",
+                bytes: 29_120_534,
+                sha256: "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823",
+            },
+            ModelFileSpec {
+                local_name: "base.en-decoder.int8.onnx",
+                remote_path: "base.en-decoder.int8.onnx",
+                bytes: 130_669_978,
+                sha256: "f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41",
+            },
+            ModelFileSpec {
+                local_name: "base.en-tokens.txt",
+                remote_path: "base.en-tokens.txt",
+                bytes: 835_554,
+                sha256: "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930",
+            },
+        ],
+    },
 ];
 
 pub fn is_local_spec(spec: &str) -> bool {
@@ -370,12 +424,14 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
-    fn catalog_matches_freefall_four_models() {
-        assert_eq!(CATALOG.len(), 4);
+    fn catalog_has_the_pinned_models() {
+        assert_eq!(CATALOG.len(), 6);
         assert!(is_local_spec("parakeet:v3"));
         assert!(is_local_spec("canary:180m-flash"));
         assert!(is_local_spec("whisper:small"));
         assert!(is_local_spec("whisper:turbo"));
+        assert!(is_local_spec("sherpa:whisper-tiny.en"));
+        assert!(is_local_spec("sherpa:whisper-base.en"));
         for m in CATALOG {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64, "bad sha256 len for {}", f.local_name);

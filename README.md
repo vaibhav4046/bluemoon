@@ -20,7 +20,7 @@
   <img src="assets/windfall-demo.gif" alt="Windfall in motion: Canopy Glass popover and Studio dashboard in dark and light themes." width="760">
 </p>
 
-Windfall is a Windows-native, open-source alternative to OpenAI Skydive. It watches your screen, hears what you say, and operates your desktop: it plans in short command lines that execute the moment each line streams in. One about-13 MB Rust binary, no Python runtime, no Electron, no CDN, no telemetry. Every model role (planner, decider, speech-to-text, live voice) is a `provider:model` string you choose, from a hosted API down to a local server on your laptop.
+Windfall is a Windows-native, open-source alternative to OpenAI Skydive. It watches your screen, hears what you say, and operates your desktop: it plans in short command lines that execute the moment each line streams in. One about-28 MB Rust binary, no Python runtime, no Electron, no CDN, no telemetry. Every model role (planner, decider, speech-to-text, live voice) is a `provider:model` string you choose, from a hosted API down to a local server on your laptop.
 
 It was rebuilt clean-room for Windows after studying [Freefall](https://github.com/walidboulanouar/freefall) (MIT). Where Freefall pairs a Python brain with a macOS Swift app, Windfall is a single MSVC binary using Windows Graphics Capture, COM UI Automation, SendInput, low-level hooks, Direct2D, WASAPI and Windows Speech.
 
@@ -42,7 +42,7 @@ It was rebuilt clean-room for Windows after studying [Freefall](https://github.c
 
 > **Honest note:** binaries are not Authenticode-signed yet (no organization certificate yet), so Windows SmartScreen may warn on first launch. Verify the hash or build from source below.
 
-**From source** (needs Windows 10/11 x64 and a Rust stable MSVC toolchain):
+**From source** (needs Windows 10/11 x64, a Rust stable MSVC toolchain, and LLVM's libclang for the local speech bindings; set `LIBCLANG_PATH` if bindgen cannot find it):
 
 ```powershell
 git clone https://github.com/vaibhav4046/windfall.git
@@ -139,7 +139,7 @@ Every role is independent:
 [model]
 planner  = "openrouter:anthropic/claude-sonnet-4.6"   # the VLM that plans
 decider  = "local"                                    # fast judgments: offline heuristics or any model
-stt      = "native"                                   # offline Windows SAPI, whisper-local, openai:..., groq:..., gemini:...
+stt      = "native"                                   # offline Windows SAPI, local ONNX (sherpa), whisper-local, openai:..., groq:..., gemini:...
 live     = ""                                         # realtime model for Live mode
 routing  = "dual"                                     # dual | single | hybrid-local
 ```
@@ -179,17 +179,17 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.008 ms |
-| Safety Tier-1 (3 commands) | 1.103 ms |
-| Risk heuristic (1 command) | 0.273 ms |
-| JPEG encode 1280x720 | 10.49 ms |
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 1.399 ms |
+| Risk heuristic (1 command) | 0.238 ms |
+| JPEG encode 1280x720 | 10.78 ms |
 | Change gate (thumb + diff) | 0.010 ms |
-| Input plan (click) | 0.0017 ms |
-| Local command pipeline (p50 / p95) | 0.0013 / 0.0231 ms |
-| Live capture (full screen) | 21.5 fps, 46.5 ms/frame |
-| UIA tree (foreground window) | 1012.0 ms, 145 elements |
+| Input plan (click) | 0.0016 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0175 ms |
+| Live capture (full screen) | 16.3 fps, 61.2 ms/frame |
+| UIA tree (foreground window) | 456.4 ms, 128 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 27.0 fps across runs (21.5 fps here); the UIA walk read 110.5 ms against a 14-element window earlier, 857.1 ms against a 130-element one in an older build, and 1012.0 ms against this 145-element one (2094.0 ms against a different 150-element window in the previous build). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 23.1 fps across runs (16.3 fps here), and the UIA walk has read from 110.5 ms against a 14-element window up to about 2 s against a 150-element one (456.4 ms against this 128-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 
@@ -253,7 +253,7 @@ windfall connect --all                  # register with every detected AI app on
 
 **Is it code-signed?** Not yet. There is no Authenticode certificate, so the shipped `.exe` and `.msi` are unsigned. Verify the SHA-256 in the release notes.
 
-**What about offline speech-to-text?** Offline TTS and STT default to Windows SAPI 5.4 (`native`, no network, no key). `windfall speech-model install <name>` downloads pinned Freefall-compatible ONNX models (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`) with SHA-256 verification, but the local ONNX inference runtime is not wired yet. For offline ASR beyond SAPI, point `stt` at a loopback `whisper-local` server.
+**What about offline speech-to-text?** Offline TTS and STT default to Windows SAPI 5.4 (`native`, no network, no key). Windfall also runs ONNX speech models in-process through sherpa-onnx: `windfall speech-model install sherpa:whisper-base.en`, then `stt = "local"` (or `windfall transcribe clip.wav --stt local`). `windfall speech-model install <name>` also manages the pinned Freefall-compatible ONNX catalog (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`) with SHA-256 verification; those four are not loadable by the built-in engine yet, so pair them with a loopback `whisper-local` server.
 
 **Is Headroom integrated?** As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.
 
@@ -264,7 +264,7 @@ windfall connect --all                  # register with every detected AI app on
 ## Roadmap
 
 - Authenticode-signed `.exe` and `.msi` releases.
-- Local ONNX inference runtime behind `windfall speech-model`.
+- Loading the Freefall-compatible ONNX catalog (parakeet, canary, whisper-small/turbo) in the built-in engine.
 - Verified live Headroom proxy round-trip and measured token savings.
 - App-specific automation for the remaining use-case gaps.
 - Wider live-provider test coverage.
