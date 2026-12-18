@@ -10,7 +10,7 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Reference architecture mapped (3 explorer passes over the Freefall repo:
   protocol/DSL, brain/safety/decisions, capture/providers/CLI/app) and written
   up in `docs/FREEFALL_PARITY_SPEC.md`.
-- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (372 tests passed, 0 failed across all unit + integration suites),
+- [x] Workspace: 10 crates. `cargo test --workspace -- --test-threads=1` green (378 tests passed, 0 failed across all unit + integration suites),
   `cargo clippy --workspace --all-targets -- -D warnings` green (0 errors, 0 warnings).
 - [x] Shipped config guard (`crates/windfall-cli/tests/configs.rs`): the
   canonical `windfall.template.toml` and `windfall.example.toml` plus all four
@@ -196,15 +196,25 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
 - [x] Windows x64 MSI installer & live system install (`packaging/windfall.wxs` +
   `scripts/build-release.ps1` + WiX v4 `4.0.6`): `--locked` release build of
   `target\release\windfall.exe` (SHA-256
-  `5b1dcfe9dfc1a271b92f64cf323d62bf7322c59bdf3150fd64ba6405d3ab1294`),
-  cross-process `WINDFALL_RELEASE_BIN` E2E test (3/3 passed), `-arch x64`
-  `target\release\windfall.msi` (`Template=x64;1033`, SHA-256
-  `0facbf387cf4c40746e119879054a7035a1aa61f7abb55641a61adb0c6f544f0`),
+  `250e597f99638c58cc145e299fa828bc745e4a92be9059e20a320d5a49588373`),
+  cross-process `WINDFALL_RELEASE_BIN` E2E test (4/4 passed — proving 1.5x
+  frame-to-physical coordinate scaling from `1280x720` screenshots to
+  `1920x1080` physical Windows desktop), `-arch x64` `target\release\windfall.msi`
+  (`Template=x64;1033`, SHA-256
+  `0b6cdf508396aa8fd8d2f69f679fddc5bf393daf8a2a4a930607b0f60a6a3498`),
   verified installed via `msiexec` to `C:\Program Files\Windfall\windfall.exe`,
-  wired to `POST /api/voice` + `#token=` auto-pairing + plain-English Control UI,
-  connected to Antigravity MCP (`mcp_config.json`), configured with `gemini:gemini-2.5-flash`
-  via Windows Credential Manager (`GOOGLE_API_KEY_FRESH`), and running live via
-  `windfall tray` + `http://127.0.0.1:8765/`.
+  wired to pixel-accurate frame-to-desktop coordinate transform (`FrameSource::frame_transform`
+  + `scale_command_to_desktop`), persistent multi-turn conversation memory
+  (`LocalDesktop::chat` + `Brain::with_history` + `POST /api/chat/clear`),
+  non-greedy instant commands + expanded Windows app/site aliases (`instagram`,
+  `vs code`, `spotify`, `whatsapp`, `discord`, `notion`, etc.), minimal OpenAI
+  Skydive floating glass Companion UI (default `popover` view, luminescent orb,
+  continuous chat thread, single capsule voice+text dock, collapsible `⚙`
+  controls drawer), Direct2D live spatial ink, closed-loop frame-diff visual
+  self-check + adaptive fast-to-flagship model escalation, authenticated
+  `GET /api/frame` Live Vision Peek, `OpenAiChatAudioStt` (OpenCode Zen
+  `gemini-3.5-flash-lite`) + SAPI fallback, and official Antigravity + OpenCode
+  MCP.
 - [x] Native all-device Windows hardware & power adaptation
   (`windfall-core::hardware`): probes CPU cores, architecture (`x86_64` /
   `aarch64`), `GlobalMemoryStatusEx`, and `GetSystemPowerStatus` into

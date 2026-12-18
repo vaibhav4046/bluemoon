@@ -20,11 +20,11 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU,
-    HWND_BOTTOM, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
+    RegisterClassW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, HMENU, HWND_BOTTOM,
+    MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
@@ -154,8 +154,14 @@ impl Fixture {
                 let _ = DestroyWindow(main);
             }
         });
-        let hwnd = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("fixture window");
-        Fixture { hwnd, stop, join: Some(join) }
+        let hwnd = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("fixture window");
+        Fixture {
+            hwnd,
+            stop,
+            join: Some(join),
+        }
     }
 }
 
@@ -175,13 +181,17 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
             let lines = lines.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 64 * 1024];
                 let mut head = Vec::new();
                 let header_end = loop {
-                    let Ok(n) = socket.read(&mut buf).await else { return };
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
                     if n == 0 {
                         return;
                     }
@@ -200,7 +210,9 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
                     .unwrap_or(0);
                 let mut have = head.len() - header_end;
                 while have < content_length {
-                    let Ok(n) = socket.read(&mut buf).await else { return };
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
                     if n == 0 {
                         break;
                     }
@@ -208,7 +220,8 @@ async fn mock_llm_server(lines: Vec<String>) -> String {
                 }
                 let mut body = String::new();
                 for line in &lines {
-                    let delta = serde_json::json!({"choices":[{"delta":{"content": format!("{line}\n")}}]});
+                    let delta =
+                        serde_json::json!({"choices":[{"delta":{"content": format!("{line}\n")}}]});
                     body.push_str(&format!("data: {delta}\n\n"));
                 }
                 body.push_str("data: [DONE]\n\n");
@@ -248,9 +261,15 @@ fn fixture_window_end_to_end_background_run() {
         .find(|e| e.is_password)
         .expect("password element in the fixture tree")
         .clone();
-    assert_eq!(password_el.value, None, "a password value must never be read");
+    assert_eq!(
+        password_el.value, None,
+        "a password value must never be read"
+    );
     for el in &table {
-        assert!(!format!("{el:?}").contains(CANARY), "canary leaked in element {el:?}");
+        assert!(
+            !format!("{el:?}").contains(CANARY),
+            "canary leaked in element {el:?}"
+        );
     }
     // Acting on it by element is refused outright.
     let refused = engine.act(
@@ -259,16 +278,27 @@ fn fixture_window_end_to_end_background_run() {
         windfall_uia::tree::UiaAction::Press,
         None,
     );
-    assert!(refused.is_err(), "pressing a password field must be refused, got {refused:?}");
+    assert!(
+        refused.is_err(),
+        "pressing a password field must be refused, got {refused:?}"
+    );
 
-    // The mock model writes exactly what a planner would: click the button, done.
-    let lines = vec![format!("click {:.0} {:.0}", center.x, center.y), "done \"fixture ok\"".to_string()];
+    // Real capture of the fixture's region, real UIA for its window.
+    let region = windfall_core::types::Rect::new(150, 150, 420, 260);
+    // The mock model sees the cropped region frame (origin 150,150, scale 1.0)
+    // and emits coordinates in that screenshot's pixel space.
+    let lines = vec![
+        format!(
+            "click {:.0} {:.0}",
+            center.x - f64::from(region.x),
+            center.y - f64::from(region.y)
+        ),
+        "done \"fixture ok\"".to_string(),
+    ];
     let rt = tokio::runtime::Runtime::new().unwrap();
     let base = rt.block_on(mock_llm_server(lines));
     let provider = OpenAiCompat::new("mock-http:planner", base, None, Vec::new(), 30);
 
-    // Real capture of the fixture's region, real UIA for its window.
-    let region = windfall_core::types::Rect::new(150, 150, 420, 260);
     let capture = windfall_capture::CaptureSession::start(windfall_capture::CaptureOptions {
         region: Some(region),
         fps: 10.0,
@@ -288,7 +318,11 @@ fn fixture_window_end_to_end_background_run() {
         Executor::new(Mode::Background).with_uia(),
         Box::new(frames),
         Some(trace),
-        BrainConfig { max_turns: 3, max_seconds: 60.0, ..Default::default() },
+        BrainConfig {
+            max_turns: 3,
+            max_seconds: 60.0,
+            ..Default::default()
+        },
         Box::new(DenyAll),
     );
 
@@ -301,7 +335,10 @@ fn fixture_window_end_to_end_background_run() {
     while !CLICKED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(CLICKED.load(Ordering::SeqCst), "the fixture button must have been pressed");
+    assert!(
+        CLICKED.load(Ordering::SeqCst),
+        "the fixture button must have been pressed"
+    );
     // The press did not come from the pointer: at the moment the handler ran,
     // the cursor was somewhere else entirely. (Comparing start/end positions
     // would race a human moving the mouse during the run.)
@@ -310,14 +347,17 @@ fn fixture_window_end_to_end_background_run() {
         .unwrap_or_else(|e| e.into_inner())
         .expect("handler recorded the cursor");
     assert!(
-        !button.rect.contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+        !button.rect.contains(windfall_core::types::Point::new(
+            f64::from(at_press.0),
+            f64::from(at_press.1)
+        )),
         "cursor {at_press:?} was over the button {:?}: the press came from the pointer",
         button.rect
     );
 
     // The canary never reached the trace either.
-    let trace_text =
-        std::fs::read_to_string(trace_dir.path().join("s_e2e").join("trace.jsonl")).expect("trace file");
+    let trace_text = std::fs::read_to_string(trace_dir.path().join("s_e2e").join("trace.jsonl"))
+        .expect("trace file");
     assert!(!trace_text.contains(CANARY), "canary leaked into the trace");
     assert!(trace_text.contains("session"), "the trace has records");
 }
@@ -345,7 +385,10 @@ fn esc_twice_through_the_real_hooks_stops_the_brain() {
     // Exactly what keyboard_proc does on two real Esc key-downs within 1 s.
     let now = windfall_input::hooks::now_ms();
     assert!(!state.on_escape(now), "one Esc is not a stop");
-    assert!(state.on_escape(now + 80), "two Esc within a second stop everything");
+    assert!(
+        state.on_escape(now + 80),
+        "two Esc within a second stop everything"
+    );
 
     // A brain mid-stream sees the flag and stops without finishing its plan.
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -370,7 +413,10 @@ fn esc_twice_through_the_real_hooks_stops_the_brain() {
     let started = std::time::Instant::now();
     let r = rt.block_on(brain.run("x"));
     assert_eq!(r.status, RunStatus::Stopped, "{r:?}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(2), "the stop must propagate quickly");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the stop must propagate quickly"
+    );
     watcher.join().expect("watcher");
     drop(hooks);
 }
@@ -384,7 +430,9 @@ fn esc_twice_through_the_real_hooks_stops_the_brain() {
 fn the_real_binary_presses_the_fixture_button() {
     let _serial = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bin = {
-        let release = std::env::var("WINDFALL_RELEASE_BIN").ok().map(std::path::PathBuf::from);
+        let release = std::env::var("WINDFALL_RELEASE_BIN")
+            .ok()
+            .map(std::path::PathBuf::from);
         match release {
             Some(p) if p.is_file() => p,
             _ => std::path::PathBuf::from(env!("CARGO_BIN_EXE_windfall")),
@@ -409,9 +457,15 @@ fn the_real_binary_presses_the_fixture_button() {
     let center = button.rect.center();
 
     // A mock model and a config the child process will read.
+    // The child captures the full virtual desktop downscaled to max_edge=1280,
+    // so the mock model emits coordinates in that downscaled screenshot's pixel space.
+    let vd = windfall_core::coord::VirtualDesktop::current();
+    let scale = (f64::from(vd.width.max(vd.height)) / 1280.0).max(1.0);
+    let fx = (center.x - f64::from(vd.origin.x)) / scale;
+    let fy = (center.y - f64::from(vd.origin.y)) / scale;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let base = rt.block_on(mock_llm_server(vec![
-        format!("click {:.0} {:.0}", center.x, center.y),
+        format!("click {fx:.0} {fy:.0}"),
         "done \"binary ok\"".to_string(),
     ]));
     let dir = tempfile::tempdir().expect("config dir");
@@ -493,15 +547,19 @@ confirm_risky = true
     while !CLICKED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(CLICKED.load(Ordering::SeqCst), "the child process must have pressed the button:\n{out}");
+    assert!(
+        CLICKED.load(Ordering::SeqCst),
+        "the child process must have pressed the button:\n{out}"
+    );
     let at_press = CLICK_CURSOR
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .expect("handler recorded the cursor");
     assert!(
-        !button
-            .rect
-            .contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+        !button.rect.contains(windfall_core::types::Point::new(
+            f64::from(at_press.0),
+            f64::from(at_press.1)
+        )),
         "the press came from the pointer, not UIA"
     );
 }
@@ -518,8 +576,7 @@ fn window_control_arranges_the_fixture() {
 
     windfall_core::winlist::arrange(fixture.hwnd, "left").expect("arrange left");
     std::thread::sleep(std::time::Duration::from_millis(200));
-    let after =
-        windfall_core::winlist::find_window("Windfall e2e fixture").expect("still listed");
+    let after = windfall_core::winlist::find_window("Windfall e2e fixture").expect("still listed");
     assert_ne!(after.rect, before.rect, "the window moved");
     assert!(
         after.rect.x <= before.rect.x,
