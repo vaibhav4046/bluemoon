@@ -31,7 +31,11 @@ pub enum SttError {
 
 /// Normalize `"pt-BR"` / `"pt_BR"` -> `"pt"`, `""` / `"auto"` / `"detect"` -> `""`.
 pub fn normalize_language(code: Option<&str>) -> Result<String, String> {
-    let raw = code.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
+    let raw = code
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-");
     if matches!(raw.as_str(), "" | "auto" | "detect") {
         return Ok(String::new());
     }
@@ -188,7 +192,8 @@ impl SttProvider for OpenAiCompatStt {
             let effective_samples: std::borrow::Cow<'_, [i16]>;
             let effective_rate: u32;
             if self.loopback_only && rate != 16_000 && rate > 0 {
-                effective_samples = std::borrow::Cow::Owned(crate::mic::resample(samples, rate, 16_000));
+                effective_samples =
+                    std::borrow::Cow::Owned(crate::mic::resample(samples, rate, 16_000));
                 effective_rate = 16_000;
             } else {
                 effective_samples = std::borrow::Cow::Borrowed(samples);
@@ -289,12 +294,9 @@ impl GeminiStt {
         language: Option<String>,
     ) -> Self {
         let raw_model = model.into();
-        let clean_model = raw_model
-            .trim()
-            .trim_start_matches("models/")
-            .to_string();
+        let clean_model = raw_model.trim().trim_start_matches("models/").to_string();
         let m = if clean_model.is_empty() {
-            "gemini-2.5-flash".to_string()
+            "gemini-2.5-flash-lite".to_string()
         } else {
             clean_model
         };
@@ -326,6 +328,11 @@ impl SttProvider for GeminiStt {
                 ),
                 None => "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech.".to_string(),
             };
+            let mut gen_cfg = serde_json::json!({ "temperature": 0.0, "maxOutputTokens": 256 });
+            let m_lc = self.model.to_ascii_lowercase();
+            if m_lc.contains("flash") || m_lc.contains("lite") {
+                gen_cfg["thinkingConfig"] = serde_json::json!({ "thinkingBudget": 0 });
+            }
             let payload = serde_json::json!({
                 "contents": [{
                     "role": "user",
@@ -334,7 +341,7 @@ impl SttProvider for GeminiStt {
                         { "text": prompt }
                     ]
                 }],
-                "generationConfig": { "temperature": 0.0, "maxOutputTokens": 256 }
+                "generationConfig": gen_cfg
             });
             let url = format!("{}/models/{}:generateContent", self.base_url, self.model);
             let resp = self
@@ -441,6 +448,111 @@ impl SttProvider for DeepSeekStt {
     }
 }
 
+/// OpenAI-compatible multimodal Chat Completions audio transcription (`input_audio` WAV).
+///
+/// Works with OpenCode Zen (`opencode-zen:gemini-3.5-flash-lite`) and any OpenAI-compatible
+/// gateway that supports `input_audio` parts on `/chat/completions`.
+pub struct OpenAiChatAudioStt {
+    name: String,
+    base_url: String,
+    key: Option<String>,
+    model: String,
+    language: Option<String>,
+    client: reqwest::Client,
+}
+
+impl OpenAiChatAudioStt {
+    pub fn new(
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        key: Option<String>,
+        model: impl Into<String>,
+        language: Option<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            key,
+            model: model.into(),
+            language,
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+impl SttProvider for OpenAiChatAudioStt {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn transcribe<'a>(&'a self, samples: &'a [i16], rate: u32) -> SttFuture<'a> {
+        Box::pin(async move {
+            use base64::Engine as _;
+            let (effective_samples, effective_rate): (std::borrow::Cow<'_, [i16]>, u32) =
+                if rate != 16_000 && rate > 0 {
+                    (
+                        std::borrow::Cow::Owned(crate::mic::resample(samples, rate, 16_000)),
+                        16_000,
+                    )
+                } else {
+                    (std::borrow::Cow::Borrowed(samples), rate.max(16_000))
+                };
+            let wav = crate::wav::write_wav_bytes(&effective_samples, effective_rate);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(wav);
+            let prompt = match self.language.as_deref().filter(|s| !s.is_empty()) {
+                Some(code) => format!(
+                    "The speaker uses {}. Transcribe the spoken words verbatim. Output only the spoken words, or an empty string if there is no speech.",
+                    language_name(code)
+                ),
+                None => "Transcribe the spoken words verbatim. Output only the spoken words, or an empty string if there is no speech.".to_string(),
+            };
+            let payload = serde_json::json!({
+                "model": self.model,
+                "temperature": 0.0,
+                "max_tokens": 128,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "input_audio", "input_audio": { "data": b64, "format": "wav" } }
+                    ]
+                }]
+            });
+            let mut req = self
+                .client
+                .post(format!("{}/chat/completions", self.base_url))
+                .json(&payload)
+                .timeout(std::time::Duration::from_secs(30));
+            if let Some(key) = &self.key {
+                req = req.bearer_auth(key);
+            }
+            if self.base_url.to_ascii_lowercase().contains("opencode.ai") {
+                req = req.header("x-opencode-session", uuid::Uuid::new_v4().to_string());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| SttError::Transport(e.to_string()))?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let message = resp.text().await.unwrap_or_default();
+                return Err(SttError::Http {
+                    status,
+                    message: windfall_llm::redact::scrub(&message),
+                });
+            }
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| SttError::BadResponse(e.to_string()))?;
+            let text = v["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or_default();
+            Ok(clean_transcript(text))
+        })
+    }
+}
+
 /// Resolve any Freefall/Windfall STT spec (`native`, `windows:sapi`, `whisper-local`,
 /// `openai:<model>`, `groq:<model>`, `gemini:<model>`, `deepseek:asr`,
 /// `openai-compatible:<model>`, `mock:<text>`). Uses Vault + env keys via `windfall_llm::key_for`.
@@ -459,7 +571,10 @@ pub fn resolve_stt(
     {
         return Ok(Box::new(crate::native_stt::WindowsNativeStt::new(lang)));
     }
-    if let Some(rest) = trimmed.strip_prefix("mock:").or_else(|| trimmed.strip_prefix("fake:")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("mock:")
+        .or_else(|| trimmed.strip_prefix("fake:"))
+    {
         return Ok(Box::new(MockStt {
             text: rest.to_string(),
         }));
@@ -516,6 +631,17 @@ pub fn resolve_stt(
     } else {
         format!("{provider_name}:{model}")
     };
+    let model_lc = model.to_ascii_lowercase();
+    let uses_chat_audio = provider_name.starts_with("opencode")
+        || p.base_url.to_ascii_lowercase().contains("opencode.ai")
+        || (!model_lc.contains("whisper")
+            && !model_lc.contains("transcribe")
+            && (model_lc.contains("gemini") || model_lc.contains("audio")));
+    if uses_chat_audio {
+        return Ok(Box::new(OpenAiChatAudioStt::new(
+            full_name, p.base_url, key, model, lang,
+        )));
+    }
     Ok(Box::new(
         OpenAiCompatStt::new(full_name, p.base_url, key, model, false).with_language(lang),
     ))
@@ -560,8 +686,27 @@ mod tests {
     fn resolve_stt_supports_native_whisper_and_mock() {
         let cfg = windfall_core::config::WindfallConfig::default();
         assert_eq!(resolve_stt("native", &cfg).unwrap().name(), "windows:sapi");
-        assert_eq!(resolve_stt("whisper-local", &cfg).unwrap().name(), "whisper-local");
+        assert_eq!(
+            resolve_stt("whisper-local", &cfg).unwrap().name(),
+            "whisper-local"
+        );
         assert_eq!(resolve_stt("mock:hi", &cfg).unwrap().name(), "mock:stt");
+    }
+
+    #[test]
+    fn resolve_stt_routes_opencode_zen_to_chat_audio() {
+        let mut cfg = windfall_core::config::WindfallConfig::default();
+        cfg.providers.insert(
+            "opencode-zen".into(),
+            windfall_core::config::ProviderConfig {
+                kind: "openai-compatible".into(),
+                base_url: "https://opencode.ai/zen/v1".into(),
+                key_env: String::new(),
+                ..Default::default()
+            },
+        );
+        let stt = resolve_stt("opencode-zen:gemini-3.5-flash-lite", &cfg).unwrap();
+        assert_eq!(stt.name(), "opencode-zen:gemini-3.5-flash-lite");
     }
 
     #[test]

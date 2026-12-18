@@ -140,6 +140,14 @@ impl ModelProvider for OpenAiCompat {
         for (k, v) in &self.headers {
             req = req.header(k, v);
         }
+        if self.base_url.contains("opencode.ai")
+            && !self
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+        {
+            req = req.header("x-opencode-session", uuid::Uuid::new_v4().to_string());
+        }
         req = req.timeout(std::time::Duration::from_secs(self.timeout_s.max(1)));
         tokio::spawn(async move {
             crate::http::http_stream(req, tx, delta).await;

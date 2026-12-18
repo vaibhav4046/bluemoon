@@ -33,6 +33,8 @@ pub struct CaptureOptions {
     pub heartbeat_ms: u64,
     /// Exe names (lowercase, e.g. `1password.exe`) whose windows are masked.
     pub exclude_apps: Vec<String>,
+    /// Optional Private one-app allowlist (lowercase exe name): everything outside this app is masked black.
+    pub only_app: Option<String>,
 }
 
 impl Default for CaptureOptions {
@@ -45,6 +47,7 @@ impl Default for CaptureOptions {
             change_threshold: 0.02,
             heartbeat_ms: 2000,
             exclude_apps: Vec::new(),
+            only_app: None,
         }
     }
 }
@@ -149,24 +152,66 @@ pub fn crop(frame: &RawFrame, origin: windfall_core::types::Point, region: Rect)
     RawFrame::new(w, h, out)
 }
 
-/// Mask the windows of excluded apps, translated into `region` coordinates.
-fn mask_excluded(frame: &mut RawFrame, region: Rect, excludes: &[String]) {
-    if excludes.is_empty() {
+/// Paint every pixel outside `keep` rectangles solid black (Private 1-app mode).
+pub fn mask_outside_rects(frame: &mut RawFrame, keep: &[Rect]) {
+    let w = frame.width as i32;
+    let h = frame.height as i32;
+    for y in 0..h {
+        for x in 0..w {
+            let inside = keep
+                .iter()
+                .any(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+            if !inside {
+                let idx = ((y as u32 * frame.width + x as u32) * 4) as usize;
+                if idx + 3 < frame.bgra.len() {
+                    frame.bgra[idx] = 0;
+                    frame.bgra[idx + 1] = 0;
+                    frame.bgra[idx + 2] = 0;
+                    frame.bgra[idx + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+/// Mask the windows of excluded apps (and everything outside `only_app` in Private mode).
+fn mask_excluded(frame: &mut RawFrame, region: Rect, excludes: &[String], only_app: Option<&str>) {
+    if excludes.is_empty() && only_app.is_none() {
         return;
     }
-    let rects: Vec<Rect> = windfall_core::winlist::list_windows()
-        .into_iter()
-        .filter(|w| excludes.iter().any(|x| w.exe.contains(x.as_str())))
-        .map(|w| {
-            Rect::new(
-                w.rect.x - region.x,
-                w.rect.y - region.y,
-                w.rect.width,
-                w.rect.height,
-            )
-        })
-        .collect();
-    mask_rects(frame, &rects);
+    let windows = windfall_core::winlist::list_windows();
+    if let Some(target) = only_app.map(str::trim).filter(|s| !s.is_empty()) {
+        let needle = target.to_ascii_lowercase();
+        let keep: Vec<Rect> = windows
+            .iter()
+            .filter(|w| w.exe.to_ascii_lowercase().contains(&needle))
+            .map(|w| {
+                Rect::new(
+                    w.rect.x - region.x,
+                    w.rect.y - region.y,
+                    w.rect.width,
+                    w.rect.height,
+                )
+            })
+            .collect();
+        // Fail-closed: if the chosen app has no visible window, keep is empty -> full black mask.
+        mask_outside_rects(frame, &keep);
+    }
+    if !excludes.is_empty() {
+        let rects: Vec<Rect> = windows
+            .into_iter()
+            .filter(|w| excludes.iter().any(|x| w.exe.contains(x.as_str())))
+            .map(|w| {
+                Rect::new(
+                    w.rect.x - region.x,
+                    w.rect.y - region.y,
+                    w.rect.width,
+                    w.rect.height,
+                )
+            })
+            .collect();
+        mask_rects(frame, &rects);
+    }
 }
 
 fn now_ms() -> u64 {
@@ -251,7 +296,12 @@ fn run_loop(
             windfall_core::types::Point::new(region.x as f64, region.y as f64),
             region,
         );
-        mask_excluded(&mut raw, region, &opts.exclude_apps);
+        mask_excluded(
+            &mut raw,
+            region,
+            &opts.exclude_apps,
+            opts.only_app.as_deref(),
+        );
 
         let thumb = raw.thumbnail_luma(64, 36);
         let changed = gate.should_send(&thumb, now_ms());
@@ -355,6 +405,21 @@ mod tests {
             Rect::new(100, 100, 10, 10),
         );
         assert_eq!((c.width, c.height), (1, 1));
+    }
+
+    #[test]
+    fn mask_outside_keeps_only_private_app_pixels() {
+        let mut f = solid(20, 20, [200, 150, 100, 255]);
+        mask_outside_rects(&mut f, &[Rect::new(5, 5, 6, 6)]);
+        // Inside (7, 7) untouched.
+        let inside = ((7 * 20 + 7) * 4) as usize;
+        assert_eq!(&f.bgra[inside..inside + 4], &[200, 150, 100, 255]);
+        // Outside (0, 0) masked black.
+        assert_eq!(&f.bgra[0..4], &[0, 0, 0, 255]);
+        // Empty keep list masks everything fail-closed.
+        let mut g = solid(8, 8, [50, 60, 70, 255]);
+        mask_outside_rects(&mut g, &[]);
+        assert_eq!(&g.bgra[0..4], &[0, 0, 0, 255]);
     }
 
     #[cfg(windows)]

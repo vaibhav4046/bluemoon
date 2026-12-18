@@ -117,7 +117,11 @@ impl ModelProvider for Gemini {
         let key = self.key.clone();
         let client = self.client.clone();
         let timeout_s = self.timeout_s;
-        let body = generate_body(&request);
+        let mut body = generate_body(&request);
+        let m_lc = model.to_ascii_lowercase();
+        if m_lc.contains("flash") || m_lc.contains("lite") {
+            body["generationConfig"]["thinkingConfig"] = json!({"thinkingBudget": 0});
+        }
         tokio::spawn(async move {
             let mut req = client
                 .post(&url)

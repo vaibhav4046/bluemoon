@@ -382,7 +382,9 @@ impl WindfallConfig {
                 if let Ok(text) = std::fs::read_to_string(&explicit) {
                     match Self::parse(&text) {
                         Ok(cfg) => return (cfg, Some(explicit)),
-                        Err(e) => tracing::error!("ignoring invalid config {}: {e}", explicit.display()),
+                        Err(e) => {
+                            tracing::error!("ignoring invalid config {}: {e}", explicit.display())
+                        }
                     }
                 }
             }
@@ -413,7 +415,9 @@ impl WindfallConfig {
                             loaded_from = Some(cwd_path);
                         }
                     }
-                    Err(e) => tracing::error!("ignoring invalid config {}: {e}", cwd_path.display()),
+                    Err(e) => {
+                        tracing::error!("ignoring invalid config {}: {e}", cwd_path.display())
+                    }
                 }
             }
         }
@@ -467,7 +471,12 @@ pub fn merge_untrusted_cwd(mut trusted: WindfallConfig, cwd: WindfallConfig) -> 
     }
     // Untrusted CWD config can only add app exclusions, never remove existing ones.
     for app in cwd.capture.exclude_apps {
-        if !trusted.capture.exclude_apps.iter().any(|a| a.eq_ignore_ascii_case(&app)) {
+        if !trusted
+            .capture
+            .exclude_apps
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&app))
+        {
             trusted.capture.exclude_apps.push(app);
         }
     }
@@ -485,7 +494,11 @@ pub fn merge_untrusted_cwd(mut trusted: WindfallConfig, cwd: WindfallConfig) -> 
 
 /// True when `host` resolves strictly to the local machine loopback interface.
 pub fn is_loopback_host(host: &str) -> bool {
-    let clean = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
     if clean.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -505,18 +518,24 @@ pub fn check_base_url(vendor: &str, url: &str) -> Result<(), String> {
         return Ok(());
     }
     let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err(format!("base URL for {vendor:?} must be an http:// or https:// URL"));
+        return Err(format!(
+            "base URL for {vendor:?} must be an http:// or https:// URL"
+        ));
     };
     let scheme_lc = scheme.to_ascii_lowercase();
     if !matches!(scheme_lc.as_str(), "http" | "https" | "ws" | "wss") {
-        return Err(format!("base URL for {vendor:?} uses unsupported scheme {scheme:?}"));
+        return Err(format!(
+            "base URL for {vendor:?} uses unsupported scheme {scheme:?}"
+        ));
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         return Err(format!("base URL for {vendor:?} is missing a host"));
     }
     if authority.contains('@') {
-        return Err(format!("base URL for {vendor:?} must not contain credentials"));
+        return Err(format!(
+            "base URL for {vendor:?} must not contain credentials"
+        ));
     }
     let host = if let Some(after_open) = authority.strip_prefix('[') {
         after_open.split(']').next().unwrap_or("")
@@ -544,6 +563,7 @@ pub fn default_key_envs(vendor: &str) -> &'static [&'static str] {
             &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_API_KEY_FRESH"]
         }
         "openai" | "openai-responses" | "openai-realtime" | "realtime" => &["OPENAI_API_KEY"],
+        "opencode" | "opencode-go" => &["OPENCODE_API_KEY", "OPENCODE_CUSTOM_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "vercel" => &["AI_GATEWAY_API_KEY"],
@@ -571,17 +591,31 @@ pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
             "https://generativelanguage.googleapis.com/v1beta",
             "GEMINI_API_KEY",
         ),
-        "anthropic" | "claude" => ("anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
-        "openai" | "openai-responses" => {
-            ("openai-responses", "https://api.openai.com/v1", "OPENAI_API_KEY")
-        }
-        "openai-realtime" | "realtime" => {
-            ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY")
-        }
+        "anthropic" | "claude" => (
+            "anthropic",
+            "https://api.anthropic.com/v1",
+            "ANTHROPIC_API_KEY",
+        ),
+        "openai" | "openai-responses" => (
+            "openai-responses",
+            "https://api.openai.com/v1",
+            "OPENAI_API_KEY",
+        ),
+        "openai-realtime" | "realtime" => ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
         "openrouter" => (
             "openai-compatible",
             "https://openrouter.ai/api/v1",
             "OPENROUTER_API_KEY",
+        ),
+        "opencode" => (
+            "openai-compatible",
+            "https://opencode.ai/zen/v1",
+            "OPENCODE_API_KEY",
+        ),
+        "opencode-go" => (
+            "openai-compatible",
+            "https://opencode.ai/zen/go/v1",
+            "OPENCODE_API_KEY",
         ),
         "groq" => (
             "openai-compatible",
@@ -616,7 +650,11 @@ pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
         "jan" => ("openai-compatible", "http://127.0.0.1:1337/v1", ""),
         "gpt4all" => ("openai-compatible", "http://127.0.0.1:4891/v1", ""),
         "koboldcpp" => ("openai-compatible", "http://127.0.0.1:5001/v1", ""),
-        "anythingllm" => ("openai-compatible", "http://127.0.0.1:3001/api/v1/openai", ""),
+        "anythingllm" => (
+            "openai-compatible",
+            "http://127.0.0.1:3001/api/v1/openai",
+            "",
+        ),
         "foundry-local" => ("openai-compatible", "http://127.0.0.1:5272/v1", ""),
         "vllm" => ("openai-compatible", "http://127.0.0.1:8000/v1", ""),
         "llama-cpp" => ("openai-compatible", "http://127.0.0.1:8080/v1", ""),
@@ -711,8 +749,14 @@ planner = "llama-cpp:qwen2.5-vl-7b""#,
         assert!(builtin_provider("nope").is_none());
         assert_eq!(builtin_provider("claude").unwrap().kind, "anthropic");
         assert_eq!(builtin_provider("google").unwrap().kind, "gemini");
-        assert_eq!(builtin_provider("gemini-computer-use").unwrap().kind, "gemini-computer-use");
-        assert_eq!(builtin_provider("openai-responses").unwrap().kind, "openai-responses");
+        assert_eq!(
+            builtin_provider("gemini-computer-use").unwrap().kind,
+            "gemini-computer-use"
+        );
+        assert_eq!(
+            builtin_provider("openai-responses").unwrap().kind,
+            "openai-responses"
+        );
         assert_eq!(builtin_provider("codex").unwrap().kind, "chatgpt");
         assert_eq!(builtin_provider("qwen-live").unwrap().kind, "qwen-live");
     }
