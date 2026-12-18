@@ -154,7 +154,12 @@ mod orb_tests {
 
     #[test]
     fn orb_serializes_and_roundtrips() {
-        let item = InkItem::Orb { x: 10.0, y: 20.0, r: 6.0, state: CompanionState::Working };
+        let item = InkItem::Orb {
+            x: 10.0,
+            y: 20.0,
+            r: 6.0,
+            state: CompanionState::Working,
+        };
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains("\"kind\":\"orb\""));
         assert!(json.contains("\"state\":\"working\""));

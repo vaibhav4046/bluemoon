@@ -91,7 +91,9 @@ fn gemini_live_websocket_roundtrip() {
     client.send_audio(&[0u8; 32], 16000).unwrap();
 
     let ev1 = client.next_event().unwrap();
-    assert!(matches!(ev1, LiveEvent::ToolCall { ref call_id, ref name, .. } if call_id == "gc-1" && name == "act"));
+    assert!(
+        matches!(ev1, LiveEvent::ToolCall { ref call_id, ref name, .. } if call_id == "gc-1" && name == "act")
+    );
     let ev2 = client.next_event().unwrap();
     assert_eq!(
         ev2,
@@ -123,27 +125,31 @@ fn openai_realtime_websocket_roundtrip_and_image_budget() {
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut auth = None;
-            let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
-                auth = req
-                    .headers()
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                Ok(resp)
-            })
-            .await
-            .unwrap();
+            let mut ws =
+                tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
+                    auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    Ok(resp)
+                })
+                .await
+                .unwrap();
             assert_eq!(auth.as_deref(), Some("Bearer test-openai-key"));
 
             // session.update
-            let upd: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let upd: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(upd["type"], "session.update");
 
             // 3 frames -> triggers delete of img_000001
             let mut deleted_ids = Vec::new();
             let mut seen_images = 0usize;
             while seen_images < 3 || deleted_ids.is_empty() {
-                let msg: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                let msg: Value =
+                    serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap())
+                        .unwrap();
                 match msg["type"].as_str().unwrap() {
                     "conversation.item.create" => seen_images += 1,
                     "conversation.item.delete" => {
@@ -176,10 +182,12 @@ fn openai_realtime_websocket_roundtrip_and_image_budget() {
             .await
             .unwrap();
 
-            let out_item: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let out_item: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(out_item["type"], "conversation.item.create");
             assert_eq!(out_item["item"]["call_id"], "oa-1");
-            let resp_create: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let resp_create: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(resp_create["type"], "response.create");
 
             ws.send(Message::text(json!({"type":"response.done"}).to_string()))
@@ -234,11 +242,14 @@ fn qwen_omni_websocket_roundtrip_and_audio_out() {
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let upd: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let upd: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(upd["type"], "session.update");
-            let img: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let img: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(img["type"], "input_image_buffer.append");
-            let aud: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            let aud: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(aud["type"], "input_audio_buffer.append");
             let b64 = base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4]);
             ws.send(Message::text(
@@ -246,9 +257,11 @@ fn qwen_omni_websocket_roundtrip_and_audio_out() {
             ))
             .await
             .unwrap();
-            ws.send(Message::text(json!({ "type": "response.done" }).to_string()))
-                .await
-                .unwrap();
+            ws.send(Message::text(
+                json!({ "type": "response.done" }).to_string(),
+            ))
+            .await
+            .unwrap();
             let _ = ws.close(None).await;
         });
         addr

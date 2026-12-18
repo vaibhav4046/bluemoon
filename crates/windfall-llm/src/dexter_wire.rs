@@ -452,7 +452,11 @@ pub fn encode_session(kind: &str, session_id: &str) -> Result<Vec<u8>, WireError
     ]))
 }
 
-pub fn encode_instruction(session_id: &str, text: &str, frame_id: i64) -> Result<Vec<u8>, WireError> {
+pub fn encode_instruction(
+    session_id: &str,
+    text: &str,
+    frame_id: i64,
+) -> Result<Vec<u8>, WireError> {
     if !valid_session_id(session_id) || text.trim().is_empty() {
         return Err(WireError("blank instruction or bad session id".into()));
     }
@@ -580,7 +584,10 @@ pub fn decode_server_msg(data: &[u8]) -> Result<ServerMsg, WireError> {
                 scroll_threshold: req_f64(play, "scroll_threshold")?,
                 scroll_gain: req_f64(play, "scroll_gain")?,
                 combine: req_str(combine, "name")?,
-                model: map.get("model").and_then(MsgVal::as_str).map(str::to_string),
+                model: map
+                    .get("model")
+                    .and_then(MsgVal::as_str)
+                    .map(str::to_string),
             }))
         }
         "view_set" => {
@@ -636,7 +643,9 @@ pub fn decode_server_msg(data: &[u8]) -> Result<ServerMsg, WireError> {
             let first_frame_id = req_i64(map, "first_frame_id", 0, 1 << 50)?;
             let read_frame_id = req_i64(map, "read_frame_id", -1, 1 << 50)?;
             if first_frame_id <= read_frame_id {
-                return Err(WireError("first_frame_id must be after read_frame_id".into()));
+                return Err(WireError(
+                    "first_frame_id must be after read_frame_id".into(),
+                ));
             }
             Ok(ServerMsg::Actions(Actions {
                 session_id: req_sid(map)?,
@@ -688,7 +697,10 @@ mod tests {
             ),
             (
                 "combine",
-                MsgVal::Map(BTreeMap::from([("name".into(), MsgVal::Str("play_steps".into()))])),
+                MsgVal::Map(BTreeMap::from([(
+                    "name".into(),
+                    MsgVal::Str("play_steps".into()),
+                )])),
             ),
         ]);
         match decode_server_msg(&server_cfg).unwrap() {

@@ -147,27 +147,39 @@ pub fn action_to_lines(
     match action.as_str() {
         "click" | "click_at" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("click {x} {y}")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "double_click" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("double {x} {y}")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "triple_click" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("click {x} {y} left x3")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "right_click" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("click {x} {y} right")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "middle_click" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("click {x} {y} middle")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "move" | "hover_at" => match extract_xy(args, width, height, "x", "y") {
             Some((x, y)) => vec![format!("move {x} {y}")],
-            None => vec![format_say(&format!("Unsupported Gemini action {action}: missing x/y"))],
+            None => vec![format_say(&format!(
+                "Unsupported Gemini action {action}: missing x/y"
+            ))],
         },
         "drag_and_drop" => {
             let start = extract_xy(args, width, height, "start_x", "start_y")
@@ -176,7 +188,9 @@ pub fn action_to_lines(
                 .or_else(|| extract_xy(args, width, height, "destination_x", "destination_y"));
             match (start, end) {
                 (Some((sx, sy)), Some((ex, ey))) => vec![format!("drag {sx} {sy} {ex} {ey}")],
-                _ => vec![format_say("Unsupported Gemini action drag_and_drop: missing coordinates")],
+                _ => vec![format_say(
+                    "Unsupported Gemini action drag_and_drop: missing coordinates",
+                )],
             }
         }
         "scroll" | "scroll_at" | "scroll_document" => {
@@ -234,9 +248,15 @@ pub fn action_to_lines(
                 out
             }
         }
-        "press_key" => match args.get("key").and_then(Value::as_str).and_then(normalize_gemini_key) {
+        "press_key" => match args
+            .get("key")
+            .and_then(Value::as_str)
+            .and_then(normalize_gemini_key)
+        {
             Some(k) => vec![format!("press {k}")],
-            None => vec![format_say("Unsupported Gemini action press_key: unknown key")],
+            None => vec![format_say(
+                "Unsupported Gemini action press_key: unknown key",
+            )],
         },
         "hotkey" | "key_combination" => {
             let parts: Vec<String> = match args.get("keys") {
@@ -265,11 +285,21 @@ pub fn action_to_lines(
             }
             vec![format!("press {}", norm.join("+"))]
         }
-        "key_down" => match args.get("key").and_then(Value::as_str).and_then(normalize_gemini_key) {
+        "key_down" => match args
+            .get("key")
+            .and_then(Value::as_str)
+            .and_then(normalize_gemini_key)
+        {
             Some(k) => vec![format!("hold {k}")],
-            None => vec![format_say("Unsupported Gemini action key_down: unknown key")],
+            None => vec![format_say(
+                "Unsupported Gemini action key_down: unknown key",
+            )],
         },
-        "key_up" => match args.get("key").and_then(Value::as_str).and_then(normalize_gemini_key) {
+        "key_up" => match args
+            .get("key")
+            .and_then(Value::as_str)
+            .and_then(normalize_gemini_key)
+        {
             Some(k) => vec![format!("release {k}")],
             None => vec![format_say("Unsupported Gemini action key_up: unknown key")],
         },
@@ -389,7 +419,9 @@ impl ModelProvider for GeminiComputerUse {
             }
             let (raw_tx, mut raw_rx) = mpsc::channel::<Result<String, ProviderError>>(64);
             // Pass full JSON payloads through `Some(s.to_string())` and parse with frame size.
-            let stream_task = tokio::spawn(crate::http::http_stream(req, raw_tx, |s| Some(s.to_string())));
+            let stream_task = tokio::spawn(crate::http::http_stream(req, raw_tx, |s| {
+                Some(s.to_string())
+            }));
             while let Some(item) = raw_rx.recv().await {
                 match item {
                     Ok(raw) => {
@@ -480,6 +512,9 @@ mod tests {
             }]
         })
         .to_string();
-        assert_eq!(extract_lines(&payload, 800, 600).unwrap(), "click 200 300\n");
+        assert_eq!(
+            extract_lines(&payload, 800, 600).unwrap(),
+            "click 200 300\n"
+        );
     }
 }

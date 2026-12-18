@@ -113,7 +113,8 @@ pub fn resample_pcm16(pcm16le: &[u8], from_rate: u32, to_rate: u32) -> Vec<u8> {
     if samples.is_empty() {
         return Vec::new();
     }
-    let out_len = ((samples.len() as u64 * u64::from(to_rate)) / u64::from(from_rate)).max(1) as usize;
+    let out_len =
+        ((samples.len() as u64 * u64::from(to_rate)) / u64::from(from_rate)).max(1) as usize;
     let ratio = (samples.len() - 1) as f64 / (out_len.saturating_sub(1).max(1)) as f64;
     let mut out = Vec::with_capacity(out_len * 2);
     for i in 0..out_len {
@@ -156,7 +157,10 @@ pub enum LiveEvent {
 pub(crate) enum OutboundMsg {
     Text(String),
     Frame(Vec<u8>),
-    Audio { pcm16le: Vec<u8>, sample_rate: u32 },
+    Audio {
+        pcm16le: Vec<u8>,
+        sample_rate: u32,
+    },
     ToolResult {
         call_id: String,
         name: String,
@@ -453,8 +457,14 @@ mod tests {
             LiveEvent::TurnComplete,
         ]);
         assert_eq!(live.name(), "fake:live");
-        assert!(matches!(live.next_event(), Some(LiveEvent::TranscriptIn { .. })));
-        assert!(matches!(live.next_event(), Some(LiveEvent::ToolCall { .. })));
+        assert!(matches!(
+            live.next_event(),
+            Some(LiveEvent::TranscriptIn { .. })
+        ));
+        assert!(matches!(
+            live.next_event(),
+            Some(LiveEvent::ToolCall { .. })
+        ));
         assert!(matches!(live.next_event(), Some(LiveEvent::TurnComplete)));
         assert_eq!(live.next_event(), None);
     }

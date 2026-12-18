@@ -72,7 +72,9 @@ fn parse_provider_spec(spec: &str) -> Result<ModelRef, ProviderError> {
     let trimmed = spec.trim();
     if let Some((p, m)) = trimmed.split_once(':') {
         if p.is_empty() {
-            return Err(ProviderError::Protocol(format!("expected provider:model, got {spec:?}")));
+            return Err(ProviderError::Protocol(format!(
+                "expected provider:model, got {spec:?}"
+            )));
         }
         if m.is_empty() && !matches!(p, "chatgpt" | "codex" | "fake" | "mock") {
             return Err(ProviderError::Protocol(format!(
@@ -195,7 +197,9 @@ pub fn resolve_decider(
         return Ok(Box::new(crate::decide::LocalDecider));
     }
     if lc == "fake" || lc.starts_with("fake:") {
-        return Ok(Box::new(crate::decide::FakeDecider::with_answers(Vec::new())));
+        return Ok(Box::new(crate::decide::FakeDecider::with_answers(
+            Vec::new(),
+        )));
     }
     if let Some(rest) = trimmed.strip_prefix("structured:") {
         return Ok(Box::new(crate::decide::StructuredDecider::new(resolve(
@@ -251,25 +255,17 @@ pub fn resolve_live(
         return Ok(Box::new(backend));
     }
     if p.kind == "gemini" || m.provider == "gemini-live" {
-        let backend = GeminiLiveBackend::connect(
-            &m.model,
-            &p.base_url,
-            key,
-            system_instruction,
-            tools,
-        )?;
+        let backend =
+            GeminiLiveBackend::connect(&m.model, &p.base_url, key, system_instruction, tools)?;
         return Ok(Box::new(backend));
     }
-    if matches!(p.kind.as_str(), "openai" | "openai-responses" | "openai-compatible")
-        || matches!(m.provider.as_str(), "openai-realtime" | "realtime")
+    if matches!(
+        p.kind.as_str(),
+        "openai" | "openai-responses" | "openai-compatible"
+    ) || matches!(m.provider.as_str(), "openai-realtime" | "realtime")
     {
-        let backend = OpenAiRealtimeBackend::connect(
-            &m.model,
-            &p.base_url,
-            key,
-            system_instruction,
-            tools,
-        )?;
+        let backend =
+            OpenAiRealtimeBackend::connect(&m.model, &p.base_url, key, system_instruction, tools)?;
         return Ok(Box::new(backend));
     }
     Err(ProviderError::Protocol(format!(
@@ -363,7 +359,12 @@ mod tests {
             "WINDFALL_UNIT_MISSING_GEMINI_KEY",
         );
         // key_for errors before any WebSocket connect is attempted.
-        match resolve_live("unit-missing-gemini-live:gemini-2.5-flash", &cfg, "sys", &[]) {
+        match resolve_live(
+            "unit-missing-gemini-live:gemini-2.5-flash",
+            &cfg,
+            "sys",
+            &[],
+        ) {
             Err(ProviderError::KeyMissing(k)) => {
                 assert_eq!(k, "WINDFALL_UNIT_MISSING_GEMINI_KEY")
             }

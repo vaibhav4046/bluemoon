@@ -4,7 +4,9 @@
 //! and `input_image` parts, and streams `response.output_text.delta` events.
 
 use crate::http::http_stream;
-use crate::provider::{ChatRequest, ImageAttachment, ItemStream, ModelProvider, ProviderError, Role};
+use crate::provider::{
+    ChatRequest, ImageAttachment, ItemStream, ModelProvider, ProviderError, Role,
+};
 use futures_util::stream;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;

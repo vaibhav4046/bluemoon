@@ -197,7 +197,10 @@ impl Lane {
                 self.cursor = Some((x, y));
             }
         }
-        if !matches!(g.kind, GestureKind::Move | GestureKind::Hold | GestureKind::Release) {
+        if !matches!(
+            g.kind,
+            GestureKind::Move | GestureKind::Hold | GestureKind::Release
+        ) {
             self.cursor = Some((x, y));
         }
         self.sent.extend(out.clone());

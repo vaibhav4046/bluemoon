@@ -297,9 +297,7 @@ const WM_WINDFALL_INK: u32 = 0x8001;
 mod win {
     use super::*;
     use crate::motion::{OrbAnimator, OrbFrame, Rgb};
-    use crate::widgets::{
-        hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, StatusPill,
-    };
+    use crate::widgets::{hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, StatusPill};
     use parking_lot::Mutex as PlMutex;
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
@@ -313,8 +311,8 @@ mod win {
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Brush, ID2D1Factory, ID2D1Geometry, ID2D1HwndRenderTarget,
         ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -326,11 +324,11 @@ mod win {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, KillTimer,
-        LoadCursorW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, ShowWindow,
-        TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, LWA_COLORKEY, MSG,
-        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
-        WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        LoadCursorW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
+        SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+        CW_USEDEFAULT, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
+        WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     /// Token colors shared with `ui/tokens.css` (Canopy / Skydive dark tokens).
@@ -373,12 +371,7 @@ mod win {
     }
 
     fn now_ms() -> u64 {
-        SHARED.with(|s| {
-            s.borrow()
-                .as_ref()
-                .map(|sh| sh.elapsed_ms())
-                .unwrap_or(0)
-        })
+        SHARED.with(|s| s.borrow().as_ref().map(|sh| sh.elapsed_ms()).unwrap_or(0))
     }
 
     pub(super) fn window_thread(
@@ -667,7 +660,9 @@ mod win {
                         if let Some(pill) = m.pill.as_mut() {
                             if pill.hit(x, y, w) {
                                 let r = pill.rect(w);
-                                if let Some(flag) = stop_flag.filter(|_| x >= (r.x + r.width - 26) as f32) {
+                                if let Some(flag) =
+                                    stop_flag.filter(|_| x >= (r.x + r.width - 26) as f32)
+                                {
                                     flag.store(true, Ordering::SeqCst);
                                     pill.state = CompanionState::Paused;
                                     pill.detail = "Stopped".into();
@@ -730,10 +725,7 @@ mod win {
         d2d_color(hex, alpha)
     }
 
-    unsafe fn brush(
-        rt: &ID2D1RenderTarget,
-        c: D2D1_COLOR_F,
-    ) -> Option<ID2D1SolidColorBrush> {
+    unsafe fn brush(rt: &ID2D1RenderTarget, c: D2D1_COLOR_F) -> Option<ID2D1SolidColorBrush> {
         rt.CreateSolidColorBrush(&c, None).ok()
     }
 
@@ -964,8 +956,7 @@ mod win {
                 let segments = 18;
                 let mut prev: Option<D2D1_POINT_2F> = None;
                 for i in 0..=segments {
-                    let a = frame.arc_angle
-                        + frame.arc_sweep * i as f32 / segments as f32;
+                    let a = frame.arc_angle + frame.arc_sweep * i as f32 / segments as f32;
                     let p = D2D1_POINT_2F {
                         x: cx + ar * a.cos(),
                         y: cy + ar * a.sin(),
@@ -1037,15 +1028,27 @@ mod win {
             match orb {
                 CompanionState::Paused => {
                     rt.DrawLine(
-                        D2D1_POINT_2F { x: cx - 2.4, y: cy - 3.6 },
-                        D2D1_POINT_2F { x: cx - 2.4, y: cy + 3.6 },
+                        D2D1_POINT_2F {
+                            x: cx - 2.4,
+                            y: cy - 3.6,
+                        },
+                        D2D1_POINT_2F {
+                            x: cx - 2.4,
+                            y: cy + 3.6,
+                        },
                         &g,
                         2.0,
                         None,
                     );
                     rt.DrawLine(
-                        D2D1_POINT_2F { x: cx + 2.4, y: cy - 3.6 },
-                        D2D1_POINT_2F { x: cx + 2.4, y: cy + 3.6 },
+                        D2D1_POINT_2F {
+                            x: cx + 2.4,
+                            y: cy - 3.6,
+                        },
+                        D2D1_POINT_2F {
+                            x: cx + 2.4,
+                            y: cy + 3.6,
+                        },
                         &g,
                         2.0,
                         None,
@@ -1070,15 +1073,27 @@ mod win {
                 }
                 CompanionState::Done => {
                     rt.DrawLine(
-                        D2D1_POINT_2F { x: cx - 3.8, y: cy + 0.4 },
-                        D2D1_POINT_2F { x: cx - 1.0, y: cy + 3.2 },
+                        D2D1_POINT_2F {
+                            x: cx - 3.8,
+                            y: cy + 0.4,
+                        },
+                        D2D1_POINT_2F {
+                            x: cx - 1.0,
+                            y: cy + 3.2,
+                        },
                         &g,
                         2.0,
                         None,
                     );
                     rt.DrawLine(
-                        D2D1_POINT_2F { x: cx - 1.0, y: cy + 3.2 },
-                        D2D1_POINT_2F { x: cx + 4.2, y: cy - 2.8 },
+                        D2D1_POINT_2F {
+                            x: cx - 1.0,
+                            y: cy + 3.2,
+                        },
+                        D2D1_POINT_2F {
+                            x: cx + 4.2,
+                            y: cy - 2.8,
+                        },
                         &g,
                         2.0,
                         None,
@@ -1189,7 +1204,10 @@ mod win {
         if let Some(b) = brush(rt, color(pill.state.color(), 1.0)) {
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
-                    point: D2D1_POINT_2F { x: x + 18.0, y: y + 22.0 },
+                    point: D2D1_POINT_2F {
+                        x: x + 18.0,
+                        y: y + 22.0,
+                    },
                     radiusX: 4.5,
                     radiusY: 4.5,
                 },
@@ -1231,9 +1249,15 @@ mod win {
                 let cx = x + w - if has_stop { 38.0 } else { 20.0 };
                 let cy = y + 22.0;
                 let dir = if pill.expanded { 3.0 } else { -3.0 };
-                let p1 = D2D1_POINT_2F { x: cx - 4.0, y: cy - dir };
+                let p1 = D2D1_POINT_2F {
+                    x: cx - 4.0,
+                    y: cy - dir,
+                };
                 let p2 = D2D1_POINT_2F { x: cx, y: cy + dir };
-                let p3 = D2D1_POINT_2F { x: cx + 4.0, y: cy - dir };
+                let p3 = D2D1_POINT_2F {
+                    x: cx + 4.0,
+                    y: cy - dir,
+                };
                 rt.DrawLine(p1, p2, &b, 1.6, None);
                 rt.DrawLine(p2, p3, &b, 1.6, None);
             }
@@ -1304,7 +1328,10 @@ mod win {
         let pad = 20.0f32;
         // Circular Hold-Amber countdown ring on top-right of the modal header.
         let total_s = timeout.as_secs_f32().max(0.1);
-        let rem_s = timeout.saturating_sub(started.elapsed()).as_secs_f32().max(0.0);
+        let rem_s = timeout
+            .saturating_sub(started.elapsed())
+            .as_secs_f32()
+            .max(0.0);
         let frac = (rem_s / total_s).clamp(0.0, 1.0);
         let secs_ceil = rem_s.ceil() as u64;
         let ring_cx = x + w - pad - 14.0;
@@ -1313,7 +1340,10 @@ mod win {
         if let Some(track) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
             rt.DrawEllipse(
                 &D2D1_ELLIPSE {
-                    point: D2D1_POINT_2F { x: ring_cx, y: ring_cy },
+                    point: D2D1_POINT_2F {
+                        x: ring_cx,
+                        y: ring_cy,
+                    },
                     radiusX: ring_r,
                     radiusY: ring_r,
                 },
@@ -1670,7 +1700,10 @@ mod tests {
         while !overlay.pill_expanded() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(overlay.pill_expanded(), "clicking the pill expands its detail");
+        assert!(
+            overlay.pill_expanded(),
+            "clicking the pill expands its detail"
+        );
         post_click(&overlay, p.0, p.1);
         let deadline = Instant::now() + Duration::from_secs(2);
         while overlay.pill_expanded() && Instant::now() < deadline {
@@ -1689,7 +1722,10 @@ mod tests {
         // Confirm click.
         let answer = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
-                overlay.ask_modal(ModalRequest::new("format disk", "irreversible"), Duration::from_secs(5))
+                overlay.ask_modal(
+                    ModalRequest::new("format disk", "irreversible"),
+                    Duration::from_secs(5),
+                )
             });
             let deadline = Instant::now() + Duration::from_secs(2);
             while !overlay.modal_visible() && Instant::now() < deadline {
@@ -1708,7 +1744,10 @@ mod tests {
         // Cancel click.
         let answer = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
-                overlay.ask_modal(ModalRequest::new("delete folder", "cannot be undone"), Duration::from_secs(5))
+                overlay.ask_modal(
+                    ModalRequest::new("delete folder", "cannot be undone"),
+                    Duration::from_secs(5),
+                )
             });
             let deadline = Instant::now() + Duration::from_secs(2);
             while !overlay.modal_visible() && Instant::now() < deadline {
@@ -1734,7 +1773,10 @@ mod tests {
         let inside = (layout.card.x as f32 + 30.0, layout.card.y as f32 + 30.0);
         let answer = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
-                overlay.ask_modal(ModalRequest::new("rm -rf build", "recursive delete"), Duration::from_millis(350))
+                overlay.ask_modal(
+                    ModalRequest::new("rm -rf build", "recursive delete"),
+                    Duration::from_millis(350),
+                )
             });
             let deadline = Instant::now() + Duration::from_secs(2);
             while !overlay.modal_visible() && Instant::now() < deadline {

@@ -175,7 +175,8 @@ impl OrbAnimator {
 
         let p = self.transition_t(now_ms);
         let elapsed = now_ms.saturating_sub(self.started_ms);
-        let mut frame = OrbFrame::settled(self.state, self.from.lerp(target, ease_out_cubic(p)), true);
+        let mut frame =
+            OrbFrame::settled(self.state, self.from.lerp(target, ease_out_cubic(p)), true);
 
         // Pop the disc while the colors cross-fade.
         frame.radius_scale = 1.0 + 0.20 * (std::f32::consts::PI * p).sin();
@@ -212,8 +213,7 @@ impl OrbAnimator {
                 if elapsed < SHAKE_MS {
                     let q = elapsed as f32 / SHAKE_MS as f32;
                     let decay = 1.0 - q;
-                    frame.offset_x =
-                        (q * std::f32::consts::TAU * 3.0).sin() * 6.0 * decay;
+                    frame.offset_x = (q * std::f32::consts::TAU * 3.0).sin() * 6.0 * decay;
                     frame.ring_radius = 5.0 + 4.0 * q;
                     frame.ring_alpha = 0.35 + 0.40 * decay;
                 }
@@ -386,7 +386,10 @@ mod tests {
         anim.set_state(CompanionState::Error, 1000);
         // Sample after the color transition, while the shake decay is active.
         let early = anim.frame(1000 + 40, true);
-        assert!(early.offset_x.abs() > 0.5, "shake should move the orb early");
+        assert!(
+            early.offset_x.abs() > 0.5,
+            "shake should move the orb early"
+        );
         let after = anim.frame(1000 + SHAKE_MS + 10, true);
         assert_eq!(after.offset_x, 0.0);
         assert_eq!(after.offset_y, 0.0);

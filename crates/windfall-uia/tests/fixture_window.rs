@@ -11,11 +11,11 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HMENU,
-    HWND_BOTTOM, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
+    RegisterClassW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, HMENU, HWND_BOTTOM,
+    MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 static CLICKED: AtomicBool = AtomicBool::new(false);
@@ -178,9 +178,10 @@ fn uia_presses_the_fixture_button_without_moving_the_cursor() {
         };
         let at_press = at_press.expect("handler recorded the cursor");
         assert!(
-            !button
-                .rect
-                .contains(windfall_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1))),
+            !button.rect.contains(windfall_core::types::Point::new(
+                f64::from(at_press.0),
+                f64::from(at_press.1)
+            )),
             "cursor {at_press:?} was over the button {:?}: the press came from the pointer",
             button.rect
         );

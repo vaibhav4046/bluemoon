@@ -13,7 +13,10 @@ pub mod wav;
 pub use audio_out::AudioPlayer;
 pub use mic::{devices, resample, MicCapture};
 pub use native_stt::{recognizer_available, WindowsNativeStt};
-pub use stt::{clean_transcript, normalize_language, probe_local, resolve_stt, DeepSeekStt, GeminiStt, MockStt, OpenAiCompatStt, SttError, SttProvider};
+pub use stt::{
+    clean_transcript, normalize_language, probe_local, resolve_stt, DeepSeekStt, GeminiStt,
+    MockStt, OpenAiCompatStt, SttError, SttProvider,
+};
 pub use tts::{list_voices, Speaker, WindowsTts};
 pub use vad::{EnergyVad, VadEvent};
 pub use wav::{read_wav, read_wav_bytes, write_wav, write_wav_bytes, WavError};

@@ -55,8 +55,12 @@ impl Catalog {
 fn parse_openrouter(entry: &Value) -> Option<CatalogModel> {
     let id = entry.get("id")?.as_str()?.to_string();
     let arch = entry.get("architecture");
-    let inputs = arch.and_then(|a| a.get("input_modalities")).and_then(Value::as_array);
-    let outputs = arch.and_then(|a| a.get("output_modalities")).and_then(Value::as_array);
+    let inputs = arch
+        .and_then(|a| a.get("input_modalities"))
+        .and_then(Value::as_array);
+    let outputs = arch
+        .and_then(|a| a.get("output_modalities"))
+        .and_then(Value::as_array);
     if let Some(outs) = outputs {
         if !outs.iter().any(|v| v.as_str() == Some("text")) {
             return None;
@@ -87,7 +91,12 @@ fn parse_openrouter(entry: &Value) -> Option<CatalogModel> {
 }
 
 fn parse_vercel(entry: &Value) -> Option<CatalogModel> {
-    if entry.get("type").and_then(Value::as_str).unwrap_or("language") != "language" {
+    if entry
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("language")
+        != "language"
+    {
         return None;
     }
     let id = entry.get("id")?.as_str()?.to_string();
@@ -160,7 +169,9 @@ pub fn cache_path(vendor: &str) -> PathBuf {
     let root = dirs::data_local_dir()
         .or_else(dirs::data_dir)
         .unwrap_or_else(std::env::temp_dir);
-    root.join("windfall").join("catalog").join(format!("{vendor}.json"))
+    root.join("windfall")
+        .join("catalog")
+        .join(format!("{vendor}.json"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -219,7 +230,10 @@ async fn fetch_json_async(url: &str) -> Result<Value, String> {
     }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() > MAX_BYTES {
-        return Err(format!("catalog larger than {} MB", MAX_BYTES / (1024 * 1024)));
+        return Err(format!(
+            "catalog larger than {} MB",
+            MAX_BYTES / (1024 * 1024)
+        ));
     }
     serde_json::from_slice(&bytes).map_err(|_| "catalog response is not JSON".to_string())
 }
@@ -376,7 +390,10 @@ mod tests {
                 "context_length": 1000000
             }]
         });
-        let fresh = load_with_path("openrouter", "http://127.0.0.1/models", &tmp, true, |_| Ok(sample)).unwrap();
+        let fresh = load_with_path("openrouter", "http://127.0.0.1/models", &tmp, true, |_| {
+            Ok(sample)
+        })
+        .unwrap();
         assert_eq!(fresh.source, "network");
         assert_eq!(fresh.models.len(), 1);
 

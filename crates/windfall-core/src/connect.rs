@@ -107,23 +107,29 @@ fn client_specs() -> Vec<ClientSpec> {
             display_name: "Antigravity",
             root_key: "mcpServers",
             opencode_format: false,
-            config_path: home
-                .as_ref()
-                .map(|h| h.join(".gemini").join("antigravity").join("mcp_config.json")),
+            config_path: home.as_ref().map(|h| {
+                h.join(".gemini")
+                    .join("antigravity")
+                    .join("mcp_config.json")
+            }),
         },
         ClientSpec {
             id: "gemini-cli",
             display_name: "Gemini CLI",
             root_key: "mcpServers",
             opencode_format: false,
-            config_path: home.as_ref().map(|h| h.join(".gemini").join("settings.json")),
+            config_path: home
+                .as_ref()
+                .map(|h| h.join(".gemini").join("settings.json")),
         },
         ClientSpec {
             id: "vscode",
             display_name: "VS Code",
             root_key: "servers",
             opencode_format: false,
-            config_path: appdata.as_ref().map(|d| d.join("Code").join("User").join("mcp.json")),
+            config_path: appdata
+                .as_ref()
+                .map(|d| d.join("Code").join("User").join("mcp.json")),
         },
         ClientSpec {
             id: "opencode",
@@ -217,13 +223,9 @@ pub fn connect_client_at(
     };
 
     let servers_val = obj.entry(root_key.to_string()).or_insert_with(|| json!({}));
-    let servers = servers_val.as_object_mut().ok_or_else(|| {
-        format!(
-            "{} -> {:?} must be a JSON object",
-            path.display(),
-            root_key
-        )
-    })?;
+    let servers = servers_val
+        .as_object_mut()
+        .ok_or_else(|| format!("{} -> {:?} must be a JSON object", path.display(), root_key))?;
     let already_same = servers.get("windfall") == Some(&entry);
     if !already_same {
         servers.insert("windfall".to_string(), entry);
@@ -252,8 +254,7 @@ pub fn connect_client_at(
     let tmp = path.with_extension("windfall.tmp");
     std::fs::write(&tmp, rendered.as_bytes())
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
 
     Ok(ConnectOutcome {
         client: client_id.into(),
@@ -307,15 +308,69 @@ pub(crate) fn tcp_open(port: u16) -> bool {
 /// Probe well-known local AI inference servers on loopback in parallel.
 pub fn discover_local_servers() -> Vec<LocalServerInfo> {
     let candidates: [(&str, &str, u16, &str, &str); 9] = [
-        ("ollama", "Ollama", 11434, "http://127.0.0.1:11434/v1", "ollama:qwen2.5-vl"),
-        ("lmstudio", "LM Studio", 1234, "http://127.0.0.1:1234/v1", "lmstudio:local-model"),
-        ("jan", "Jan", 1337, "http://127.0.0.1:1337/v1", "jan:local-model"),
-        ("llama-cpp", "llama.cpp server", 8080, "http://127.0.0.1:8080/v1", "llama-cpp:local-model"),
-        ("vllm", "vLLM", 8000, "http://127.0.0.1:8000/v1", "vllm:local-model"),
-        ("koboldcpp", "KoboldCpp", 5001, "http://127.0.0.1:5001/v1", "koboldcpp:local-model"),
-        ("gpt4all", "GPT4All", 4891, "http://127.0.0.1:4891/v1", "gpt4all:local-model"),
-        ("foundry-local", "Microsoft Foundry Local", 5272, "http://127.0.0.1:5272/v1", "foundry-local:phi-4"),
-        ("anythingllm", "AnythingLLM", 3001, "http://127.0.0.1:3001/api/v1/openai", "anythingllm:workspace"),
+        (
+            "ollama",
+            "Ollama",
+            11434,
+            "http://127.0.0.1:11434/v1",
+            "ollama:qwen2.5-vl",
+        ),
+        (
+            "lmstudio",
+            "LM Studio",
+            1234,
+            "http://127.0.0.1:1234/v1",
+            "lmstudio:local-model",
+        ),
+        (
+            "jan",
+            "Jan",
+            1337,
+            "http://127.0.0.1:1337/v1",
+            "jan:local-model",
+        ),
+        (
+            "llama-cpp",
+            "llama.cpp server",
+            8080,
+            "http://127.0.0.1:8080/v1",
+            "llama-cpp:local-model",
+        ),
+        (
+            "vllm",
+            "vLLM",
+            8000,
+            "http://127.0.0.1:8000/v1",
+            "vllm:local-model",
+        ),
+        (
+            "koboldcpp",
+            "KoboldCpp",
+            5001,
+            "http://127.0.0.1:5001/v1",
+            "koboldcpp:local-model",
+        ),
+        (
+            "gpt4all",
+            "GPT4All",
+            4891,
+            "http://127.0.0.1:4891/v1",
+            "gpt4all:local-model",
+        ),
+        (
+            "foundry-local",
+            "Microsoft Foundry Local",
+            5272,
+            "http://127.0.0.1:5272/v1",
+            "foundry-local:phi-4",
+        ),
+        (
+            "anythingllm",
+            "AnythingLLM",
+            3001,
+            "http://127.0.0.1:3001/api/v1/openai",
+            "anythingllm:workspace",
+        ),
     ];
     let handles: Vec<_> = candidates
         .into_iter()
@@ -329,10 +384,7 @@ pub fn discover_local_servers() -> Vec<LocalServerInfo> {
             })
         })
         .collect();
-    handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .collect()
+    handles.into_iter().filter_map(|h| h.join().ok()).collect()
 }
 
 /// Check which BYOM cloud providers have a key in the environment or Credential Manager.
@@ -340,9 +392,17 @@ pub fn discover_local_servers() -> Vec<LocalServerInfo> {
 pub fn discover_cloud_providers() -> Vec<CloudProviderInfo> {
     let presets = [
         ("openai", "OPENAI_API_KEY", "openai:gpt-4o"),
-        ("anthropic", "ANTHROPIC_API_KEY", "anthropic:claude-sonnet-4-20250514"),
+        (
+            "anthropic",
+            "ANTHROPIC_API_KEY",
+            "anthropic:claude-sonnet-4-20250514",
+        ),
         ("gemini", "GEMINI_API_KEY", "gemini:gemini-2.5-flash"),
-        ("openrouter", "OPENROUTER_API_KEY", "openrouter:anthropic/claude-sonnet-4.6"),
+        (
+            "openrouter",
+            "OPENROUTER_API_KEY",
+            "openrouter:anthropic/claude-sonnet-4.6",
+        ),
         ("groq", "GROQ_API_KEY", "groq:llama-3.3-70b-versatile"),
         ("deepseek", "DEEPSEEK_API_KEY", "deepseek:deepseek-chat"),
         ("xai", "XAI_API_KEY", "xai:grok-3"),
@@ -379,12 +439,14 @@ mod tests {
         .unwrap();
         let exe = Path::new("C:\\Program Files\\Windfall\\windfall.exe");
 
-        let dry = connect_client_at("claude-desktop", &path, "mcpServers", false, exe, true).unwrap();
+        let dry =
+            connect_client_at("claude-desktop", &path, "mcpServers", false, exe, true).unwrap();
         assert!(dry.changed);
         assert!(dry.dry_run);
         assert!(!entry_is_connected(&path, "mcpServers"));
 
-        let first = connect_client_at("claude-desktop", &path, "mcpServers", false, exe, false).unwrap();
+        let first =
+            connect_client_at("claude-desktop", &path, "mcpServers", false, exe, false).unwrap();
         assert!(first.changed);
         assert!(entry_is_connected(&path, "mcpServers"));
 
@@ -393,7 +455,8 @@ mod tests {
         assert_eq!(saved["mcpServers"]["other"]["command"], "other.exe");
         assert_eq!(saved["mcpServers"]["windfall"]["args"][0], "mcp");
 
-        let second = connect_client_at("claude-desktop", &path, "mcpServers", false, exe, false).unwrap();
+        let second =
+            connect_client_at("claude-desktop", &path, "mcpServers", false, exe, false).unwrap();
         assert!(!second.changed);
     }
 

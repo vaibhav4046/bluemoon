@@ -8,8 +8,8 @@
 
 use crate::dexter_gestures::{classify, Lane};
 use crate::dexter_wire::{
-    encode_config, encode_instruction, encode_obs, encode_session, encode_view, encode_warmup,
-    decode_server_msg, Actions, Rect, ServerMsg, STATE_WIDTH,
+    decode_server_msg, encode_config, encode_instruction, encode_obs, encode_session, encode_view,
+    encode_warmup, Actions, Rect, ServerMsg, STATE_WIDTH,
 };
 use futures_util::{SinkExt, StreamExt};
 use std::collections::VecDeque;
@@ -45,7 +45,9 @@ pub struct PointResult {
 pub fn check_url(url: &str) -> Result<String, PointerError> {
     let trimmed = url.trim();
     let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err(PointerError("dexter URL must start with ws:// or wss://".into()));
+        return Err(PointerError(
+            "dexter URL must start with ws:// or wss://".into(),
+        ));
     };
     let scheme_lc = scheme.to_ascii_lowercase();
     if !matches!(scheme_lc.as_str(), "ws" | "wss") {
@@ -64,7 +66,9 @@ pub fn check_url(url: &str) -> Result<String, PointerError> {
     }
     let path_with_slash = format!("/{path_rest}");
     if path_with_slash != "/ws" {
-        return Err(PointerError("dexter-server speaks on the /ws path only".into()));
+        return Err(PointerError(
+            "dexter-server speaks on the /ws path only".into(),
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -87,7 +91,11 @@ pub fn cleartext_remote(url: &str) -> bool {
 }
 
 /// Resolve configured Dexter URL and security check from config + env.
-pub fn configured_url(pointer_spec: &str, dexter_url: &str, allow_cleartext: bool) -> Result<Option<String>, PointerError> {
+pub fn configured_url(
+    pointer_spec: &str,
+    dexter_url: &str,
+    allow_cleartext: bool,
+) -> Result<Option<String>, PointerError> {
     let env_ptr = std::env::var("WINDFALL_POINTER")
         .or_else(|_| std::env::var("FREEFALL_POINTER"))
         .unwrap_or_default();
@@ -128,7 +136,10 @@ pub fn configured_url(pointer_spec: &str, dexter_url: &str, allow_cleartext: boo
 async fn open_ws(
     url: &str,
     key: Option<&str>,
-) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, PointerError> {
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    PointerError,
+> {
     let uri: tokio_tungstenite::tungstenite::http::Uri = url
         .parse()
         .map_err(|e| PointerError(format!("invalid dexter URL: {e}")))?;
@@ -144,28 +155,42 @@ async fn open_ws(
 }
 
 async fn recv_msg(
-    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
     timeout: Duration,
 ) -> Result<ServerMsg, PointerError> {
     let frame = tokio::time::timeout(timeout, ws.next())
         .await
         .map_err(|_| PointerError("dexter-server timed out waiting for reply".into()))?;
     match frame {
-        Some(Ok(Message::Binary(b))) => decode_server_msg(&b).map_err(|e| PointerError(e.to_string())),
-        Some(Ok(Message::Close(_))) | None => Err(PointerError("dexter-server closed connection".into())),
-        Some(Ok(_)) => Err(PointerError("expected binary msgpack frame from dexter-server".into())),
+        Some(Ok(Message::Binary(b))) => {
+            decode_server_msg(&b).map_err(|e| PointerError(e.to_string()))
+        }
+        Some(Ok(Message::Close(_))) | None => {
+            Err(PointerError("dexter-server closed connection".into()))
+        }
+        Some(Ok(_)) => Err(PointerError(
+            "expected binary msgpack frame from dexter-server".into(),
+        )),
         Some(Err(e)) => Err(PointerError(format!("dexter-server read error: {e}"))),
     }
 }
 
 /// Probe a running dexter-server with one Protocol 106 handshake.
-pub async fn probe(url: &str, key: Option<&str>, timeout: Duration) -> Result<String, PointerError> {
+pub async fn probe(
+    url: &str,
+    key: Option<&str>,
+    timeout: Duration,
+) -> Result<String, PointerError> {
     let url = check_url(url)?;
     let t0 = Instant::now();
     let mut ws = open_ws(&url, key).await?;
-    ws.send(Message::Binary(encode_config(env!("CARGO_PKG_VERSION")).into()))
-        .await
-        .map_err(|e| PointerError(e.to_string()))?;
+    ws.send(Message::Binary(
+        encode_config(env!("CARGO_PKG_VERSION")).into(),
+    ))
+    .await
+    .map_err(|e| PointerError(e.to_string()))?;
     let msg = recv_msg(&mut ws, timeout).await?;
     let _ = ws.close(None).await;
     match msg {
@@ -223,10 +248,21 @@ fn prepare_jpeg(jpeg: &[u8], w: u32, h: u32, cursor: Option<(i32, i32)>) -> Vec<
     if let Ok(mut pixels) = dec.decode() {
         if let Some(info) = dec.info() {
             if info.pixel_format == jpeg_decoder::PixelFormat::RGB24 {
-                draw_virtual_cursor(&mut pixels, u32::from(info.width), u32::from(info.height), cx, cy);
+                draw_virtual_cursor(
+                    &mut pixels,
+                    u32::from(info.width),
+                    u32::from(info.height),
+                    cx,
+                    cy,
+                );
                 let mut out = Vec::new();
                 if jpeg_encoder::Encoder::new(&mut out, 55)
-                    .encode(&pixels, info.width, info.height, jpeg_encoder::ColorType::Rgb)
+                    .encode(
+                        &pixels,
+                        info.width,
+                        info.height,
+                        jpeg_encoder::ColorType::Rgb,
+                    )
                     .is_ok()
                 {
                     return out;
@@ -303,7 +339,15 @@ impl DexterPointer {
         };
 
         let run_res = self
-            .run_session(&mut ws, instruction, &first, &mut get_frame, &mut dispatch, stop_after_press, t0)
+            .run_session(
+                &mut ws,
+                instruction,
+                &first,
+                &mut get_frame,
+                &mut dispatch,
+                stop_after_press,
+                t0,
+            )
             .await;
         let _ = ws.close(None).await;
         match run_res {
@@ -321,7 +365,9 @@ impl DexterPointer {
     #[allow(clippy::too_many_arguments)]
     async fn run_session<F, D, Fut>(
         &self,
-        ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
         instruction: &str,
         first: &DexterFrame,
         get_frame: &mut F,
@@ -334,9 +380,11 @@ impl DexterPointer {
         D: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        ws.send(Message::Binary(encode_config(env!("CARGO_PKG_VERSION")).into()))
-            .await
-            .map_err(|e| PointerError(e.to_string()))?;
+        ws.send(Message::Binary(
+            encode_config(env!("CARGO_PKG_VERSION")).into(),
+        ))
+        .await
+        .map_err(|e| PointerError(e.to_string()))?;
         let ServerMsg::ServerConfig(cfg) = recv_msg(ws, OPEN_TIMEOUT).await? else {
             return Err(PointerError("expected server_config".into()));
         };
@@ -357,7 +405,10 @@ impl DexterPointer {
         ws.send(Message::Binary(encode_warmup(&first.jpeg).into()))
             .await
             .map_err(|e| PointerError(e.to_string()))?;
-        if !matches!(recv_msg(ws, Duration::from_secs(60)).await?, ServerMsg::WarmupDone) {
+        if !matches!(
+            recv_msg(ws, Duration::from_secs(60)).await?,
+            ServerMsg::WarmupDone
+        ) {
             return Err(PointerError("expected warmup_done".into()));
         }
 
@@ -369,7 +420,10 @@ impl DexterPointer {
         ))
         .await
         .map_err(|e| PointerError(e.to_string()))?;
-        if !matches!(recv_msg(ws, OPEN_TIMEOUT).await?, ServerMsg::SessionReady(_)) {
+        if !matches!(
+            recv_msg(ws, OPEN_TIMEOUT).await?,
+            ServerMsg::SessionReady(_)
+        ) {
             return Err(PointerError("expected session_ready".into()));
         }
 
@@ -403,15 +457,22 @@ impl DexterPointer {
             let st = rows_q.pop_front().unwrap_or([0.5, 0.5, 0.0, 0.0, 0.0]);
             let want_actions = rows_q.is_empty();
             ws.send(Message::Binary(
-                encode_obs(&sid, &jpeg, st, frame_id, t0.elapsed().as_secs_f64(), want_actions)
-                    .map_err(|e| PointerError(e.to_string()))?
-                    .into(),
+                encode_obs(
+                    &sid,
+                    &jpeg,
+                    st,
+                    frame_id,
+                    t0.elapsed().as_secs_f64(),
+                    want_actions,
+                )
+                .map_err(|e| PointerError(e.to_string()))?
+                .into(),
             ))
             .await
             .map_err(|e| PointerError(e.to_string()))?;
             frame_id += 1;
 
-        if want_actions {
+            if want_actions {
                 loop {
                     match recv_msg(ws, Duration::from_secs(10)).await? {
                         ServerMsg::Actions(Actions {
@@ -478,7 +539,9 @@ impl DexterPointer {
                             break;
                         }
                         ServerMsg::ObsAck { .. } | ServerMsg::Keepalive => continue,
-                        other => return Err(PointerError(format!("unexpected server msg {other:?}"))),
+                        other => {
+                            return Err(PointerError(format!("unexpected server msg {other:?}")))
+                        }
                     }
                 }
                 if status != "timeout" {
@@ -554,7 +617,13 @@ mod tests {
                             ("scroll_gain".into(), MsgVal::Float(1.0)),
                         ])),
                     ),
-                    ("combine".into(), MsgVal::Map(BTreeMap::from([("name".into(), MsgVal::Str("play_steps".into()))]))),
+                    (
+                        "combine".into(),
+                        MsgVal::Map(BTreeMap::from([(
+                            "name".into(),
+                            MsgVal::Str("play_steps".into()),
+                        )])),
+                    ),
                 ])),
                 &mut out,
             );
@@ -581,7 +650,10 @@ mod tests {
             let _warmup = ws.next().await.unwrap().unwrap();
             let mut wd = Vec::new();
             encode_val(
-                &MsgVal::Map(BTreeMap::from([("type".into(), MsgVal::Str("warmup_done".into()))])),
+                &MsgVal::Map(BTreeMap::from([(
+                    "type".into(),
+                    MsgVal::Str("warmup_done".into()),
+                )])),
                 &mut wd,
             );
             ws.send(Message::Binary(wd.into())).await.unwrap();

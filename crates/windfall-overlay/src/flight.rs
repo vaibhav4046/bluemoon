@@ -260,7 +260,7 @@ pub fn drop_outline(cx: f32, cy: f32, radius: f32, tilt_deg: f32) -> Vec<(f32, f
     let tip_dist = 13.0 * std::f32::consts::SQRT_2 * scale;
     let rot = tilt_deg.to_radians();
     let base_angle = -3.0 * std::f32::consts::FRAC_PI_4 + rot; // -135 deg
-    // Tangent offset from tip angle is acos(9 / (13*sqrt(2))) ~ 60.69 deg.
+                                                               // Tangent offset from tip angle is acos(9 / (13*sqrt(2))) ~ 60.69 deg.
     let tangent_offset = (9.0_f32 / (13.0 * std::f32::consts::SQRT_2)).acos();
 
     let mut pts = Vec::with_capacity(34);

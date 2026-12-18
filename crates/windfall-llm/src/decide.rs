@@ -168,7 +168,10 @@ pub fn parse_answers(
         let row = by_name
             .get(&q.name)
             .ok_or_else(|| format!("missing decision answer for {:?}", q.name))?;
-        let rtype = row.get("type").and_then(Value::as_str).unwrap_or(q.kind_str());
+        let rtype = row
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or(q.kind_str());
         if rtype != q.kind_str() {
             return Err(format!(
                 "refusal or wrong type for {:?}: expected {}, got {rtype}",
@@ -591,7 +594,8 @@ impl Decider for OpenAiDecider {
                 })
                 .unwrap_or_default();
             let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
-            parse_answers(questions, &raw_text, &self.name, elapsed).map_err(ProviderError::Protocol)
+            parse_answers(questions, &raw_text, &self.name, elapsed)
+                .map_err(ProviderError::Protocol)
         })
     }
 }
@@ -678,7 +682,10 @@ mod tests {
         fn name(&self) -> &str {
             "static:json"
         }
-        fn stream<'a>(&'a self, _req: ChatRequest) -> crate::provider::ItemStream<'a, Result<String, ProviderError>> {
+        fn stream<'a>(
+            &'a self,
+            _req: ChatRequest,
+        ) -> crate::provider::ItemStream<'a, Result<String, ProviderError>> {
             let s = self.0.clone();
             Box::pin(stream::iter(vec![Ok(s)]))
         }
@@ -691,7 +698,11 @@ mod tests {
             Question::score("risk", 5, "Risk 0..4"),
             Question::choice(
                 "target",
-                vec!["1. Edit 'Search'".into(), "2. Button 'Cancel'".into(), "none".into()],
+                vec![
+                    "1. Edit 'Search'".into(),
+                    "2. Button 'Cancel'".into(),
+                    "none".into(),
+                ],
                 "Which element?",
             ),
             Question::predicate("addressed_to_agent", "For me?"),
@@ -712,7 +723,12 @@ mod tests {
                 .into(),
         )));
         let res = ok
-            .decide(&[Question::predicate("step_done", "Done?")], "check", &[], None)
+            .decide(
+                &[Question::predicate("step_done", "Done?")],
+                "check",
+                &[],
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(res[0].probability, Some(0.92));
@@ -722,7 +738,12 @@ mod tests {
                 .into(),
         )));
         assert!(bad
-            .decide(&[Question::predicate("step_done", "Done?")], "check", &[], None)
+            .decide(
+                &[Question::predicate("step_done", "Done?")],
+                "check",
+                &[],
+                None
+            )
             .await
             .is_err());
     }

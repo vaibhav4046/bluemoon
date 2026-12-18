@@ -148,9 +148,9 @@ fn score_element(content_words: &[String], role_words: &[String], e: &UiaElement
             .iter()
             .filter(|w| {
                 cw.contains(*w)
-                    || cw
-                        .iter()
-                        .any(|x| x.len() > 2 && (x.starts_with(w.as_str()) || w.starts_with(x.as_str())))
+                    || cw.iter().any(|x| {
+                        x.len() > 2 && (x.starts_with(w.as_str()) || w.starts_with(x.as_str()))
+                    })
             })
             .count();
         hits as f64 / content_words.len() as f64
@@ -186,7 +186,17 @@ pub fn match_uia<'a>(
     for t in toks {
         if matches!(
             t.as_str(),
-            "field" | "box" | "input" | "textbox" | "searchbox" | "bar" | "button" | "link" | "checkbox" | "tab" | "menu"
+            "field"
+                | "box"
+                | "input"
+                | "textbox"
+                | "searchbox"
+                | "bar"
+                | "button"
+                | "link"
+                | "checkbox"
+                | "tab"
+                | "menu"
         ) {
             role_words.push(t);
         } else if !is_stop_word(&t) && ordinal_of(&t).is_none() {
@@ -282,9 +292,8 @@ pub async fn ground_with_provider(
         }
     }
     for line in raw.lines() {
-        if let Ok(
-            Command::Click { x, y, .. } | Command::Double { x, y } | Command::Move { x, y },
-        ) = parse_command(line)
+        if let Ok(Command::Click { x, y, .. } | Command::Double { x, y } | Command::Move { x, y }) =
+            parse_command(line)
         {
             if uses_norm1000 && x <= 1000.0 && y <= 1000.0 {
                 let px = ((x / 1000.0) * f64::from(width.max(1)))
@@ -292,7 +301,8 @@ pub async fn ground_with_provider(
                     .clamp(0.0, f64::from(width.saturating_sub(1))) as i32;
                 let py = ((y / 1000.0) * f64::from(height.max(1)))
                     .round()
-                    .clamp(0.0, f64::from(height.saturating_sub(1))) as i32;
+                    .clamp(0.0, f64::from(height.saturating_sub(1)))
+                    as i32;
                 return Some((px, py));
             }
             return Some((x.round() as i32, y.round() as i32));
@@ -371,9 +381,7 @@ impl Resolver {
                 let q = Question::choice(
                     "target",
                     opts.clone(),
-                    format!(
-                        "Elements of the app in reading order. Which one matches {target:?}?"
-                    ),
+                    format!("Elements of the app in reading order. Which one matches {target:?}?"),
                 );
                 let qs = [q];
                 if let Ok(Ok(ans)) = tokio::time::timeout(
@@ -457,11 +465,17 @@ mod tests {
             el(3, "Button", "Result beta", 100, 160),
         ];
         let mut r = Resolver::new(None, None);
-        let search = r.resolve("the search field", &elements, None).await.unwrap();
+        let search = r
+            .resolve("the search field", &elements, None)
+            .await
+            .unwrap();
         assert_eq!((search.x, search.y), (140, 62));
         assert_eq!(search.via, "uia");
 
-        let second = r.resolve("second result button", &elements, None).await.unwrap();
+        let second = r
+            .resolve("second result button", &elements, None)
+            .await
+            .unwrap();
         assert_eq!((second.x, second.y), (140, 172));
         assert_eq!(r.stats.uia, 2);
 
@@ -491,7 +505,11 @@ mod tests {
             ))),
         );
         let grounded = r3
-            .resolve("unlabeled icon", &elements, Some((&[0xFF, 0xD8, 0xFF, 0xD9], 1280, 720)))
+            .resolve(
+                "unlabeled icon",
+                &elements,
+                Some((&[0xFF, 0xD8, 0xFF, 0xD9], 1280, 720)),
+            )
             .await
             .unwrap();
         assert_eq!((grounded.x, grounded.y), (333, 444));

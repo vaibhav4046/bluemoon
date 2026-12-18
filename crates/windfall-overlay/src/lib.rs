@@ -15,6 +15,5 @@ pub use flight::{ClickRipple, Flight, FlightPose, SpeechBubble, TrailDot};
 pub use ink::{CompanionState, InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
 pub use motion::{OrbAnimator, OrbFrame, Rgb};
 pub use widgets::{
-    center_of, hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, ModalRequest,
-    StatusPill,
+    center_of, hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, ModalRequest, StatusPill,
 };

@@ -75,10 +75,7 @@ impl ModelProvider for MockProvider {
         &self.name
     }
 
-    fn stream<'a>(
-        &'a self,
-        request: ChatRequest,
-    ) -> ItemStream<'a, Result<String, ProviderError>> {
+    fn stream<'a>(&'a self, request: ChatRequest) -> ItemStream<'a, Result<String, ProviderError>> {
         if let Some(log) = &self.recorded {
             log.lock().expect("recorder").push(request);
         }

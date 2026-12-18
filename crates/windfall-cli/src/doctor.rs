@@ -156,7 +156,10 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
             reco.as_deref().unwrap_or("not installed")
         ),
         fix: if voices.is_empty() && reco.is_err() {
-            Some("Install a Windows Speech language pack in Settings > Time & language > Speech.".into())
+            Some(
+                "Install a Windows Speech language pack in Settings > Time & language > Speech."
+                    .into(),
+            )
         } else {
             None
         },
@@ -189,7 +192,10 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
                     name,
                     ok: false,
                     detail: format!("{spec}: {e}"),
-                    fix: Some("Set decider = \"local\" or provide the decider's API key via vault/env.".into()),
+                    fix: Some(
+                        "Set decider = \"local\" or provide the decider's API key via vault/env."
+                            .into(),
+                    ),
                 }),
             }
             continue;
@@ -248,7 +254,10 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
                 name: "STT",
                 ok: false,
                 detail: format!("{}: {e}", cfg.model.stt),
-                fix: Some("Set stt = \"native\" or configure the STT key via `windfall vault set`.".into()),
+                fix: Some(
+                    "Set stt = \"native\" or configure the STT key via `windfall vault set`."
+                        .into(),
+                ),
             }),
         }
     }

@@ -1,6 +1,8 @@
 //! Google Gemini Live API WebSocket backend (`BidiGenerateContent`).
 
-use crate::live::{spawn_ws_session, LiveBackend, LiveEvent, LiveToolSpec, OutboundMsg, WsLiveHandle};
+use crate::live::{
+    spawn_ws_session, LiveBackend, LiveEvent, LiveToolSpec, OutboundMsg, WsLiveHandle,
+};
 use crate::ProviderError;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -38,11 +40,7 @@ pub fn build_ws_url(base_url: &str) -> String {
 }
 
 /// Construct the initial `BidiGenerateContentSetup` JSON payload.
-pub fn build_setup_message(
-    model: &str,
-    system_instruction: &str,
-    tools: &[LiveToolSpec],
-) -> Value {
+pub fn build_setup_message(model: &str, system_instruction: &str, tools: &[LiveToolSpec]) -> Value {
     let clean_model = model.trim().trim_start_matches("models/");
     let mut setup = json!({
         "model": format!("models/{clean_model}"),
@@ -208,7 +206,8 @@ pub fn parse_server_message(raw: &str) -> Vec<LiveEvent> {
             }
         }
         let turn_done = sc.get("turnComplete").and_then(Value::as_bool) == Some(true);
-        let in_progress = sc.get("interactionStatus").and_then(Value::as_str) == Some("IN_PROGRESS");
+        let in_progress =
+            sc.get("interactionStatus").and_then(Value::as_str) == Some("IN_PROGRESS");
         if turn_done && !in_progress {
             out.push(LiveEvent::TurnComplete);
         }
@@ -368,7 +367,9 @@ mod tests {
         });
         let events = parse_server_message(&payload.to_string());
         assert_eq!(events.len(), 4);
-        assert!(matches!(&events[0], LiveEvent::ToolCall { call_id, name, .. } if call_id == "c1" && name == "act"));
+        assert!(
+            matches!(&events[0], LiveEvent::ToolCall { call_id, name, .. } if call_id == "c1" && name == "act")
+        );
         assert_eq!(
             events[1],
             LiveEvent::TranscriptIn {

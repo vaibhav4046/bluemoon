@@ -170,7 +170,10 @@ pub fn find_codex(explicit_bin: &str) -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok();
     let mut seen = HashSet::new();
     let raw_path = std::env::var("PATH").unwrap_or_default();
-    for dir in candidate_dirs().into_iter().chain(path_dirs(&raw_path, cwd.as_deref())) {
+    for dir in candidate_dirs()
+        .into_iter()
+        .chain(path_dirs(&raw_path, cwd.as_deref()))
+    {
         if !seen.insert(dir.clone()) || !dir.is_dir() {
             continue;
         }
@@ -203,7 +206,10 @@ pub fn child_env(codex: &Path, source_env: &[(String, String)]) -> Vec<(String, 
             dirs_seen.push(d);
         }
     }
-    if let Some((_, raw_path)) = source_env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+    if let Some((_, raw_path)) = source_env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+    {
         for d in path_dirs(raw_path, cwd.as_deref()) {
             if d.is_dir() && !dirs_seen.contains(&d) {
                 dirs_seen.push(d);
@@ -284,9 +290,9 @@ impl ChatGptCodexProvider {
     }
 
     fn run_turn_blocking(&self, req: &ChatRequest) -> Result<Vec<String>, ProviderError> {
-        let empty_dir = std::env::temp_dir().join(format!("windfall-codex-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&empty_dir)
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let empty_dir =
+            std::env::temp_dir().join(format!("windfall-codex-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&empty_dir).map_err(|e| ProviderError::Transport(e.to_string()))?;
         let _cleanup = TempDirGuard(empty_dir.clone());
 
         let env_vec: Vec<(String, String)> = std::env::vars().collect();
@@ -330,7 +336,10 @@ impl ChatGptCodexProvider {
             .collect::<Vec<_>>()
             .join("\n\n");
 
-        fn send_json(stdin: &mut std::process::ChildStdin, msg: &Value) -> Result<(), ProviderError> {
+        fn send_json(
+            stdin: &mut std::process::ChildStdin,
+            msg: &Value,
+        ) -> Result<(), ProviderError> {
             writeln!(stdin, "{msg}")
                 .and_then(|_| stdin.flush())
                 .map_err(|e| ProviderError::Transport(e.to_string()))
@@ -410,7 +419,9 @@ impl ChatGptCodexProvider {
                     if thread_id.is_empty() {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(ProviderError::Protocol("codex thread/start returned no thread id".into()));
+                        return Err(ProviderError::Protocol(
+                            "codex thread/start returned no thread id".into(),
+                        ));
                     }
                     let mut input_items = vec![json!({ "type": "text", "text": user_text })];
                     for img in &req.images {
@@ -441,7 +452,8 @@ impl ChatGptCodexProvider {
                             if let Some(lines) = params["arguments"]["lines"].as_array() {
                                 for item in lines.iter().take(MAX_LINES_PER_CALL) {
                                     if let Some(s) = item.as_str() {
-                                        let bounded: String = s.chars().take(MAX_LINE_CHARS).collect();
+                                        let bounded: String =
+                                            s.chars().take(MAX_LINE_CHARS).collect();
                                         collected_lines.push(bounded);
                                     }
                                 }
@@ -457,12 +469,16 @@ impl ChatGptCodexProvider {
                         } else {
                             let _ = child.kill();
                             let _ = child.wait();
-                            return Err(ProviderError::Protocol("codex called disallowed tool".into()));
+                            return Err(ProviderError::Protocol(
+                                "codex called disallowed tool".into(),
+                            ));
                         }
                     } else {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(ProviderError::Protocol("codex requested disallowed approval/action".into()));
+                        return Err(ProviderError::Protocol(
+                            "codex requested disallowed approval/action".into(),
+                        ));
                     }
                 }
                 continue;
@@ -474,7 +490,9 @@ impl ChatGptCodexProvider {
                     if !ALLOWED_ITEMS.contains(&kind) {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(ProviderError::Protocol(format!("codex used forbidden item type {kind}")));
+                        return Err(ProviderError::Protocol(format!(
+                            "codex used forbidden item type {kind}"
+                        )));
                     }
                 }
             } else if method == "turn/completed" {
@@ -562,8 +580,14 @@ mod tests {
 
     #[test]
     fn login_status_classification_matches_freefall() {
-        assert_eq!(classify_login_status("Logged in using ChatGPT", "", true), "chatgpt");
+        assert_eq!(
+            classify_login_status("Logged in using ChatGPT", "", true),
+            "chatgpt"
+        );
         assert_eq!(classify_login_status("Using API key", "", true), "api-key");
-        assert_eq!(classify_login_status("Not logged in", "", false), "signed-out");
+        assert_eq!(
+            classify_login_status("Not logged in", "", false),
+            "signed-out"
+        );
     }
 }

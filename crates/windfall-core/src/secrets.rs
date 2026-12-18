@@ -22,7 +22,10 @@ pub fn get_key(provider: &str) -> Result<Option<String>, String> {
 
 /// The environment variable configured to override this provider, if any.
 pub fn key_env_override(provider: &str) -> Option<String> {
-    let var = format!("WINDFALL_KEY_ENV_{}", provider.to_ascii_uppercase().replace('-', "_"));
+    let var = format!(
+        "WINDFALL_KEY_ENV_{}",
+        provider.to_ascii_uppercase().replace('-', "_")
+    );
     std::env::var(&var).ok().filter(|v| !v.trim().is_empty())
 }
 
@@ -73,7 +76,10 @@ fn vault_write(provider: &str, secret: &str) -> Result<(), String> {
     };
     let target = target(provider);
     let mut target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut user_w: Vec<u16> = "windfall".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user_w: Vec<u16> = "windfall"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut blob = secret.as_bytes().to_vec();
     let cred = CREDENTIALW {
         Flags: CRED_FLAGS(0),
@@ -98,12 +104,21 @@ fn vault_write(provider: &str, secret: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn vault_read(provider: &str) -> Result<Option<String>, String> {
-    use windows::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
+    use windows::Win32::Security::Credentials::{
+        CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+    };
     let target = target(provider);
     let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: CredReadW fills `cred` with an allocation we must CredFree.
-    let ok = unsafe { CredReadW(windows::core::PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, 0, &mut cred) };
+    let ok = unsafe {
+        CredReadW(
+            windows::core::PCWSTR(target_w.as_ptr()),
+            CRED_TYPE_GENERIC,
+            0,
+            &mut cred,
+        )
+    };
     if ok.is_err() {
         // ERROR_NOT_FOUND is the ordinary "no key stored" answer.
         return Ok(None);
@@ -125,13 +140,22 @@ fn vault_delete(provider: &str) -> Result<(), String> {
     let target = target(provider);
     let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: plain target string; not-found is fine.
-    let _ = unsafe { CredDeleteW(windows::core::PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, 0) };
+    let _ = unsafe {
+        CredDeleteW(
+            windows::core::PCWSTR(target_w.as_ptr()),
+            CRED_TYPE_GENERIC,
+            0,
+        )
+    };
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn vault_write(_provider: &str, _secret: &str) -> Result<(), String> {
-    Err("the key vault is Windows Credential Manager; on this OS use an environment variable".into())
+    Err(
+        "the key vault is Windows Credential Manager; on this OS use an environment variable"
+            .into(),
+    )
 }
 
 #[cfg(not(windows))]
@@ -177,7 +201,10 @@ mod tests {
     fn credential_manager_roundtrip_under_a_scratch_name() {
         let provider = "__windfall_test__";
         set_key(provider, "canary-value-123").expect("write");
-        assert_eq!(get_key(provider).unwrap(), Some("canary-value-123".to_string()));
+        assert_eq!(
+            get_key(provider).unwrap(),
+            Some("canary-value-123".to_string())
+        );
         delete_key(provider).expect("delete");
         assert_eq!(get_key(provider).unwrap(), None);
     }

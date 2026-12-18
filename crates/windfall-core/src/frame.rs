@@ -291,7 +291,16 @@ mod tests {
     #[test]
     fn crop_jpeg_honors_bounds() {
         // A real 64x48 JPEG to crop from.
-        let src = RawFrame::new(64, 48, [90u8, 60, 30, 255].iter().copied().cycle().take(64 * 48 * 4).collect());
+        let src = RawFrame::new(
+            64,
+            48,
+            [90u8, 60, 30, 255]
+                .iter()
+                .copied()
+                .cycle()
+                .take(64 * 48 * 4)
+                .collect(),
+        );
         let jpeg = encode_jpeg_bgra(src.width, src.height, &src.bgra, 80).unwrap();
 
         // A normal region.

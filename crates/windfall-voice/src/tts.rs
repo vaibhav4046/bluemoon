@@ -20,7 +20,10 @@ pub struct MockSpeaker {
 
 impl Speaker for MockSpeaker {
     fn speak(&self, text: &str) -> Result<(), String> {
-        self.said.lock().map_err(|e| e.to_string())?.push(text.to_string());
+        self.said
+            .lock()
+            .map_err(|e| e.to_string())?
+            .push(text.to_string());
         Ok(())
     }
 
@@ -109,7 +112,10 @@ impl WindowsTts {
             .name("windfall-tts".into())
             .spawn(move || speech_thread(rx, voice_filter, rate_clamped))
             .map_err(|e| e.to_string())?;
-        Ok(Self { tx, join: parking_lot::Mutex::new(Some(join)) })
+        Ok(Self {
+            tx,
+            join: parking_lot::Mutex::new(Some(join)),
+        })
     }
 }
 
@@ -148,11 +154,7 @@ impl Drop for WindowsTts {
     }
 }
 
-fn speech_thread(
-    rx: crossbeam_channel::Receiver<TtsCmd>,
-    voice_filter: Option<String>,
-    rate: i32,
-) {
+fn speech_thread(rx: crossbeam_channel::Receiver<TtsCmd>, voice_filter: Option<String>, rate: i32) {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
@@ -171,7 +173,11 @@ fn speech_thread(
             if rate != 0 {
                 let _ = unsafe { v.SetRate(rate) };
             }
-            if let Some(filter) = voice_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(filter) = voice_filter
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let needle = filter.to_ascii_lowercase();
                 if let Ok(cat) = unsafe {
                     CoCreateInstance::<_, ISpObjectTokenCategory>(
@@ -181,7 +187,8 @@ fn speech_thread(
                     )
                 } {
                     if unsafe { cat.SetId(SPCAT_VOICES, false) }.is_ok() {
-                        if let Ok(tokens) = unsafe { cat.EnumTokens(PCWSTR::null(), PCWSTR::null()) }
+                        if let Ok(tokens) =
+                            unsafe { cat.EnumTokens(PCWSTR::null(), PCWSTR::null()) }
                         {
                             loop {
                                 let mut tok = [None];
@@ -197,7 +204,8 @@ fn speech_thread(
                                     if let Ok(pw) = unsafe { t.GetStringValue(PCWSTR::null()) } {
                                         if !pw.is_null() {
                                             if let Ok(desc) = unsafe { pw.to_string() } {
-                                                matched = desc.to_ascii_lowercase().contains(&needle);
+                                                matched =
+                                                    desc.to_ascii_lowercase().contains(&needle);
                                             }
                                             unsafe { CoTaskMemFree(Some(pw.as_ptr().cast())) };
                                         }
@@ -217,10 +225,15 @@ fn speech_thread(
             match cmd {
                 TtsCmd::Speak(text) => {
                     if let Some(v) = &voice {
-                        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                        let wide: Vec<u16> =
+                            text.encode_utf16().chain(std::iter::once(0)).collect();
                         // SAFETY: the string outlives the call; async flags queue it.
                         let _ = unsafe {
-                            v.Speak(PCWSTR(wide.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None)
+                            v.Speak(
+                                PCWSTR(wide.as_ptr()),
+                                (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
+                                None,
+                            )
                         };
                     }
                 }
@@ -253,7 +266,8 @@ fn speech_thread(
                 TtsCmd::Stop => {
                     if let Some(v) = &voice {
                         // SAFETY: an empty speak with purge stops the queue.
-                        let _ = unsafe { v.Speak(PCWSTR::null(), SPF_PURGEBEFORESPEAK.0 as u32, None) };
+                        let _ =
+                            unsafe { v.Speak(PCWSTR::null(), SPF_PURGEBEFORESPEAK.0 as u32, None) };
                     }
                 }
                 TtsCmd::Quit => break,
@@ -280,7 +294,10 @@ mod tests {
         let s = MockSpeaker::default();
         s.speak("hello").unwrap();
         s.speak("world").unwrap();
-        assert_eq!(*s.said.lock().unwrap(), vec!["hello".to_string(), "world".to_string()]);
+        assert_eq!(
+            *s.said.lock().unwrap(),
+            vec!["hello".to_string(), "world".to_string()]
+        );
     }
 
     #[cfg(windows)]

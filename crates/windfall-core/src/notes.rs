@@ -39,7 +39,10 @@ impl AppNotes {
     pub fn open_at(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let apps = read_file(&path).unwrap_or_default();
-        Self { path, apps: Mutex::new(apps) }
+        Self {
+            path,
+            apps: Mutex::new(apps),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -69,11 +72,15 @@ impl AppNotes {
         }
         let mut apps = self.apps.lock();
         if !apps.contains_key(app) && apps.len() >= MAX_APPS {
-            return Err(format!("already {MAX_APPS} apps with notes; remove one first"));
+            return Err(format!(
+                "already {MAX_APPS} apps with notes; remove one first"
+            ));
         }
         let lines = apps.entry(app.to_string()).or_default();
         if lines.len() >= MAX_LINES {
-            return Err(format!("{app} already has {MAX_LINES} notes; remove one first"));
+            return Err(format!(
+                "{app} already has {MAX_LINES} notes; remove one first"
+            ));
         }
         lines.push(text);
         Ok(())
@@ -107,7 +114,9 @@ impl AppNotes {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("tmp.{}", std::process::id()));
         std::fs::write(&tmp, text)?;
         let mut last = None;
         for attempt in 0..10 {
@@ -199,7 +208,9 @@ mod tests {
     fn notes_are_sanitized() {
         let dir = tempfile::tempdir().unwrap();
         let notes = AppNotes::open_at(dir.path().join("n.json"));
-        notes.add("App", "  line\nwith\tcontrol\u{7}chars  ").unwrap();
+        notes
+            .add("App", "  line\nwith\tcontrol\u{7}chars  ")
+            .unwrap();
         assert_eq!(notes.for_app("App")[0], "line with controlchars");
     }
 

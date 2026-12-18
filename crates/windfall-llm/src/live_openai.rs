@@ -1,6 +1,8 @@
 //! OpenAI Realtime API WebSocket backend (`/realtime`).
 
-use crate::live::{spawn_ws_session, LiveBackend, LiveEvent, LiveToolSpec, OutboundMsg, WsLiveHandle};
+use crate::live::{
+    spawn_ws_session, LiveBackend, LiveEvent, LiveToolSpec, OutboundMsg, WsLiveHandle,
+};
 use crate::ProviderError;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -179,7 +181,8 @@ pub fn parse_server_event(raw: &str) -> Vec<LiveEvent> {
                 .unwrap_or("")
                 .to_string();
             let raw_args = ev.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-            let args = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({ "_raw": raw_args }));
+            let args =
+                serde_json::from_str(raw_args).unwrap_or_else(|_| json!({ "_raw": raw_args }));
             vec![LiveEvent::ToolCall {
                 call_id,
                 name,
@@ -246,13 +249,16 @@ impl OpenAiRealtimeBackend {
                     }
                     out
                 }
-                OutboundMsg::Audio { pcm16le, sample_rate } => {
+                OutboundMsg::Audio {
+                    pcm16le,
+                    sample_rate,
+                } => {
                     let resampled = crate::live::resample_pcm16(&pcm16le, sample_rate, 24_000);
                     vec![audio_append_message(&resampled)]
                 }
-                OutboundMsg::ToolResult { call_id, result, .. } => {
-                    tool_result_messages(&call_id, &result)
-                }
+                OutboundMsg::ToolResult {
+                    call_id, result, ..
+                } => tool_result_messages(&call_id, &result),
                 OutboundMsg::Close => Vec::new(),
             },
             parse_server_event,

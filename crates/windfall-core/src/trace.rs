@@ -79,10 +79,17 @@ pub struct SixClocks {
 impl SixClocks {
     /// Sum of whatever was measured.
     pub fn total_ms(&self) -> f64 {
-        [self.observe, self.transport, self.infer, self.dispatch, self.app_response, self.feedback]
-            .into_iter()
-            .flatten()
-            .sum()
+        [
+            self.observe,
+            self.transport,
+            self.infer,
+            self.dispatch,
+            self.app_response,
+            self.feedback,
+        ]
+        .into_iter()
+        .flatten()
+        .sum()
     }
 
     /// The time to first action: observation + inference + dispatch.
@@ -206,7 +213,12 @@ mod tests {
         );
         store.timing(
             "click",
-            SixClocks { observe: Some(1.0), infer: Some(2.0), dispatch: Some(0.5), ..Default::default() },
+            SixClocks {
+                observe: Some(1.0),
+                infer: Some(2.0),
+                dispatch: Some(0.5),
+                ..Default::default()
+            },
         );
         let text = std::fs::read_to_string(dir.path().join("s_test").join("trace.jsonl")).unwrap();
         let lines: Vec<&str> = text.lines().collect();

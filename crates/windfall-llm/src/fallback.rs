@@ -15,7 +15,10 @@ pub struct FallbackProvider {
 
 impl FallbackProvider {
     pub fn new(providers: Vec<Box<dyn ModelProvider>>) -> Self {
-        assert!(!providers.is_empty(), "FallbackProvider needs at least one provider");
+        assert!(
+            !providers.is_empty(),
+            "FallbackProvider needs at least one provider"
+        );
         Self { providers }
     }
 }

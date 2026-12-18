@@ -39,7 +39,8 @@ pub fn recognizer_available() -> Result<String, String> {
             let mut first_name = format!("{count} recognizer(s)");
             let mut tok = [None];
             let mut fetched = 0u32;
-            if unsafe { tokens.Next(1, tok.as_mut_ptr(), Some(&mut fetched)) }.is_ok() && fetched == 1
+            if unsafe { tokens.Next(1, tok.as_mut_ptr(), Some(&mut fetched)) }.is_ok()
+                && fetched == 1
             {
                 if let Some(t) = tok[0].take() {
                     if let Ok(pw) = unsafe { t.GetStringValue(PCWSTR::null()) } {
@@ -111,7 +112,7 @@ fn transcribe_sapi_blocking(samples: &[i16], rate: u32) -> Result<String, SttErr
         use windows::Win32::Media::Speech::{
             ISpObjectTokenCategory, ISpPhrase, ISpRecoContext, ISpRecoResult, ISpRecognizer,
             ISpStream, SpInprocRecognizer, SpObjectTokenCategory, SpStream, SPCAT_RECOGNIZERS,
-            SPEI_END_SR_STREAM, SPEI_RECOGNITION, SPEVENT, SPET_LPARAM_IS_OBJECT,
+            SPEI_END_SR_STREAM, SPEI_RECOGNITION, SPET_LPARAM_IS_OBJECT, SPEVENT,
             SPFM_OPEN_READONLY, SPLO_STATIC, SPRST_ACTIVE_ALWAYS, SPRS_ACTIVE, SPRS_INACTIVE,
         };
         use windows::Win32::System::Com::{
@@ -172,14 +173,18 @@ fn transcribe_sapi_blocking(samples: &[i16], rate: u32) -> Result<String, SttErr
 
             let ctx: ISpRecoContext = unsafe { recognizer.CreateRecoContext() }
                 .map_err(|e| SttError::Transport(format!("SAPI CreateRecoContext failed: {e}")))?;
-            let mask = (1u64 << (SPEI_RECOGNITION.0 as u64)) | (1u64 << (SPEI_END_SR_STREAM.0 as u64));
+            let mask =
+                (1u64 << (SPEI_RECOGNITION.0 as u64)) | (1u64 << (SPEI_END_SR_STREAM.0 as u64));
             unsafe { ctx.SetInterest(mask, mask) }
                 .map_err(|e| SttError::Transport(format!("SAPI SetInterest failed: {e}")))?;
 
             let grammar = unsafe { ctx.CreateGrammar(1) }
                 .map_err(|e| SttError::Transport(format!("SAPI CreateGrammar failed: {e}")))?;
-            unsafe { grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC) }
-                .map_err(|e| SttError::Transport(format!("SAPI LoadDictation failed (install Windows Speech pack): {e}")))?;
+            unsafe { grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC) }.map_err(|e| {
+                SttError::Transport(format!(
+                    "SAPI LoadDictation failed (install Windows Speech pack): {e}"
+                ))
+            })?;
             unsafe { grammar.SetDictationState(SPRS_ACTIVE) }
                 .map_err(|e| SttError::Transport(format!("SAPI SetDictationState failed: {e}")))?;
             unsafe { recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS) }
@@ -210,7 +215,10 @@ fn transcribe_sapi_blocking(samples: &[i16], rate: u32) -> Result<String, SttErr
                             {
                                 let phrase: &ISpPhrase = &unk;
                                 let mut pw = windows::core::PWSTR::null();
-                                if unsafe { phrase.GetText(u32::MAX, u32::MAX, true, &mut pw, None) }.is_ok()
+                                if unsafe {
+                                    phrase.GetText(u32::MAX, u32::MAX, true, &mut pw, None)
+                                }
+                                .is_ok()
                                     && !pw.is_null()
                                 {
                                     if let Ok(s) = unsafe { pw.to_string() } {

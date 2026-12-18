@@ -189,8 +189,8 @@ pub fn find_model(spec: &str) -> Option<&'static LocalSpeechModel> {
 }
 
 pub fn models_root() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("WINDFALL_MODELS_DIR")
-        .or_else(|_| std::env::var("FREEFALL_MODELS_DIR"))
+    if let Ok(override_dir) =
+        std::env::var("WINDFALL_MODELS_DIR").or_else(|_| std::env::var("FREEFALL_MODELS_DIR"))
     {
         if !override_dir.trim().is_empty() {
             return PathBuf::from(override_dir);
@@ -442,9 +442,11 @@ mod tests {
             files: bad_files,
             ..good_model
         };
-        assert!(install_to_base(&bad_model, &dir_bad, &format!("http://{addr}"), &mut |_| {})
-            .await
-            .is_err());
+        assert!(
+            install_to_base(&bad_model, &dir_bad, &format!("http://{addr}"), &mut |_| {})
+                .await
+                .is_err()
+        );
         assert!(!dir_bad.join("model.bin").exists());
         assert!(!dir_bad.join("model.bin.part").exists());
 

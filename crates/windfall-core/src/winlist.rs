@@ -289,8 +289,8 @@ mod imp {
             GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            IsZoomed, SetWindowPos, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-            SWP_NOACTIVATE, SWP_NOZORDER,
+            IsZoomed, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
+            SW_MINIMIZE, SW_RESTORE,
         };
         let h = HWND(hwnd as *mut core::ffi::c_void);
         // SAFETY: window handle from the caller; BOOL/Result returns checked.
@@ -332,8 +332,16 @@ mod imp {
                     (work.left + (w - cw) / 2, work.top + (h2 - ch) / 2, cw, ch)
                 }
             };
-            SetWindowPos(h, HWND::default(), x, y, w, h2, SWP_NOZORDER | SWP_NOACTIVATE)
-                .map_err(|e| format!("SetWindowPos failed: {e}"))
+            SetWindowPos(
+                h,
+                HWND::default(),
+                x,
+                y,
+                w,
+                h2,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .map_err(|e| format!("SetWindowPos failed: {e}"))
         }
     }
 
