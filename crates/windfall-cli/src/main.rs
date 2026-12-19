@@ -1128,10 +1128,13 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
                         "not installed"
                     };
                     println!(
-                        "  {:<20} {:>6.0} MB  [{}]  {}",
-                        m.spec, m.total_mb, st, m.kind
+                        "  {:<20} {:>6.0} MB  [{}]  {:<14} {}",
+                        m.spec, m.total_mb, st, m.kind, m.engine
                     );
                 }
+                println!(
+                    "\nin-process = the built-in ONNX engine can load it; whisper-local = run it behind a loopback server."
+                );
             }
             0
         }

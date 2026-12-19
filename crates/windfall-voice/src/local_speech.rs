@@ -357,6 +357,9 @@ pub fn installed(spec: &str) -> bool {
 pub struct SpeechModelStatus {
     pub spec: String,
     pub kind: String,
+    /// What runs this model: `in-process` for the built-in ONNX engine, or
+    /// `whisper-local` for an external loopback server.
+    pub engine: String,
     pub total_mb: f64,
     pub installed: bool,
     pub path: String,
@@ -368,9 +371,15 @@ pub fn list_models() -> Vec<SpeechModelStatus> {
         .iter()
         .map(|m| {
             let total_bytes: u64 = m.files.iter().map(|f| f.bytes).sum();
+            let engine = if crate::local_onnx::LOADABLE.contains(&m.spec) {
+                "in-process"
+            } else {
+                "whisper-local"
+            };
             SpeechModelStatus {
                 spec: m.spec.into(),
                 kind: m.kind.into(),
+                engine: engine.into(),
                 total_mb: (total_bytes as f64) / (1024.0 * 1024.0),
                 installed: installed(m.spec),
                 path: root.join(m.folder).to_string_lossy().into_owned(),
@@ -529,6 +538,23 @@ mod tests {
         for spec in crate::local_onnx::LOADABLE {
             assert!(is_local_spec(spec), "{spec} is not in the catalog");
         }
+    }
+
+    #[test]
+    fn engine_column_says_what_runs_each_model() {
+        let models = list_models();
+        let engine = |spec: &str| {
+            models
+                .iter()
+                .find(|m| m.spec == spec)
+                .unwrap_or_else(|| panic!("{spec} missing"))
+                .engine
+                .clone()
+        };
+        assert_eq!(engine("sherpa:whisper-base.en"), "in-process");
+        assert_eq!(engine("sherpa:whisper-small"), "in-process");
+        assert_eq!(engine("parakeet:v3"), "whisper-local");
+        assert_eq!(engine("whisper:turbo"), "whisper-local");
     }
 
     #[tokio::test]

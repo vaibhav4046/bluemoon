@@ -322,6 +322,18 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 1.404 ms, risk 0.222 ms, JPEG 9.86 ms, change gate 0.009 ms, input
   plan 0.0024 ms, local pipeline 0.0013 / 0.0167 ms p50/p95, live capture
   19.0 fps / 52.5 ms, UIA 446.4 ms / 129 elements.
+- [x] Release rebuild #9: `speech-model list` now tags every model with what
+  runs it (`in-process` for the built-in ONNX engine, `whisper-local` for a
+  loopback server), so the documented loadable path is visible in the product.
+  `target\release\windfall.exe` 27,790,848 bytes, SHA-256
+  `8b334a8db9da5c327db9727f7c2b3c5a71423d1d8d3ed0b40425cb6f792ab06f`,
+  cross-process E2E 4/4 passed in 29.89 s,
+  `target\release\windfall.msi` SHA-256
+  `b6c305c3622e1172b82161171a3587f01478ce2e9688f73edc2778441f644f15`.
+  Full gate: 403 passed / 0 failed. Bench (`-n 10`): DSL 0.009 ms, safety
+  Tier-1 1.122 ms, risk 0.253 ms, JPEG 9.82 ms, change gate 0.009 ms, input
+  plan 0.0014 ms, local pipeline 0.0012 / 0.0134 ms p50/p95, live capture
+  17.5 fps / 57.2 ms, UIA 448.8 ms / 129 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)
