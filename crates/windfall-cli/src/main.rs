@@ -423,6 +423,13 @@ fn main() {
                     println!("Starting anyway: the dashboard and instant commands still work.");
                 }
             }
+            if let Some(stt) = windfall_cli::start::choose_stt(
+                &cfg.model.stt,
+                windfall_voice::LocalOnnxStt::available(),
+            ) {
+                println!("Using the in-process ONNX speech model for voice.");
+                cfg.model.stt = stt.to_string();
+            }
             windfall_cli::tray::run_tray(
                 windfall_cli::tray::TrayOptions {
                     bind: args.bind,
@@ -474,6 +481,9 @@ fn welcome() {
         None => println!(
             "Tip: a free local model needs no key. Install Ollama, then run: ollama pull gemma3:4b"
         ),
+    }
+    if windfall_voice::LocalOnnxStt::available() {
+        println!("Voice: in-process ONNX speech is ready (no key, no server).");
     }
     println!("\nTry one of these:");
     println!("  windfall start     open the companion and just talk");

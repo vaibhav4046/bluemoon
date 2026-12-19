@@ -34,6 +34,18 @@ pub fn choose(configured: &str, keyed: bool, local_models: &[String]) -> Pick {
     }
 }
 
+/// Which in-process speech spec `start` should switch to, if any.
+///
+/// Only fills an empty STT role: an explicit choice (native, a cloud model)
+/// is never overridden.
+pub fn choose_stt(configured: &str, local_available: bool) -> Option<&'static str> {
+    if configured.trim().is_empty() && local_available {
+        Some("local")
+    } else {
+        None
+    }
+}
+
 /// The most useful model of a local server's list, prefer small capable ones.
 pub fn best_local(models: &[String]) -> Option<String> {
     let clean: Vec<&String> = models
@@ -177,6 +189,15 @@ mod tests {
             Some("phi3:mini".into())
         );
         assert_eq!(best_local(&[]), None);
+    }
+
+    #[test]
+    fn choose_stt_only_fills_an_empty_role() {
+        assert_eq!(choose_stt("", true), Some("local"));
+        assert_eq!(choose_stt("  ", true), Some("local"));
+        assert_eq!(choose_stt("", false), None);
+        assert_eq!(choose_stt("native", true), None);
+        assert_eq!(choose_stt("openai:whisper-1", true), None);
     }
 
     #[test]

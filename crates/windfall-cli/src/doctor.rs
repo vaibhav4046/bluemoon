@@ -242,6 +242,30 @@ pub fn run_checks(cfg: &windfall_core::config::WindfallConfig) -> Vec<Check> {
                 Some("Start a local whisper.cpp / faster-whisper server on 127.0.0.1:8178 or use `stt = \"native\"`.".into())
             },
         });
+    } else if cfg.model.stt.eq_ignore_ascii_case("local")
+        || cfg.model.stt.eq_ignore_ascii_case("sherpa")
+        || cfg.model.stt.eq_ignore_ascii_case("onnx")
+        || windfall_voice::local_onnx::LOADABLE
+            .iter()
+            .any(|s| cfg.model.stt.eq_ignore_ascii_case(s))
+    {
+        let dir = windfall_voice::LocalOnnxStt::installed_dir();
+        out.push(Check {
+            name: "STT",
+            ok: dir.is_some(),
+            detail: match &dir {
+                Some(d) => format!("local ONNX (sherpa-onnx, {})", d.display()),
+                None => "local ONNX: no model installed".into(),
+            },
+            fix: if dir.is_some() {
+                None
+            } else {
+                Some(
+                    "Run `windfall speech-model install sherpa:whisper-base.en` or set stt = \"native\"."
+                        .into(),
+                )
+            },
+        });
     } else {
         match windfall_voice::resolve_stt(&cfg.model.stt, cfg) {
             Ok(s) => out.push(Check {

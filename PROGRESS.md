@@ -420,6 +420,12 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 2.090 ms, risk 0.237 ms, JPEG 10.29 ms, change gate 0.009 ms, input
   plan 0.0021 ms, local pipeline 0.0013 / 0.0230 ms p50/p95, live capture
   5.3 fps / 189.1 ms, UIA 277.6 ms / 14 elements.
+- [x] `windfall start` also fills an empty STT role with the in-process ONNX
+  engine when a model is installed; `doctor` reports the local speech engine
+  with its model path, and the welcome says when ONNX voice is ready. Verified
+  live: start printed both "Using ..." lines and `/api/status` reported
+  `stt=local`; doctor printed
+  `[ok] STT local ONNX (sherpa-onnx, ...\sherpa-whisper-base.en)`.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)
