@@ -366,6 +366,25 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   (parse-tested). Ollama could not read manifests through the
   `~\.ollama\models` junction, so `OLLAMA_MODELS` is set to
   `D:\ollama\models`.
+- [x] Zero-config entry point (`windfall start`, `windfall-cli/src/start.rs`):
+  bare `windfall` prints a short welcome and detects a free local model; `start`
+  probes Ollama on loopback, picks the best local model (or keeps a keyed cloud
+  model) and launches the tray + companion. Verified: `windfall start --bind
+  127.0.0.1:8771 --no-overlay` printed "Using the free local model
+  ollama:gemma3:4b on this PC (no key needed)." and `/api/status` returned
+  `"decider":"local"` with `"disclosure":"Local only -> Ollama (gemma3:4b)"`.
+  8 unit tests (pure model choice, tags parsing, loopback mock server).
+- [x] Release rebuild #11: `target\release\windfall.exe` 27,841,536 bytes,
+  SHA-256 `8e366cd9e23c40acb967595807c0aa676a046cad89dae0d183ab49755b1af908`,
+  cross-process E2E 4/4 passed in 29.91 s,
+  `target\release\windfall.msi` SHA-256
+  `5e7d7d16a1036cbbf0d5d07cdfff9f90935cf62accce39184fecd04cfbde12a8`.
+  Full gate: 411 passed / 0 failed. The E2E fixture's post-run deadline was
+  raised from 5 s to 15 s after one flaky failure under load (it passed on
+  rerun). Bench (`-n 10`): DSL 0.009 ms, safety Tier-1 0.995 ms, risk
+  0.235 ms, JPEG 9.84 ms, change gate 0.009 ms, input plan 0.0011 ms, local
+  pipeline 0.0012 / 0.0168 ms p50/p95, live capture 3.4 fps / 293.0 ms, UIA
+  472.7 ms / 131 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

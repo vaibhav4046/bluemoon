@@ -56,6 +56,8 @@ cargo build --release --locked
 ## Quickstart
 
 ```powershell
+windfall               # a short welcome with what to try first
+windfall start         # open the companion and just talk (free local model when available)
 windfall demo          # scripted dry run: no key, no network, nothing touched
 windfall doctor        # checks OS, hardware tier, displays, capture, UIA, hooks, models
 windfall bench         # real measured timings on this machine
@@ -180,17 +182,17 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.007 ms |
-| Safety Tier-1 (3 commands) | 0.986 ms |
-| Risk heuristic (1 command) | 0.252 ms |
-| JPEG encode 1280x720 | 9.61 ms |
+| DSL assemble + parse (5 lines) | 0.009 ms |
+| Safety Tier-1 (3 commands) | 0.995 ms |
+| Risk heuristic (1 command) | 0.235 ms |
+| JPEG encode 1280x720 | 9.84 ms |
 | Change gate (thumb + diff) | 0.009 ms |
-| Input plan (click) | 0.0013 ms |
-| Local command pipeline (p50 / p95) | 0.0013 / 0.0148 ms |
-| Live capture (full screen) | 19.9 fps, 50.2 ms/frame |
-| UIA tree (foreground window) | 622.7 ms, 140 elements |
+| Input plan (click) | 0.0011 ms |
+| Local command pipeline (p50 / p95) | 0.0012 / 0.0168 ms |
+| Live capture (full screen) | 3.4 fps, 293.0 ms/frame |
+| UIA tree (foreground window) | 472.7 ms, 131 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 23.1 fps across runs (16.3 fps here), and the UIA walk has read from 110.5 ms against a 14-element window up to about 2 s against a 150-element one (456.4 ms against this 128-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 3.3 and 27.0 fps across runs (3.4 fps here), and the UIA walk between 110.5 ms against a 14-element window and about 2 s against a 150-element one (472.7 ms against this 131-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 

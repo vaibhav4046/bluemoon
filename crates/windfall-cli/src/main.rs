@@ -20,7 +20,7 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<std::path::PathBuf>,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -57,6 +57,8 @@ enum Cmd {
     Record(RecordArgs),
     /// Start the single-instance system tray daemon (dashboard + optional companion overlay)
     Tray(TrayArgs),
+    /// Just start: open the companion and talk, using this PC's free local model when it can
+    Start(StartArgs),
     /// Register Windfall MCP into any installed AI app (Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, OpenCode)
     Connect(ConnectArgs),
     /// Discover installed AI apps, running local AI servers, and configured BYOM cloud keys
@@ -156,6 +158,19 @@ struct DiscoverArgs {
 
 #[derive(clap::Args)]
 struct TrayArgs {
+    /// Loopback address for the dashboard
+    #[arg(long, default_value = "127.0.0.1:8765")]
+    bind: String,
+    /// Bearer token for actions (default: random, printed at startup)
+    #[arg(long)]
+    token: Option<String>,
+    /// Start without the Direct2D companion overlay
+    #[arg(long)]
+    no_overlay: bool,
+}
+
+#[derive(clap::Args)]
+struct StartArgs {
     /// Loopback address for the dashboard
     #[arg(long, default_value = "127.0.0.1:8765")]
     bind: String,
@@ -369,9 +384,42 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let config = cli.config;
-    let code = match cli.cmd {
+    let Some(cmd) = cli.cmd else {
+        welcome();
+        return;
+    };
+    let code = match cmd {
         Cmd::Tray(args) => {
             let cfg = load_config(config.as_deref());
+            windfall_cli::tray::run_tray(
+                windfall_cli::tray::TrayOptions {
+                    bind: args.bind,
+                    token: args.token,
+                    overlay: !args.no_overlay,
+                },
+                cfg,
+            )
+        }
+        Cmd::Start(args) => {
+            let mut cfg = load_config(config.as_deref());
+            let local = windfall_cli::start::ollama_models(&cfg.provider("ollama").base_url);
+            let provider = cfg.model.planner.split(':').next().unwrap_or("");
+            let keyed = matches!(windfall_llm::key_for(&cfg, provider), Ok(Some(_)));
+            match windfall_cli::start::choose(&cfg.model.planner, keyed, &local) {
+                windfall_cli::start::Pick::Local(spec) => {
+                    println!("Using the free local model {spec} on this PC (no key needed).");
+                    cfg.model.planner = spec;
+                    cfg.model.decider = "local".into();
+                    cfg.model.routing = windfall_core::config::RoutingMode::Single;
+                }
+                windfall_cli::start::Pick::Configured(spec) => {
+                    println!("Using the configured model {spec}.");
+                }
+                windfall_cli::start::Pick::None => {
+                    println!("No model found yet. Free option: `ollama pull gemma3:4b`. Or add a key: `windfall vault set openai`.");
+                    println!("Starting anyway: the dashboard and instant commands still work.");
+                }
+            }
             windfall_cli::tray::run_tray(
                 windfall_cli::tray::TrayOptions {
                     bind: args.bind,
@@ -404,12 +452,31 @@ fn main() {
                 Cmd::Models(args) => Box::pin(async move { models_cmd(args, config) }),
                 Cmd::SpeechModel(args) => Box::pin(speech_model_cmd(args)),
                 Cmd::Vault(args) => Box::pin(async move { vault_cmd(args, config) }),
-                Cmd::Tray(_) => unreachable!(),
+                Cmd::Tray(_) | Cmd::Start(_) => unreachable!(),
             };
             rt.block_on(fut)
         }
     };
     std::process::exit(code);
+}
+
+/// What a person sees when they just type `windfall`.
+fn welcome() {
+    println!("Windfall: your computer, by voice or text.\n");
+    let local = windfall_cli::start::ollama_models("http://127.0.0.1:11434");
+    match windfall_cli::start::best_local(&local) {
+        Some(model) => println!(
+            "Good news: a free local model is ready on this PC ({model}). No API key needed."
+        ),
+        None => println!(
+            "Tip: a free local model needs no key. Install Ollama, then run: ollama pull gemma3:4b"
+        ),
+    }
+    println!("\nTry one of these:");
+    println!("  windfall start     open the companion and just talk");
+    println!("  windfall voice     say one thing and it runs");
+    println!("  windfall demo      watch it work with no model and no key");
+    println!("\nEvery other command is in `windfall --help`.");
 }
 
 async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {

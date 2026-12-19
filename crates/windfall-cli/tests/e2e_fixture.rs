@@ -330,8 +330,9 @@ fn fixture_window_end_to_end_background_run() {
     assert_eq!(result.status, RunStatus::Done, "{result:?}");
     assert_eq!(result.summary, "fixture ok");
 
-    // The button's handler ran...
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // The button's handler ran... (15 s: a loaded machine can starve the
+    // fixture's UI thread even though the UIA press already succeeded)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !CLICKED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }

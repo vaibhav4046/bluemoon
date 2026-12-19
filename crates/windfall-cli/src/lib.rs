@@ -8,4 +8,5 @@ pub mod doctor;
 pub mod executor;
 pub mod prompt;
 pub mod resolve;
+pub mod start;
 pub mod tray;

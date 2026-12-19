@@ -21,9 +21,46 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #10 with the
-retired HF-format catalog entries, binary SHA-256
-`f9650b880d3be1cf40a4f42f59a2a62ec60ce5619366d6c0aa60ed6f192a7c6c`):
+`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #11 with
+`windfall start`, binary SHA-256
+`8e366cd9e23c40acb967595807c0aa676a046cad89dae0d183ab49755b1af908`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.009 ms |
+| Safety Tier-1 (3 commands) | 0.995 ms |
+| Risk heuristic (1 command) | 0.235 ms |
+| JPEG encode 1280x720 | 9.84 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0011 ms |
+| Local command pipeline (p50 / p95) | 0.0012 / 0.0168 ms |
+| Live capture (full screen) | 3.4 fps, 293.0 ms/frame |
+| UIA tree (foreground window) | 472.7 ms, 131 elements |
+
+Two runs of this binary both saw live capture near 3.4 fps (the first read
+3.3 fps / 299.6 ms). Capture speed swings between about 3 and 27 fps on this
+shared desktop depending on load and compositor state, so the low reading is
+reported as measured, not hidden.
+
+## Latency budget
+
+What a person actually waits for, measured on this machine:
+
+| Step | Measured |
+|---|---|
+| Instant phrase match + parse + Tier-1 gate + input plan | 0.0012 ms p50, 0.0168 ms p95 |
+| Tier-1 safety on three commands | about 1 ms |
+| Local planner, 4B model on the RTX 3050 | about 50 tokens/s generation, about 30 tokens/s prompt; a 755-token prompt took about 25 s cold and 0.8 s with the prompt cache warm |
+| App launch (`open`) | dominated by the app itself (typically 100 ms to seconds), not by Windfall |
+
+Everything Windfall itself decides is far under 100 ms. Model inference and
+app startup are not, and no code change can make a 4B model answer in 100 ms
+on this GPU.
+
+## Old results
+
+Rebuild #10, before `windfall start` (binary SHA-256
+`f9650b880d3be1cf40a4f42f59a2a62ec60ce5619366d6c0aa60ed6f192a7c6c`), read:
 
 | What | Measured |
 |---|---|
