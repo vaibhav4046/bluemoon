@@ -11,6 +11,8 @@ You need:
 - Windows 10 or 11 x64.
 - A stable Rust MSVC toolchain (`rustup target list --installed` includes
   `x86_64-pc-windows-msvc`).
+- LLVM for the speech bindings (bindgen needs `libclang`; set `LIBCLANG_PATH`
+  if it is not found automatically).
 - Optional: WiX v4 (`dotnet tool install --global wix`) for the MSI.
 
 ```powershell
@@ -31,10 +33,15 @@ cargo test --workspace -- --test-threads=1
 cargo test -p windfall-cli --test configs
 ```
 
+Known build noise: debug test links print `LNK4098` because the prebuilt
+sherpa-onnx archive is release-CRT. The release link is clean. Do not try to
+"fix" it with `+crt-static`; rustc crashes on this workspace with that flag.
+
 For a release-path change, also run `.\scripts\build-release.ps1` (locked
 release build, the cross-process E2E test against the built exe, SHA-256
-printout, and MSI when WiX is installed). To run just the E2E test against an
-existing binary:
+printout, MSI when WiX is installed, and Authenticode signing when
+`WINDFALL_SIGN_CERT` or `WINDFALL_SIGN_PFX` is set). To run just the E2E test
+against an existing binary:
 
 ```powershell
 $env:WINDFALL_RELEASE_BIN = (Resolve-Path .\target\release\windfall.exe).Path

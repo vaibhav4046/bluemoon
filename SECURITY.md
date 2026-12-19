@@ -53,7 +53,10 @@ Reports that show any of these failing are in scope:
 
 - **Unsigned binaries.** Releases are not Authenticode-signed because no code
   signing certificate is available. Verify the published SHA-256 or build from
-  source. "SmartScreen warned me" is expected, not a vulnerability.
+  source. "SmartScreen warned me" is expected, not a vulnerability. The release
+  script signs the exe and MSI automatically when `WINDFALL_SIGN_CERT` or
+  `WINDFALL_SIGN_PFX` is set (`scripts/sign-release.ps1`), so a signed build
+  needs only the certificate.
 - **Third-party model providers and proxies.** Data you send to a provider
   (frames, text, audio) is handled under that provider's policy. Review any
   endpoint you configure, including local Headroom, Ollama, or compatible

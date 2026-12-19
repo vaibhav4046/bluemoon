@@ -334,6 +334,14 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 1.122 ms, risk 0.253 ms, JPEG 9.82 ms, change gate 0.009 ms, input
   plan 0.0014 ms, local pipeline 0.0012 / 0.0134 ms p50/p95, live capture
   17.5 fps / 57.2 ms, UIA 448.8 ms / 129 elements.
+- [x] Release signing is wired: `scripts/sign-release.ps1` signs and verifies
+  the exe and MSI when `WINDFALL_SIGN_CERT` or `WINDFALL_SIGN_PFX` is set, and
+  skips cleanly otherwise (skip path verified; signtool still has to be
+  installed with the Windows SDK). Only a certificate is missing.
+- [x] HF-format catalog entries stay server-only, now with source-level
+  evidence: sherpa-onnx's Whisper decoder expects six tensors in
+  whisper.cpp layout plus model metadata, not Hugging Face Optimum merged-KV
+  graphs (`docs/COMPARISON.md`).
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

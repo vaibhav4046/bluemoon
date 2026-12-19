@@ -30,8 +30,8 @@ try {
     Write-Host "==> SHA256 (windfall.exe): $hash"
 
     $wix = Get-Command wix -ErrorAction SilentlyContinue
+    $msiOut = 'target\release\windfall.msi'
     if ($wix) {
-        $msiOut = 'target\release\windfall.msi'
         Write-Host "==> Building MSI installer: $msiOut"
         & $wix.Source build -arch x64 'packaging\windfall.wxs' -o $msiOut
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -42,6 +42,11 @@ try {
         Write-Host '    Install it with: dotnet tool install --global wix'
         Write-Host '    Then run:        wix build -arch x64 packaging\windfall.wxs -o target\release\windfall.msi'
     }
+
+    $artifacts = @($binPath)
+    if (Test-Path $msiOut) { $artifacts += (Resolve-Path $msiOut).Path }
+    & (Join-Path $PSScriptRoot 'sign-release.ps1') @artifacts
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
 }
