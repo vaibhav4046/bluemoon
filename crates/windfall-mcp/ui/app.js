@@ -41,6 +41,52 @@ const stateGlyphs = {
   done: "\u2713",
 };
 
+// ---------- provider marks (original vector glyphs, not official logos) ----------
+
+const providerMarks = {
+  openai: '<path d="M8 1.5 13.5 4.7v6.6L8 14.5 2.5 11.3V4.7Z"/><path d="M8 4.6 11 6.3v3.4L8 11.4 5 9.7V6.3Z"/>',
+  anthropic: '<path d="M3 13 8 3l5 10"/><path d="M5 10h6"/>',
+  gemini: '<path d="M8 1.5c.9 3.6 2.9 5.6 6.5 6.5-3.6.9-5.6 2.9-6.5 6.5-.9-3.6-2.9-5.6-6.5-6.5C5.1 7.1 7.1 5.1 8 1.5Z"/>',
+  openrouter: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2v12"/>',
+  ollama: '<rect x="2.5" y="3.5" width="11" height="3.4" rx="1.7"/><rect x="2.5" y="9.1" width="11" height="3.4" rx="1.7"/>',
+  lmstudio: '<path d="M8 1.5 14 5v6l-6 3.5L2 11V5Z"/><path d="M2 5l6 3.5L14 5M8 8.5v6"/>',
+  deepseek: '<path d="M2 10.5c2.6 2.8 5.8 2.6 8.2-.2 1.7-2 2.6-1.2 3.8-2.3"/><circle cx="5.2" cy="6.2" r="1"/>',
+  groq: '<path d="M12.6 4.4A5.4 5.4 0 1 0 13.4 8H8.4"/>',
+  xai: '<path d="M3 13 13 3M3 3l10 10"/>',
+  qwen: '<circle cx="8" cy="8" r="6"/><path d="M9.6 9.6 13 13"/>',
+  mistral: '<path d="M2 12.5h12M4 8.5h8M6 4.5h4"/>',
+  "llama-cpp": '<path d="M8 2 14 13H2Z"/>',
+  vllm: '<path d="M9 1 3 9h4l-1 6 6-8H8Z"/>',
+  jan: '<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><path d="M9.5 5v4.4a2.1 2.1 0 0 1-4.2 0"/>',
+  koboldcpp: '<path d="M8 1.5 14.5 8 8 14.5 1.5 8Z"/><path d="M8 5v6"/>',
+  gpt4all: '<circle cx="8" cy="8" r="6"/><circle cx="6" cy="6" r=".9"/><circle cx="10" cy="6" r=".9"/><circle cx="6" cy="10" r=".9"/><circle cx="10" cy="10" r=".9"/>',
+  "foundry-local": '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><circle cx="8" cy="8" r="2"/>',
+  anythingllm: '<path d="M2.5 3.5h11v7h-5.5L4.5 13v-2.5h-2Z"/>',
+  "whisper-local": '<rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0M8 12v2"/>',
+  native: '<path d="M2 3.6 7.4 2.8v5H2Zm0 5h5.4v5L2 12.6Zm6.6-6L14 1.8v6H8.6Zm0 6H14v6l-5.4-1Z"/>',
+  headroom: '<path d="M2 11h12M4 7.5h8M6 4h4"/><path d="M5 14h6"/>',
+  vercel: '<path d="M8 2.5 14.5 13.5h-13Z"/>',
+  "opencode-zen": '<circle cx="8" cy="8" r="6"/><path d="M5.2 8h5.6"/>',
+  default: '<circle cx="8" cy="8" r="3"/>',
+};
+
+function providerKey(spec) {
+  const raw = String(spec || "").trim().toLowerCase();
+  if (!raw || raw === "off") return "";
+  const prefix = raw.split(":")[0];
+  if (prefix === "google") return "gemini";
+  if (prefix === "opencode" || prefix === "opencode-zen") return "opencode-zen";
+  if (prefix === "windows" || prefix === "sapi") return "native";
+  return prefix;
+}
+
+function providerMark(spec) {
+  const key = providerKey(spec);
+  if (!key) return "";
+  const body = providerMarks[key] || providerMarks.default;
+  return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+
 // ---------- render batching ----------
 
 let dirty = new Set();
@@ -692,6 +738,57 @@ async function loadStatus() {
   }
 }
 
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+// Fill the model picker with the models running on this PC, and show which
+// local apps answered as chips with their marks.
+async function loadLocalModels() {
+  const ps = $("#planner-select");
+  const chips = $("#local-model-chips");
+  let models = [];
+  try {
+    const r = await api("/api/local-models");
+    models = Array.isArray(r.models) ? r.models : [];
+  } catch {
+    return;
+  }
+  const old = $("#local-models-group");
+  if (old) old.remove();
+  if (!models.length) {
+    if (chips) chips.innerHTML = "";
+    return;
+  }
+  if (ps) {
+    const group = document.createElement("optgroup");
+    group.label = "On this PC";
+    group.id = "local-models-group";
+    for (const m of models) {
+      if ([...ps.options].some((o) => o.value === m.spec)) continue;
+      const opt = document.createElement("option");
+      opt.value = m.spec;
+      opt.textContent = `${m.server_name}: ${m.model}`;
+      group.appendChild(opt);
+    }
+    if (group.children.length) ps.appendChild(group);
+  }
+  if (chips) {
+    const servers = new Map();
+    for (const m of models) {
+      const entry = servers.get(m.server_id) || { name: m.server_name, count: 0 };
+      entry.count += 1;
+      servers.set(m.server_id, entry);
+    }
+    chips.innerHTML = [...servers.entries()]
+      .map(([id, srv]) =>
+        `<span class="wf-chip">${providerMark(id)}<span>${escapeHtml(srv.name)}</span><b>${srv.count}</b></span>`)
+      .join("");
+  }
+}
+
 function renderStatus() {
   const s = state.status || {};
   const badge = $("#status-badge");
@@ -730,6 +827,15 @@ function renderStatus() {
   if (s.decider) $("#model-decider").textContent = s.decider;
   $("#model-stt").textContent = s.stt || "native";
   $("#model-live").textContent = s.live || "off";
+  for (const [iconId, spec] of [
+    ["icon-planner", s.planner],
+    ["icon-decider", s.decider],
+    ["icon-stt", s.stt || "native"],
+    ["icon-live", s.live || ""],
+  ]) {
+    const icon = $(`#${iconId}`);
+    if (icon) icon.innerHTML = providerMark(spec);
+  }
   if (typeof s.live_active === "boolean") {
     paintLiveToggle(s.live_active);
   } else if (s.live && !state.live) {
@@ -1290,7 +1396,7 @@ async function boot() {
       );
     }
   }
-  await Promise.all([loadStatus(), loadRecent(), loadWindows()]);
+  await Promise.all([loadStatus(), loadRecent(), loadWindows(), loadLocalModels()]);
   connectSocket();
   setInterval(loadStatus, 5000);
   setInterval(loadWindows, 12000);

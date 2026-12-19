@@ -400,6 +400,26 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   0.014 ms, safety Tier-1 1.945 ms, risk 0.390 ms, JPEG 14.26 ms, change gate
   0.011 ms, input plan 0.0027 ms, local pipeline 0.0020 / 0.0579 ms p50/p95,
   live capture 12.8 fps / 77.9 ms, UIA 271.6 ms / 3 elements.
+- [x] Local model discovery everywhere: `windfall_core::connect::list_local_models`
+  probes the nine known loopback runtimes and reads their model lists
+  (`/api/tags` for Ollama, `/v1/models` for OpenAI-style servers), with a
+  tolerant HTTP reader that keeps bytes received before a timeout. Surfaced as
+  `windfall models --local [--json]`, as `/api/local-models` on the dashboard,
+  and as an "On this PC" group plus server chips in the companion UI. Verified
+  live: `ollama:gemma3:4b` listed by the CLI and the UI.
+- [x] Companion UI polish: inline SVG provider marks next to each model role,
+  local-server chips, a Drop favicon, and the CSP now allows inline style
+  attributes (`style-src 'self' 'unsafe-inline'`, scripts stay strict), which
+  removes the console errors the embedded UI had on every load.
+- [x] Release rebuild #13: `target\release\windfall.exe` 27,892,224 bytes,
+  SHA-256 `3287ca571f669565bfb794161b6d6759edb2d70ab2afad1cfbd783add3154a40`,
+  cross-process E2E 4/4 passed in 31.96 s,
+  `target\release\windfall.msi` SHA-256
+  `7163f1bd2585545d0a7090a42463f26ac205dee63eb309c2da995ee0c275b0a9`.
+  Full gate: 410 passed / 0 failed. Bench (`-n 10`): DSL 0.020 ms, safety
+  Tier-1 2.090 ms, risk 0.237 ms, JPEG 10.29 ms, change gate 0.009 ms, input
+  plan 0.0021 ms, local pipeline 0.0013 / 0.0230 ms p50/p95, live capture
+  5.3 fps / 189.1 ms, UIA 277.6 ms / 14 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

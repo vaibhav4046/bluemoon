@@ -317,6 +317,54 @@ code, kbd, pre, .wf-mono {
 .wf-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .wf-kv { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 
+/* Provider marks: original vector glyphs next to model names. */
+.wf-icon {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-left: auto;
+  color: var(--accent-primary);
+  opacity: 0.9;
+}
+.wf-kv .wf-icon + code {
+  margin-left: var(--space-2);
+}
+.wf-icon svg,
+.wf-chip svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.wf-local-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wf-local-chips:empty {
+  display: none;
+}
+.wf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-bg);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.wf-chip svg {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-primary);
+}
+.wf-chip b {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
 /* ---------- Skydive Companion Glass Popover ---------- */
 
 .wf-popover-card {

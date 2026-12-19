@@ -21,9 +21,24 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #12 with the
-self-starting local model server, binary SHA-256
-`cd9732e9949f9dcdbbe2b3f88c0b82c74604f1a44a18354ea7978d86ac2c0e94`):
+`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #13 with local
+model discovery and the UI provider marks, binary SHA-256
+`3287ca571f669565bfb794161b6d6759edb2d70ab2afad1cfbd783add3154a40`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.020 ms |
+| Safety Tier-1 (3 commands) | 2.090 ms |
+| Risk heuristic (1 command) | 0.237 ms |
+| JPEG encode 1280x720 | 10.29 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0021 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0230 ms |
+| Live capture (full screen) | 5.3 fps, 189.1 ms/frame |
+| UIA tree (foreground window) | 277.6 ms, 14 elements |
+
+Rebuild #12, with the self-starting local model server (binary SHA-256
+`cd9732e9949f9dcdbbe2b3f88c0b82c74604f1a44a18354ea7978d86ac2c0e94`), read:
 
 | What | Measured |
 |---|---|

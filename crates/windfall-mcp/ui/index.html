@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' ws: http:">
+        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: http:">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.6c3.1 2.5 5.1 5.6 5.1 8.3A5.1 5.1 0 0 1 8 15a5.1 5.1 0 0 1-5.1-5.1C2.9 7.2 4.9 4.1 8 1.6Z' fill='%23ff7246'/%3E%3C/svg%3E">
   <title>Windfall</title>
   <link rel="stylesheet" href="/assets/tokens.css">
   <link rel="stylesheet" href="/assets/app.css">
@@ -48,10 +49,10 @@
         <section class="wf-card wf-glass-panel" aria-labelledby="models-h">
           <header><h2 id="models-h">AI Brain</h2><span class="wf-meta wf-pill-tag">Active</span></header>
           <div class="wf-stack" id="models-list">
-            <div class="wf-kv"><span class="wf-meta">Main AI</span><code id="model-planner">-</code></div>
-            <div class="wf-kv"><span class="wf-meta">Quick judge</span><code id="model-decider">-</code></div>
-            <div class="wf-kv"><span class="wf-meta">Voice STT</span><code id="model-stt">native</code></div>
-            <div class="wf-kv"><span class="wf-meta">Real-time</span><code id="model-live">off</code></div>
+            <div class="wf-kv"><span class="wf-meta">Main AI</span><span class="wf-icon" id="icon-planner" aria-hidden="true"></span><code id="model-planner">-</code></div>
+            <div class="wf-kv"><span class="wf-meta">Quick judge</span><span class="wf-icon" id="icon-decider" aria-hidden="true"></span><code id="model-decider">-</code></div>
+            <div class="wf-kv"><span class="wf-meta">Voice STT</span><span class="wf-icon" id="icon-stt" aria-hidden="true"></span><code id="model-stt">native</code></div>
+            <div class="wf-kv"><span class="wf-meta">Real-time</span><span class="wf-icon" id="icon-live" aria-hidden="true"></span><code id="model-live">off</code></div>
           </div>
         </section>
 
@@ -107,6 +108,7 @@
                 <option value="gemini:gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Free 20/day)</option>
               </select>
             </div>
+            <div class="wf-local-chips" id="local-model-chips" aria-live="polite"></div>
 
             <div class="wf-live-row" style="gap: 10px;">
               <label class="wf-meta" for="private-app-select" style="white-space: nowrap;">Privacy</label>

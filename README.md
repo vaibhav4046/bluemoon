@@ -182,17 +182,17 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.014 ms |
-| Safety Tier-1 (3 commands) | 1.945 ms |
-| Risk heuristic (1 command) | 0.390 ms |
-| JPEG encode 1280x720 | 14.26 ms |
-| Change gate (thumb + diff) | 0.011 ms |
-| Input plan (click) | 0.0027 ms |
-| Local command pipeline (p50 / p95) | 0.0020 / 0.0579 ms |
-| Live capture (full screen) | 12.8 fps, 77.9 ms/frame |
-| UIA tree (foreground window) | 271.6 ms, 3 elements |
+| DSL assemble + parse (5 lines) | 0.020 ms |
+| Safety Tier-1 (3 commands) | 2.090 ms |
+| Risk heuristic (1 command) | 0.237 ms |
+| JPEG encode 1280x720 | 10.29 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0021 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0230 ms |
+| Live capture (full screen) | 5.3 fps, 189.1 ms/frame |
+| UIA tree (foreground window) | 277.6 ms, 14 elements |
 
-Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 3.3 and 27.0 fps across runs (12.8 fps here, on a busy machine), and the UIA walk between 110.5 ms against a 14-element window and about 2 s against a 150-element one (271.6 ms against this 3-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 3.3 and 27.0 fps across runs (5.3 fps here), and the UIA walk between 110.5 ms against a 14-element window and about 2 s against a 150-element one (277.6 ms against this 14-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Saving tokens
 

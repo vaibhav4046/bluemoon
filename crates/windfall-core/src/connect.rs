@@ -29,6 +29,17 @@ pub struct LocalServerInfo {
     pub example_spec: String,
 }
 
+/// One model a running local AI server offers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalModelInfo {
+    pub server_id: String,
+    pub server_name: String,
+    pub base_url: String,
+    pub model: String,
+    /// Ready-to-use provider spec, e.g. `ollama:gemma3:4b`.
+    pub spec: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudProviderInfo {
     pub id: String,
@@ -305,74 +316,77 @@ pub(crate) fn tcp_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
+/// The local AI runtimes Windfall knows how to find:
+/// id, display name, port, OpenAI-style base URL, example spec.
+const LOCAL_SERVERS: [(&str, &str, u16, &str, &str); 9] = [
+    (
+        "ollama",
+        "Ollama",
+        11434,
+        "http://127.0.0.1:11434/v1",
+        "ollama:qwen2.5-vl",
+    ),
+    (
+        "lmstudio",
+        "LM Studio",
+        1234,
+        "http://127.0.0.1:1234/v1",
+        "lmstudio:local-model",
+    ),
+    (
+        "jan",
+        "Jan",
+        1337,
+        "http://127.0.0.1:1337/v1",
+        "jan:local-model",
+    ),
+    (
+        "llama-cpp",
+        "llama.cpp server",
+        8080,
+        "http://127.0.0.1:8080/v1",
+        "llama-cpp:local-model",
+    ),
+    (
+        "vllm",
+        "vLLM",
+        8000,
+        "http://127.0.0.1:8000/v1",
+        "vllm:local-model",
+    ),
+    (
+        "koboldcpp",
+        "KoboldCpp",
+        5001,
+        "http://127.0.0.1:5001/v1",
+        "koboldcpp:local-model",
+    ),
+    (
+        "gpt4all",
+        "GPT4All",
+        4891,
+        "http://127.0.0.1:4891/v1",
+        "gpt4all:local-model",
+    ),
+    (
+        "foundry-local",
+        "Microsoft Foundry Local",
+        5272,
+        "http://127.0.0.1:5272/v1",
+        "foundry-local:phi-4",
+    ),
+    (
+        "anythingllm",
+        "AnythingLLM",
+        3001,
+        "http://127.0.0.1:3001/api/v1/openai",
+        "anythingllm:workspace",
+    ),
+];
+
 /// Probe well-known local AI inference servers on loopback in parallel.
 pub fn discover_local_servers() -> Vec<LocalServerInfo> {
-    let candidates: [(&str, &str, u16, &str, &str); 9] = [
-        (
-            "ollama",
-            "Ollama",
-            11434,
-            "http://127.0.0.1:11434/v1",
-            "ollama:qwen2.5-vl",
-        ),
-        (
-            "lmstudio",
-            "LM Studio",
-            1234,
-            "http://127.0.0.1:1234/v1",
-            "lmstudio:local-model",
-        ),
-        (
-            "jan",
-            "Jan",
-            1337,
-            "http://127.0.0.1:1337/v1",
-            "jan:local-model",
-        ),
-        (
-            "llama-cpp",
-            "llama.cpp server",
-            8080,
-            "http://127.0.0.1:8080/v1",
-            "llama-cpp:local-model",
-        ),
-        (
-            "vllm",
-            "vLLM",
-            8000,
-            "http://127.0.0.1:8000/v1",
-            "vllm:local-model",
-        ),
-        (
-            "koboldcpp",
-            "KoboldCpp",
-            5001,
-            "http://127.0.0.1:5001/v1",
-            "koboldcpp:local-model",
-        ),
-        (
-            "gpt4all",
-            "GPT4All",
-            4891,
-            "http://127.0.0.1:4891/v1",
-            "gpt4all:local-model",
-        ),
-        (
-            "foundry-local",
-            "Microsoft Foundry Local",
-            5272,
-            "http://127.0.0.1:5272/v1",
-            "foundry-local:phi-4",
-        ),
-        (
-            "anythingllm",
-            "AnythingLLM",
-            3001,
-            "http://127.0.0.1:3001/api/v1/openai",
-            "anythingllm:workspace",
-        ),
-    ];
-    let handles: Vec<_> = candidates
+    let handles: Vec<_> = LOCAL_SERVERS
         .into_iter()
         .map(|(id, name, port, url, spec)| {
             std::thread::spawn(move || LocalServerInfo {
@@ -385,6 +399,102 @@ pub fn discover_local_servers() -> Vec<LocalServerInfo> {
         })
         .collect();
     handles.into_iter().filter_map(|h| h.join().ok()).collect()
+}
+
+/// Every model the running local AI servers report, probed in parallel.
+/// One short loopback request per server, no retries.
+pub fn list_local_models() -> Vec<LocalModelInfo> {
+    let handles: Vec<_> = LOCAL_SERVERS
+        .into_iter()
+        .filter(|(_, _, port, _, _)| tcp_open(*port))
+        .map(|(id, name, _port, url, _spec)| {
+            std::thread::spawn(move || {
+                let models = if id == "ollama" {
+                    models_at(url, "/api/tags", "name")
+                } else {
+                    models_at(url, "/v1/models", "id")
+                };
+                models
+                    .into_iter()
+                    .map(|model| LocalModelInfo {
+                        server_id: id.into(),
+                        server_name: name.into(),
+                        base_url: url.into(),
+                        spec: format!("{id}:{model}"),
+                        model,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .flatten()
+        .collect()
+}
+
+/// GET `path` from a loopback HTTP server and pull `"<key>":"..."` values.
+pub fn models_at(base_url: &str, path: &str, key: &str) -> Vec<String> {
+    match http_get(base_url, path) {
+        Some(body) => parse_json_names(&body, key),
+        None => Vec::new(),
+    }
+}
+
+/// Pull `"<key>":"..."` values out of a JSON body (no serde needed for this).
+pub fn parse_json_names(body: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(pos) = rest.find(&needle) {
+        rest = &rest[pos + needle.len()..];
+        let Some(colon) = rest.find(':') else { break };
+        rest = &rest[colon + 1..];
+        let Some(start) = rest.find('"') else { break };
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else { break };
+        let name = &after[..end];
+        if !name.is_empty() {
+            out.push(name.to_string());
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
+/// One GET against a loopback HTTP server, returning the whole body.
+fn http_get(base_url: &str, path: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+
+    let rest = base_url.split("://").nth(1).unwrap_or(base_url);
+    let authority = rest.split(['/', '?']).next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let addr = authority.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(1200)))
+        .ok()?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.0\r\nHost: {authority}\r\nAccept: application/json\r\n\r\n"
+    )
+    .ok()?;
+    // Read until the server closes. A slow server that keeps the socket open
+    // must not throw away the bytes that already arrived when the timeout hits.
+    let mut body = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8(body).ok()
 }
 
 /// Check which BYOM cloud providers have a key in the environment or Credential Manager.
@@ -486,5 +596,49 @@ mod tests {
         assert!(locals.iter().any(|s| s.id == "foundry-local"));
         let clouds = discover_cloud_providers();
         assert!(clouds.iter().any(|c| c.id == "openai"));
+    }
+
+    #[test]
+    fn parses_model_names_from_json() {
+        let tags = r#"{"models":[{"name":"gemma3:4b"},{"name":"qwen3:8b"}]}"#;
+        assert_eq!(
+            parse_json_names(tags, "name"),
+            vec!["gemma3:4b".to_string(), "qwen3:8b".to_string()]
+        );
+        let openai = r#"{"object":"list","data":[{"id":"qwen2.5-vl-7b"},{"id":"llama-3.2-3b"}]}"#;
+        assert_eq!(
+            parse_json_names(openai, "id"),
+            vec!["qwen2.5-vl-7b".to_string(), "llama-3.2-3b".to_string()]
+        );
+        assert!(parse_json_names("{}", "name").is_empty());
+        assert!(parse_json_names("", "id").is_empty());
+    }
+
+    #[test]
+    fn models_at_reads_a_loopback_server() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf);
+                let body = r#"{"models":[{"name":"gemma3:4b"}]}"#;
+                let response = format!(
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(response.as_bytes());
+            }
+        });
+        let models = models_at(&format!("http://{addr}"), "/api/tags", "name");
+        assert_eq!(models, vec!["gemma3:4b".to_string()]);
+        // A dead port is an empty list, never an error or a hang.
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert!(models_at(&format!("http://127.0.0.1:{dead}"), "/v1/models", "id").is_empty());
+        assert!(models_at("", "/v1/models", "id").is_empty());
     }
 }

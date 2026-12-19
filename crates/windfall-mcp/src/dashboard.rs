@@ -58,6 +58,7 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/config", get(api_config))
         .route("/api/apps", get(api_apps))
         .route("/api/models", get(api_models))
+        .route("/api/local-models", get(api_local_models))
         .route("/api/speech", get(api_speech))
         .route("/api/windows", get(api_windows))
         .route("/api/frame", get(api_frame))
@@ -361,6 +362,14 @@ async fn api_models(
         catalogs.insert((*vendor).to_string(), entry);
     }
     Json(Value::Object(catalogs))
+}
+
+async fn api_local_models() -> Json<Value> {
+    let models = tokio::task::spawn_blocking(windfall_core::connect::list_local_models)
+        .await
+        .unwrap_or_default();
+    let count = models.len();
+    Json(json!({ "models": models, "count": count }))
 }
 
 async fn api_speech() -> Json<Value> {
@@ -1360,7 +1369,8 @@ mod tests {
     #[test]
     fn no_external_urls_anywhere_in_the_bundle() {
         for file in ["index.html", "app.css", "app.js", "tokens.css"] {
-            let text = ui_file(file);
+            // The SVG XML namespace is an identifier, never a fetched URL.
+            let text = ui_file(file).replace("http://www.w3.org/2000/svg", "");
             assert!(!text.contains("http://"), "{file} has an http:// reference");
             assert!(
                 !text.contains("https://"),

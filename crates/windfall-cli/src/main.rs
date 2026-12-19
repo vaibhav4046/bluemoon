@@ -82,6 +82,9 @@ struct ModelsArgs {
     /// Show every model instead of filtering to vision+tools
     #[arg(long)]
     all: bool,
+    /// List models served on this PC (Ollama, LM Studio) with their provider spec
+    #[arg(long)]
+    local: bool,
     /// Machine-readable JSON output
     #[arg(long)]
     json: bool,
@@ -1114,6 +1117,22 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
 
 fn models_cmd(args: ModelsArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     let cfg = load_config(config_path.as_deref());
+    if args.local {
+        let local = windfall_core::connect::list_local_models();
+        if args.json {
+            println!("{}", serde_json::json!({ "models": local }));
+        } else if local.is_empty() {
+            println!("No local AI server answered.");
+            println!("Start Ollama (ollama serve) or LM Studio, then run this again.");
+        } else {
+            println!("Models available on this PC:");
+            for m in &local {
+                println!("  {:<42} {} ({})", m.spec, m.server_name, m.base_url);
+            }
+            println!("\nUse one with: windfall run \"...\" --provider <spec>");
+        }
+        return 0;
+    }
     match windfall_llm::catalog::load(&args.vendor, &cfg, args.refresh) {
         Ok(cat) => {
             let list = if args.all {

@@ -5,8 +5,6 @@
 //! configured cloud model has a key, respect that choice. Otherwise say so
 //! plainly and still start the useful parts.
 
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// What `windfall start` decided to use.
@@ -57,63 +55,18 @@ pub fn best_local(models: &[String]) -> Option<String> {
     clean.first().map(|m| (*m).clone())
 }
 
-/// Host and port from a provider base URL like `http://127.0.0.1:11434`.
-fn host_port(base_url: &str) -> Option<String> {
-    let rest = base_url.split("://").nth(1).unwrap_or(base_url);
-    let authority = rest.split(['/', '?']).next()?.trim();
-    if authority.is_empty() {
-        return None;
-    }
-    let host = authority.split(':').next().unwrap_or(authority);
-    let port = authority.split(':').nth(1).unwrap_or("80");
-    Some(format!("{host}:{port}"))
-}
-
 /// Model names reported by a local Ollama server, or none if it is not
 /// running. One short loopback request, no retries, never blocks a start.
 pub fn ollama_models(base_url: &str) -> Vec<String> {
-    let Some(addr) = host_port(base_url) else {
-        return Vec::new();
-    };
-    let Ok(mut addrs) = addr.to_socket_addrs() else {
-        return Vec::new();
-    };
-    let Some(sock) = addrs.next() else {
-        return Vec::new();
-    };
-    let Ok(mut stream) = TcpStream::connect_timeout(&sock, Duration::from_millis(300)) else {
-        return Vec::new();
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
-    let request = "GET /api/tags HTTP/1.0\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n\r\n";
-    if stream.write_all(request.as_bytes()).is_err() {
-        return Vec::new();
-    }
-    let mut body = String::new();
-    if stream.read_to_string(&mut body).is_err() {
-        return Vec::new();
-    }
-    parse_tags(&body)
+    windfall_core::connect::models_at(base_url, "/api/tags", "name")
 }
 
-/// Pull `"name":"..."` values out of an `/api/tags` response.
-pub fn parse_tags(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(pos) = rest.find("\"name\"") {
-        rest = &rest[pos + 6..];
-        let Some(colon) = rest.find(':') else { break };
-        rest = &rest[colon + 1..];
-        let Some(start) = rest.find('"') else { break };
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('"') else { break };
-        let name = &after[..end];
-        if !name.is_empty() {
-            out.push(name.to_string());
-        }
-        rest = &after[end..];
-    }
-    out
+/// Model ids reported by an OpenAI-compatible server (LM Studio, llama.cpp,
+/// vLLM) on `/v1/models`, or none if it is not running.
+pub fn openai_models(base_url: &str) -> Vec<String> {
+    let base = base_url.trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    windfall_core::connect::models_at(base, "/v1/models", "id")
 }
 
 /// Make sure a local Ollama server is answering, starting it when it is
@@ -182,7 +135,6 @@ pub fn ollama_exe_in(local_appdata: Option<&std::path::Path>) -> std::path::Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     fn local(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -228,30 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_tags_body() {
-        let body = r#"{"models":[{"name":"gemma3:4b","model":"gemma3:4b"},{"name":"qwen3:8b"}]}"#;
-        assert_eq!(parse_tags(body), local(&["gemma3:4b", "qwen3:8b"]));
-        assert!(parse_tags("{}").is_empty());
-    }
-
-    #[test]
-    fn parses_host_and_port() {
-        assert_eq!(
-            host_port("http://127.0.0.1:11434").as_deref(),
-            Some("127.0.0.1:11434")
-        );
-        assert_eq!(
-            host_port("http://localhost:8080/v1").as_deref(),
-            Some("localhost:8080")
-        );
-        assert_eq!(
-            host_port("https://example.com").as_deref(),
-            Some("example.com:80")
-        );
-        assert_eq!(host_port(""), None);
-    }
-
-    #[test]
     fn finds_the_ollama_executable() {
         let dir = std::env::temp_dir().join(format!("wf-ollama-{}", std::process::id()));
         let exe = dir.join("Programs").join("Ollama").join("ollama.exe");
@@ -266,35 +194,5 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);
-    }
-
-    #[test]
-    fn talks_to_a_loopback_tags_server() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            if let Ok((mut sock, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf);
-                let body = r#"{"models":[{"name":"gemma3:4b"}]}"#;
-                let response = format!(
-                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(response.as_bytes());
-            }
-        });
-        let models = ollama_models(&format!("http://{addr}"));
-        assert_eq!(models, local(&["gemma3:4b"]));
-    }
-
-    #[test]
-    fn a_closed_port_is_not_an_error() {
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        assert!(ollama_models(&format!("http://127.0.0.1:{port}")).is_empty());
-        assert!(ollama_models("").is_empty());
     }
 }
