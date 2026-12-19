@@ -5,6 +5,8 @@
 #   $env:WINDFALL_SIGN_PFX = 'C:\path\to\cert.pfx'
 #   $env:WINDFALL_SIGN_PASSWORD = '<password>'
 #
+# Uses signtool.exe from the Windows SDK when it is installed, and falls back
+# to PowerShell's Set-AuthenticodeSignature for a certificate in the store.
 # Without either variable it prints how to enable signing and exits 0, so the
 # release build stays reproducible on machines without a certificate.
 param(
@@ -33,9 +35,42 @@ if (-not $signtool) {
         if (Test-Path $candidate) { $signtool = $candidate }
     }
 }
+
 if (-not $signtool) {
-    Write-Error 'A signing certificate is configured but signtool.exe was not found (install the Windows SDK).'
-    exit 1
+    if ($pfx) {
+        Write-Error 'signtool.exe is required to sign with a PFX file (install the Windows SDK).'
+        exit 1
+    }
+    $certificate = Get-ChildItem Cert:\CurrentUser\My\$cert -ErrorAction SilentlyContinue
+    if (-not $certificate) {
+        Write-Error "no certificate with thumbprint $cert in Cert:\CurrentUser\My"
+        exit 1
+    }
+    Write-Host '==> signtool.exe not found; using PowerShell Authenticode signing.'
+    foreach ($file in $Files) {
+        if (-not (Test-Path $file)) {
+            Write-Error "cannot sign missing file: $file"
+            exit 1
+        }
+        $result = Set-AuthenticodeSignature -FilePath $file -Certificate $certificate `
+            -TimestampServer 'http://timestamp.digicert.com'
+        switch ($result.Status) {
+            'Valid' { Write-Host "==> Signed and verified: $file" }
+            'UnknownError' {
+                if ($result.SignerCertificate) {
+                    Write-Host "==> Signed: $file (the certificate is not trusted on this machine)"
+                } else {
+                    Write-Error "signing failed for ${file}: $($result.StatusMessage)"
+                    exit 1
+                }
+            }
+            default {
+                Write-Error "signing failed for ${file}: $($result.StatusMessage)"
+                exit 1
+            }
+        }
+    }
+    exit 0
 }
 
 foreach ($file in $Files) {
