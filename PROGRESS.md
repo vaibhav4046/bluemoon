@@ -300,6 +300,13 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 1.399 ms, risk 0.238 ms, JPEG 10.78 ms, change gate 0.010 ms, input
   plan 0.0016 ms, local pipeline 0.0013 / 0.0175 ms p50/p95, live capture
   16.3 fps / 61.2 ms, UIA 456.4 ms / 128 elements.
+- [x] Local speech, third pass: multilingual output verified with real audio
+  from public speechbrain example clips, not English-only guesses:
+  `speechbrain/asr-wav2vec2-commonvoice-fr` example-fr.wav (44.1 kHz, resampled)
+  transcribed as "mon chien est le plus beau" with `--language fr`, and
+  `speechbrain/asr-wav2vec2-commonvoice-de` example-de.wav (16 kHz) as
+  "Wir würden gerne am Dienstag zum Essen kommen. Geht das?" with
+  `--language de`, both through `windfall transcribe --stt sherpa:whisper-base`.
 - [x] Local speech, second pass: multilingual Whisper models added to the
   loadable catalog (`sherpa:whisper-tiny`, `whisper-base`, `whisper-small`;
   `whisper-tiny` verified live: "Open Notepad and Type Hello World"), and the

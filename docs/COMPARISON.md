@@ -145,9 +145,10 @@ safety gate. Each wins somewhere; none wins everywhere.
 - Freefall has a macOS-native app, 30k stars of community, a broader local
   ONNX speech catalog (parakeet, canary, whisper variants) and a public
   p50/p95 latency page. Windfall now runs ONNX Whisper in-process too
-  (sherpa-onnx, statically linked, `stt = "local"`) but its pinned loadable
-  catalog is two English Whisper models, and its latency evidence is
-  component-level.
+  (sherpa-onnx, statically linked, `stt = "local"`) with five pinned models
+  including multilingual ones (French and German clips verified), but
+  Freefall's engine also loads its parakeet/canary models, and Windfall's
+  latency evidence is component-level.
 - Freefall also covers macOS and preview Linux; Windfall is Windows-only.
 
 ## Rules this project keeps
