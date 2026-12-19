@@ -402,7 +402,7 @@ fn main() {
         }
         Cmd::Start(args) => {
             let mut cfg = load_config(config.as_deref());
-            let local = windfall_cli::start::ollama_models(&cfg.provider("ollama").base_url);
+            let local = windfall_cli::start::ensure_ollama(&cfg.provider("ollama").base_url);
             let provider = cfg.model.planner.split(':').next().unwrap_or("");
             let keyed = matches!(windfall_llm::key_for(&cfg, provider), Ok(Some(_)));
             match windfall_cli::start::choose(&cfg.model.planner, keyed, &local) {

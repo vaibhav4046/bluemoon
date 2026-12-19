@@ -385,6 +385,21 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   0.235 ms, JPEG 9.84 ms, change gate 0.009 ms, input plan 0.0011 ms, local
   pipeline 0.0012 / 0.0168 ms p50/p95, live capture 3.4 fps / 293.0 ms, UIA
   472.7 ms / 131 elements.
+- [x] `windfall start` now brings the local model server up itself: when
+  Ollama is installed but not answering, it is started hidden and probed for
+  up to 3 s (`start::ensure_ollama`). Verified with Ollama stopped:
+  `/api/status` reported `decider: local` and
+  `disclosure: "Local only -> Ollama (gemma3:4b)"`.
+- [x] Release rebuild #12 (self-starting local model server):
+  `target\release\windfall.exe` 27,845,120 bytes, SHA-256
+  `cd9732e9949f9dcdbbe2b3f88c0b82c74604f1a44a18354ea7978d86ac2c0e94`,
+  cross-process E2E 4/4 passed in 31.38 s,
+  `target\release\windfall.msi` SHA-256
+  `15a2e604055bf1eec8cbaa63e1b6f89ca4d6666b60ec079d6666878fb766e259`.
+  Full gate: 412 passed / 0 failed. Bench (`-n 10`, busy machine): DSL
+  0.014 ms, safety Tier-1 1.945 ms, risk 0.390 ms, JPEG 14.26 ms, change gate
+  0.011 ms, input plan 0.0027 ms, local pipeline 0.0020 / 0.0579 ms p50/p95,
+  live capture 12.8 fps / 77.9 ms, UIA 271.6 ms / 3 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

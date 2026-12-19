@@ -116,6 +116,69 @@ pub fn parse_tags(body: &str) -> Vec<String> {
     out
 }
 
+/// Make sure a local Ollama server is answering, starting it when it is
+/// installed but not running. Returns the model list (empty if unavailable).
+pub fn ensure_ollama(base_url: &str) -> Vec<String> {
+    let models = ollama_models(base_url);
+    if !models.is_empty() {
+        return models;
+    }
+    if !spawn_ollama() {
+        return models;
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(150));
+        let models = ollama_models(base_url);
+        if !models.is_empty() {
+            return models;
+        }
+    }
+    Vec::new()
+}
+
+/// Start `ollama serve` in the background without a console window.
+fn spawn_ollama() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe = ollama_exe_in(
+            std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .as_deref(),
+        );
+        Command::new(exe)
+            .arg("serve")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Where the Ollama executable is, given an optional `%LOCALAPPDATA%`.
+pub fn ollama_exe_in(local_appdata: Option<&std::path::Path>) -> std::path::PathBuf {
+    if let Some(exe) = std::env::var_os("OLLAMA_EXE").map(std::path::PathBuf::from) {
+        if exe.is_file() {
+            return exe;
+        }
+    }
+    if let Some(base) = local_appdata {
+        let exe = base.join("Programs").join("Ollama").join("ollama.exe");
+        if exe.is_file() {
+            return exe;
+        }
+    }
+    std::path::PathBuf::from("ollama.exe")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +249,23 @@ mod tests {
             Some("example.com:80")
         );
         assert_eq!(host_port(""), None);
+    }
+
+    #[test]
+    fn finds_the_ollama_executable() {
+        let dir = std::env::temp_dir().join(format!("wf-ollama-{}", std::process::id()));
+        let exe = dir.join("Programs").join("Ollama").join("ollama.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"stub").unwrap();
+        assert_eq!(ollama_exe_in(Some(&dir)), exe);
+        let empty = std::env::temp_dir().join(format!("wf-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(
+            ollama_exe_in(Some(&empty)),
+            std::path::PathBuf::from("ollama.exe")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

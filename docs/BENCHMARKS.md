@@ -21,9 +21,28 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #11 with
-`windfall start`, binary SHA-256
-`8e366cd9e23c40acb967595807c0aa676a046cad89dae0d183ab49755b1af908`):
+`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #12 with the
+self-starting local model server, binary SHA-256
+`cd9732e9949f9dcdbbe2b3f88c0b82c74604f1a44a18354ea7978d86ac2c0e94`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.014 ms |
+| Safety Tier-1 (3 commands) | 1.945 ms |
+| Risk heuristic (1 command) | 0.390 ms |
+| JPEG encode 1280x720 | 14.26 ms |
+| Change gate (thumb + diff) | 0.011 ms |
+| Input plan (click) | 0.0027 ms |
+| Local command pipeline (p50 / p95) | 0.0020 / 0.0579 ms |
+| Live capture (full screen) | 12.8 fps, 77.9 ms/frame |
+| UIA tree (foreground window) | 271.6 ms, 3 elements |
+
+This run happened while the machine was busy (every row is slower than
+rebuild #11), and the foreground window exposed only 3 elements. Reported as
+measured; the method and the ranges below are what matter.
+
+Rebuild #11, before that self-start (binary SHA-256
+`8e366cd9e23c40acb967595807c0aa676a046cad89dae0d183ab49755b1af908`), read:
 
 | What | Measured |
 |---|---|
@@ -37,7 +56,7 @@ Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
 | Live capture (full screen) | 3.4 fps, 293.0 ms/frame |
 | UIA tree (foreground window) | 472.7 ms, 131 elements |
 
-Two runs of this binary both saw live capture near 3.4 fps (the first read
+Two runs of that binary both saw live capture near 3.4 fps (the first read
 3.3 fps / 299.6 ms). Capture speed swings between about 3 and 27 fps on this
 shared desktop depending on load and compositor state, so the low reading is
 reported as measured, not hidden.
@@ -48,8 +67,8 @@ What a person actually waits for, measured on this machine:
 
 | Step | Measured |
 |---|---|
-| Instant phrase match + parse + Tier-1 gate + input plan | 0.0012 ms p50, 0.0168 ms p95 |
-| Tier-1 safety on three commands | about 1 ms |
+| Instant phrase match + parse + Tier-1 gate + input plan | 0.0012 ms p50, 0.0168 ms p95 (rebuild #11); 0.0020 / 0.0579 ms on a busy machine (rebuild #12) |
+| Tier-1 safety on three commands | about 1 ms (0.995 to 1.945 ms across runs) |
 | Local planner, 4B model on the RTX 3050 | about 50 tokens/s generation, about 30 tokens/s prompt; a 755-token prompt took about 25 s cold and 0.8 s with the prompt cache warm |
 | App launch (`open`) | dominated by the app itself (typically 100 ms to seconds), not by Windfall |
 
