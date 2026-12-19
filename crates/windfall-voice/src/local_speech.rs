@@ -232,6 +232,87 @@ pub const CATALOG: &[LocalSpeechModel] = &[
             },
         ],
     },
+    LocalSpeechModel {
+        spec: "sherpa:whisper-tiny",
+        folder: "sherpa-whisper-tiny",
+        repo: "csukuangfj/sherpa-onnx-whisper-tiny",
+        revision: "65176e2deb88badc814a94058666cadccc29b61c",
+        kind: "sherpa-whisper",
+        files: &[
+            ModelFileSpec {
+                local_name: "tiny-encoder.int8.onnx",
+                remote_path: "tiny-encoder.int8.onnx",
+                bytes: 12_937_772,
+                sha256: "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
+            },
+            ModelFileSpec {
+                local_name: "tiny-decoder.int8.onnx",
+                remote_path: "tiny-decoder.int8.onnx",
+                bytes: 89_855_401,
+                sha256: "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
+            },
+            ModelFileSpec {
+                local_name: "tiny-tokens.txt",
+                remote_path: "tiny-tokens.txt",
+                bytes: 816_730,
+                sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+            },
+        ],
+    },
+    LocalSpeechModel {
+        spec: "sherpa:whisper-base",
+        folder: "sherpa-whisper-base",
+        repo: "csukuangfj/sherpa-onnx-whisper-base",
+        revision: "bb53ee204431c90d314c1cc08d28d23e5b7927cc",
+        kind: "sherpa-whisper",
+        files: &[
+            ModelFileSpec {
+                local_name: "base-encoder.int8.onnx",
+                remote_path: "base-encoder.int8.onnx",
+                bytes: 29_120_534,
+                sha256: "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
+            },
+            ModelFileSpec {
+                local_name: "base-decoder.int8.onnx",
+                remote_path: "base-decoder.int8.onnx",
+                bytes: 130_672_026,
+                sha256: "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
+            },
+            ModelFileSpec {
+                local_name: "base-tokens.txt",
+                remote_path: "base-tokens.txt",
+                bytes: 816_730,
+                sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+            },
+        ],
+    },
+    LocalSpeechModel {
+        spec: "sherpa:whisper-small",
+        folder: "sherpa-whisper-small",
+        repo: "csukuangfj/sherpa-onnx-whisper-small",
+        revision: "8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
+        kind: "sherpa-whisper",
+        files: &[
+            ModelFileSpec {
+                local_name: "small-encoder.int8.onnx",
+                remote_path: "small-encoder.int8.onnx",
+                bytes: 112_442_483,
+                sha256: "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+            },
+            ModelFileSpec {
+                local_name: "small-decoder.int8.onnx",
+                remote_path: "small-decoder.int8.onnx",
+                bytes: 262_226_114,
+                sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+            },
+            ModelFileSpec {
+                local_name: "small-tokens.txt",
+                remote_path: "small-tokens.txt",
+                bytes: 816_730,
+                sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+            },
+        ],
+    },
 ];
 
 pub fn is_local_spec(spec: &str) -> bool {
@@ -425,18 +506,28 @@ mod tests {
 
     #[test]
     fn catalog_has_the_pinned_models() {
-        assert_eq!(CATALOG.len(), 6);
+        assert_eq!(CATALOG.len(), 9);
         assert!(is_local_spec("parakeet:v3"));
         assert!(is_local_spec("canary:180m-flash"));
         assert!(is_local_spec("whisper:small"));
         assert!(is_local_spec("whisper:turbo"));
         assert!(is_local_spec("sherpa:whisper-tiny.en"));
         assert!(is_local_spec("sherpa:whisper-base.en"));
+        assert!(is_local_spec("sherpa:whisper-tiny"));
+        assert!(is_local_spec("sherpa:whisper-base"));
+        assert!(is_local_spec("sherpa:whisper-small"));
         for m in CATALOG {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64, "bad sha256 len for {}", f.local_name);
                 assert!(f.bytes > 0);
             }
+        }
+    }
+
+    #[test]
+    fn every_loadable_spec_is_in_the_catalog() {
+        for spec in crate::local_onnx::LOADABLE {
+            assert!(is_local_spec(spec), "{spec} is not in the catalog");
         }
     }
 

@@ -14,8 +14,14 @@ use sherpa_rs::whisper::{WhisperConfig, WhisperRecognizer};
 use crate::local_speech;
 use crate::stt::{clean_transcript, normalize_language, SttError, SttFuture, SttProvider};
 
-/// Catalog specs the local engine can load, best first.
-pub const LOADABLE: &[&str] = &["sherpa:whisper-base.en", "sherpa:whisper-tiny.en"];
+/// Catalog specs the local engine can load, best default first.
+pub const LOADABLE: &[&str] = &[
+    "sherpa:whisper-base.en",
+    "sherpa:whisper-small",
+    "sherpa:whisper-base",
+    "sherpa:whisper-tiny.en",
+    "sherpa:whisper-tiny",
+];
 
 /// Offline Whisper inference on the CPU.
 pub struct LocalOnnxStt {

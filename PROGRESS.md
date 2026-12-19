@@ -300,6 +300,21 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 1.399 ms, risk 0.238 ms, JPEG 10.78 ms, change gate 0.010 ms, input
   plan 0.0016 ms, local pipeline 0.0013 / 0.0175 ms p50/p95, live capture
   16.3 fps / 61.2 ms, UIA 456.4 ms / 128 elements.
+- [x] Local speech, second pass: multilingual Whisper models added to the
+  loadable catalog (`sherpa:whisper-tiny`, `whisper-base`, `whisper-small`;
+  `whisper-tiny` verified live: "Open Notepad and Type Hello World"), and the
+  release link no longer mixes C runtimes (`/NODEFAULTLIB:LIBCMT` in
+  `.cargo/config.toml`: the release build has no LNK4098; debug test links
+  still warn because the prebuilt sherpa archive is release-CRT).
+- [x] Release rebuild #8: `target\release\windfall.exe` 27,788,800 bytes,
+  SHA-256 `dd97ceab544b508ce15a4e8d1bc82df725044a715ef93148e29ea82eae943989`,
+  cross-process E2E 4/4 passed in 29.91 s,
+  `target\release\windfall.msi` SHA-256
+  `6ef2370a693ad44fa4ffe67e1b666e3ba1817166e9c4eb3918e185e32e2f7333`.
+  Full gate: 402 passed / 0 failed. Bench (`-n 10`): DSL 0.008 ms, safety
+  Tier-1 1.404 ms, risk 0.222 ms, JPEG 9.86 ms, change gate 0.009 ms, input
+  plan 0.0024 ms, local pipeline 0.0013 / 0.0167 ms p50/p95, live capture
+  19.0 fps / 52.5 ms, UIA 446.4 ms / 129 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

@@ -169,10 +169,11 @@ not move the pointer:
 
 The built-in local recognizer runs Whisper through sherpa-onnx (ONNX Runtime,
 statically linked into the executable). Weights come from the pinned catalog in
-`local_speech.rs` (`sherpa:whisper-base.en`, `sherpa:whisper-tiny.en`) and are
-installed with `windfall speech-model install <spec>` after SHA-256
-verification. `stt = "local"` loads the best installed model;
-`windfall transcribe clip.wav --stt local` runs it on a file. Audio is
+`local_speech.rs` (five loadable Whisper models: `sherpa:whisper-base.en`,
+`whisper-small`, `whisper-base`, `whisper-tiny.en`, `whisper-tiny`, the last
+three multilingual) and are installed with `windfall speech-model install
+<spec>` after SHA-256 verification. `stt = "local"` loads the best installed
+model; `windfall transcribe clip.wav --stt local` runs it on a file. Audio is
 resampled to 16 kHz mono and inferred on a blocking thread, so the async voice
 loop stays free. The four Freefall-compatible catalog entries (parakeet,
 canary, whisper-small/turbo) are downloaded and verified but not loadable by

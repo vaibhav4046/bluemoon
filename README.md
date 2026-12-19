@@ -179,15 +179,15 @@ Frames arrive as the screen changes instead of as screenshot turns, and each com
 
 | What | Measured |
 |---|---|
-| DSL assemble + parse (5 lines) | 0.007 ms |
-| Safety Tier-1 (3 commands) | 1.399 ms |
-| Risk heuristic (1 command) | 0.238 ms |
-| JPEG encode 1280x720 | 10.78 ms |
-| Change gate (thumb + diff) | 0.010 ms |
-| Input plan (click) | 0.0016 ms |
-| Local command pipeline (p50 / p95) | 0.0013 / 0.0175 ms |
-| Live capture (full screen) | 16.3 fps, 61.2 ms/frame |
-| UIA tree (foreground window) | 456.4 ms, 128 elements |
+| DSL assemble + parse (5 lines) | 0.008 ms |
+| Safety Tier-1 (3 commands) | 1.404 ms |
+| Risk heuristic (1 command) | 0.222 ms |
+| JPEG encode 1280x720 | 9.86 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0024 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0167 ms |
+| Live capture (full screen) | 19.0 fps, 52.5 ms/frame |
+| UIA tree (foreground window) | 446.4 ms, 129 elements |
 
 Both the capture and UIA rows are load- and target-sensitive. On the same machine and code, live capture has read between 5.2 and 23.1 fps across runs (16.3 fps here), and the UIA walk has read from 110.5 ms against a 14-element window up to about 2 s against a 150-element one (456.4 ms against this 128-element one). The local pipeline row is the part Windfall owns: instant match, parse, safety gate and input plan, with model time and OS dispatch excluded. Treat them as measured range, not a spec. Methodology and all full tables: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -253,7 +253,7 @@ windfall connect --all                  # register with every detected AI app on
 
 **Is it code-signed?** Not yet. There is no Authenticode certificate, so the shipped `.exe` and `.msi` are unsigned. Verify the SHA-256 in the release notes.
 
-**What about offline speech-to-text?** Offline TTS and STT default to Windows SAPI 5.4 (`native`, no network, no key). Windfall also runs ONNX speech models in-process through sherpa-onnx: `windfall speech-model install sherpa:whisper-base.en`, then `stt = "local"` (or `windfall transcribe clip.wav --stt local`). `windfall speech-model install <name>` also manages the pinned Freefall-compatible ONNX catalog (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`) with SHA-256 verification; those four are not loadable by the built-in engine yet, so pair them with a loopback `whisper-local` server.
+**What about offline speech-to-text?** Offline TTS and STT default to Windows SAPI 5.4 (`native`, no network, no key). Windfall also runs ONNX speech models in-process through sherpa-onnx: `windfall speech-model install sherpa:whisper-base.en`, then `stt = "local"` (or `windfall transcribe clip.wav --stt local`). Five pinned Whisper models load, including multilingual `sherpa:whisper-small`, `sherpa:whisper-base` and `sherpa:whisper-tiny`. The Freefall-compatible catalog (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`) is managed with SHA-256 verification too, but those four are not loadable by the built-in engine yet; pair them with a loopback `whisper-local` server.
 
 **Is Headroom integrated?** As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.
 

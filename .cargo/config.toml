@@ -1,10 +1,17 @@
 # Project-wide build settings.
 #
 # sherpa-onnx is linked statically (see crates/windfall-voice/Cargo.toml), and
-# its ONNX Runtime / espeak-ng archives reference Windows system libraries that
-# the sys crate does not list. Without these the final link fails on MSVC.
+# its prebuilt ONNX Runtime / espeak-ng archives were compiled against the
+# static MSVC CRT. Rust uses the dynamic CRT, so the linker otherwise emits
+# LNK4098 and the process would carry two C runtimes. Excluding LIBCMT makes
+# the archive's CRT calls resolve to the same dynamic CRT as the rest of the
+# binary; the full test suite and a real transcription run check the result.
+#
+# The extra system libraries are imports those archives reference but do not
+# list themselves (ETW telemetry in ONNX Runtime, registry in espeak-ng).
 [target.'cfg(windows)']
 rustflags = [
+  "-C", "link-arg=/NODEFAULTLIB:LIBCMT",
   "-C", "link-arg=advapi32.lib",
   "-C", "link-arg=ole32.lib",
   "-C", "link-arg=oleaut32.lib",

@@ -119,7 +119,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 | Confirmation before irreversible actions | Yes | Yes | **Yes** |
 | MCP server for other agents | No public MCP surface documented | Yes | **Yes** |
 | Local model support | No | Yes | **Yes** |
-| Local speech-to-text | No (OpenAI speech only) | Yes (ONNX Whisper/Parakeet, local) | **Yes (ONNX Whisper via sherpa-onnx, 2 pinned models)** |
+| Local speech-to-text | No (OpenAI speech only) | Yes (ONNX Whisper/Parakeet, local) | **Yes (ONNX Whisper via sherpa-onnx, 5 pinned models incl. multilingual)** |
 | Private one-app capture | Not documented | Yes | **Yes** |
 | Published latency numbers | Relative speedups only | Yes (p50/p95 table) | **Component timings; local pipeline p50/p95** |
 | Price | ChatGPT subscription | Free + model usage | **Free + model usage** |
@@ -130,7 +130,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 
 - Windows-native and open source: neither competitor ships an MIT Windows-native desktop agent as one Rust executable.
 - Model freedom and interoperability: BYOM including local servers, plus an MCP server and loopback dashboard.
-- In-process ONNX speech on Windows: `stt = "local"` runs Whisper without a server or Python.
+- In-process ONNX speech on Windows: `stt = "local"` runs Whisper without a server or Python, with five pinned models including multilingual ones.
 - No subscription, no telemetry, local keys in Credential Manager.
 - Overlay, guide mode, element targeting, Esc twice, confirmation gate, private one-app capture: all present and tested.
 - Local command overhead is microseconds, measured, and published.
