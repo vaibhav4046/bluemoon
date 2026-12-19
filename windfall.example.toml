@@ -127,3 +127,10 @@ dir = ""
 # decider = "local"
 # routing = "single"
 #
+# ---------------------------------------------------------------------------
+# PRESET 6 - Local Gemma 4B: free offline planner through Ollama.
+# [model]
+# planner = "ollama:gemma3:4b"
+# decider = "local"
+# routing = "single"
+#

@@ -87,7 +87,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 - Windows 10 / 11 x64 native, one Rust `windfall.exe` (13.7 MB in v0.2.0),
   MIT, no telemetry, no Node/npm/CDN at runtime, embedded WebView2 UI.
 - Bring your own model: hosted providers and local OpenAI-compatible servers,
-  with five parse-tested presets. Keys live in Windows Credential Manager.
+  with six parse-tested presets. Keys live in Windows Credential Manager.
 - Four operating modes (dry-run, background, drive, guide), live voice,
   instant commands, streaming command lines, UIA element table, safety gate
   with confirmation, deny list and Esc twice, Direct2D overlay, MCP server and

@@ -71,8 +71,8 @@ fn every_example_preset_parses() {
     let blocks = preset_blocks(EXAMPLE);
     assert_eq!(
         blocks.len(),
-        5,
-        "expected five presets in windfall.example.toml, got {:?}",
+        6,
+        "expected six presets in windfall.example.toml, got {:?}",
         blocks.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
     );
 
@@ -82,6 +82,7 @@ fn every_example_preset_parses() {
         ("ollama:qwen2.5-vl", RoutingMode::HybridLocal),
         ("fake:demo", RoutingMode::Single),
         ("headroom:anthropic/claude-sonnet-4.6", RoutingMode::Single),
+        ("ollama:gemma3:4b", RoutingMode::Single),
     ];
     for ((name, body), (planner, routing)) in blocks.iter().zip(expected) {
         let cfg = WindfallConfig::parse(body)
@@ -103,4 +104,5 @@ fn every_example_preset_parses() {
     assert!(blocks[4]
         .1
         .contains(r#"planner = "headroom:anthropic/claude-sonnet-4.6""#));
+    assert!(blocks[5].1.contains(r#"planner = "ollama:gemma3:4b""#));
 }

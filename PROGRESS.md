@@ -358,6 +358,14 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   Tier-1 0.986 ms, risk 0.252 ms, JPEG 9.61 ms, change gate 0.009 ms, input
   plan 0.0013 ms, local pipeline 0.0013 / 0.0148 ms p50/p95, live capture
   19.9 fps / 50.2 ms, UIA 622.7 ms / 140 elements.
+- [x] Local Gemma 4B pairing on this machine (RTX 3050 6 GB, 15.7 GB RAM):
+  `gemma3:4b` (3.4 GB, 3.88 B params, Q4_K_M) runs 100% on the GPU in Ollama
+  0.40.24 at about 50 tokens/s generation. A Windfall dry-run task through
+  `ollama:gemma3:4b` streamed real command lines (26 s cold, 1.1 s warm, 16.5 s
+  after a server restart). PRESET 6 added to `windfall.example.toml`
+  (parse-tested). Ollama could not read manifests through the
+  `~\.ollama\models` junction, so `OLLAMA_MODELS` is set to
+  `D:\ollama\models`.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

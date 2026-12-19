@@ -31,7 +31,7 @@ It was rebuilt clean-room for Windows after studying [Freefall](https://github.c
 | Open source | No | Yes (MIT) | **Yes (MIT)** |
 | Platform | macOS and Windows (ChatGPT desktop app) | macOS app; Windows and Linux preview CLI | **Windows 10 / 11 x64 native** |
 | Stack | Closed | Python brain + Swift app | **Rust workspace, one `windfall.exe`** |
-| Models | OpenAI only | Any (BYOM) | **Any (BYOM), 5 ready presets** |
+| Models | OpenAI only | Any (BYOM) | **Any (BYOM), 6 ready presets** |
 | Surface | ChatGPT desktop interface | macOS companion + CLI | **Skydive-style glass popover, 12-column Studio dashboard, system tray, CLI, MCP server** |
 | Token savers | n/a | local instant commands, live session trims | **Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom proxy preset** |
 | Price | ChatGPT Pro / Business Premium subscription | Free, you pay model usage | **Free, MIT, you pay model usage** |
@@ -146,13 +146,14 @@ routing  = "dual"                                     # dual | single | hybrid-l
 
 Provider presets built in: `openai`, `openai-realtime`, `anthropic`, `gemini`, `gemini-live`, `gemini-computer-use`, `openrouter`, `groq`, `deepseek`, `xai`, `qwen-live`, `vercel`, `azure-openai`, `chatgpt` / `codex`, `ollama`, `lmstudio`, `jan`, `gpt4all`, `koboldcpp`, `anythingllm`, `foundry-local`, `vllm`, `llama-cpp`, `openai-compatible`, `whisper-local`, `custom`, plus `fake:demo` for offline runs.
 
-`windfall.example.toml` carries five presets that are parse-tested against the real config parser:
+`windfall.example.toml` carries six presets that are parse-tested against the real config parser:
 
 1. **Cloud Dual**: strong cloud planner plus a cheap decider model.
 2. **6 GB VRAM Local Single**: `llama-cpp:qwen2.5-vl-7b` with `max_tokens = 512`.
 3. **Hybrid-Local**: local planner first, cloud fallback only when a command visibly failed.
 4. **Offline Demo**: `fake:demo`, no key, no network, nothing touched.
 5. **Headroom Token Saver**: points `headroom:...` at a local Headroom proxy on `127.0.0.1:8787` (optional third-party tool, see below).
+6. **Local Gemma 4B**: `ollama:gemma3:4b`, a free offline planner through Ollama.
 
 Keys are read at call time from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) or from Windows Credential Manager (`windfall vault set/get/list/delete`, never echoes secrets). Local servers need no key. Keys are scrubbed from errors and never written by Windfall to config files or logs.
 
