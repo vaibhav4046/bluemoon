@@ -342,6 +342,22 @@ Legend: [x] done and verified, [~] done with a known limitation, [ ] not yet.
   evidence: sherpa-onnx's Whisper decoder expects six tensors in
   whisper.cpp layout plus model metadata, not Hugging Face Optimum merged-KV
   graphs (`docs/COMPARISON.md`).
+- [x] Speech catalog retired down to what the engine runs: the four HF
+  Optimum exports (parakeet, canary, whisper-small/turbo) are gone from
+  `CATALOG` in v0.5.0 because sherpa-onnx's Whisper decoder cannot consume
+  their merged KV-cache graphs (evidence in `docs/COMPARISON.md`). The catalog
+  is now five loadable Whisper models; `whisper-local` still serves any local
+  server with its own models.
+- [x] Release rebuild #10 (HF catalog entries retired): `target\release\windfall.exe`
+  27,786,240 bytes, SHA-256
+  `f9650b880d3be1cf40a4f42f59a2a62ec60ce5619366d6c0aa60ed6f192a7c6c`,
+  cross-process E2E 4/4 passed in 29.72 s,
+  `target\release\windfall.msi` SHA-256
+  `98dfef2ca4fb449fd91dac0ee83182493892e9cf85d6b9f7dc7b9a169ea11c51`.
+  Full gate: 403 passed / 0 failed. Bench (`-n 10`): DSL 0.007 ms, safety
+  Tier-1 0.986 ms, risk 0.252 ms, JPEG 9.61 ms, change gate 0.009 ms, input
+  plan 0.0013 ms, local pipeline 0.0013 / 0.0148 ms p50/p95, live capture
+  19.9 fps / 50.2 ms, UIA 622.7 ms / 140 elements.
 - [x] Release rebuild #4 + CI portability fix
   (`crates/windfall-voice/src/tts.rs`): SAPI's `SPERR_NOT_FOUND`
   (`0x8004503A`, reported when no voice is installed on a bare GitHub runner)

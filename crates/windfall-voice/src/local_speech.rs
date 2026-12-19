@@ -1,8 +1,10 @@
 //! Pinned local ONNX speech model catalog + SHA-256 verified downloader.
 //!
-//! Mirrors Freefall's `audio/local_speech.py` (`parakeet:v3`, `canary:180m-flash`,
-//! `whisper:small`, `whisper:turbo`) with exact HuggingFace revisions, file
-//! sizes, SHA-256 digests, and Windows `%LOCALAPPDATA%\windfall\models` storage.
+//! Every entry is a Whisper model in sherpa-onnx format (encoder, decoder and
+//! tokens), pinned to an exact Hugging Face revision with file sizes and
+//! SHA-256 digests, stored under `%LOCALAPPDATA%\windfall\models`. The built-in
+//! engine in `local_onnx` loads them; `whisper-local` remains a separate
+//! provider for whatever models a local server supports.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,153 +33,9 @@ pub struct LocalSpeechModel {
     pub files: &'static [ModelFileSpec],
 }
 
-pub const DEFAULT_MODEL: &str = "parakeet:v3";
+pub const DEFAULT_MODEL: &str = "sherpa:whisper-base.en";
 
 pub const CATALOG: &[LocalSpeechModel] = &[
-    LocalSpeechModel {
-        spec: "parakeet:v3",
-        folder: "parakeet-tdt-0.6b-v3-int8",
-        repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        revision: "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
-        kind: "nemo-conformer-tdt",
-        files: &[
-            ModelFileSpec {
-                local_name: "config.json",
-                remote_path: "config.json",
-                bytes: 131,
-                sha256: "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd",
-            },
-            ModelFileSpec {
-                local_name: "vocab.txt",
-                remote_path: "vocab.txt",
-                bytes: 93_939,
-                sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-            },
-            ModelFileSpec {
-                local_name: "decoder_joint-model.int8.onnx",
-                remote_path: "decoder_joint-model.int8.onnx",
-                bytes: 18_202_004,
-                sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
-            },
-            ModelFileSpec {
-                local_name: "encoder-model.int8.onnx",
-                remote_path: "encoder-model.int8.onnx",
-                bytes: 652_183_999,
-                sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
-            },
-        ],
-    },
-    LocalSpeechModel {
-        spec: "canary:180m-flash",
-        folder: "canary-180m-flash-mix",
-        repo: "istupakov/canary-180m-flash-onnx",
-        revision: "a9b578f6113a23995e1e75224ead44db1582e74b",
-        kind: "nemo-conformer-aed",
-        files: &[
-            ModelFileSpec {
-                local_name: "config.json",
-                remote_path: "config.json",
-                bytes: 193,
-                sha256: "9aaa81c1b2c812b338e9ad4fbe008ce5e8f0dea54adcf7730b5409af0e494734",
-            },
-            ModelFileSpec {
-                local_name: "vocab.txt",
-                remote_path: "vocab.txt",
-                bytes: 53_555,
-                sha256: "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77",
-            },
-            ModelFileSpec {
-                local_name: "decoder-model.mix.onnx",
-                remote_path: "decoder-model.int8.onnx",
-                bytes: 85_218_444,
-                sha256: "e606b2a5560c1d6f2438c81bca47788ba2a23fa084d2175bb3671d164dc80a2a",
-            },
-            ModelFileSpec {
-                local_name: "encoder-model.mix.onnx",
-                remote_path: "encoder-model.onnx",
-                bytes: 497_039_619,
-                sha256: "412ba7a5e2c8c4b925ac3a3d7c2447e631c4d19c7908311a0709c3db36eb051f",
-            },
-        ],
-    },
-    LocalSpeechModel {
-        spec: "whisper:small",
-        folder: "whisper-small-quantized",
-        repo: "onnx-community/whisper-small",
-        revision: "36050c46d777d46dc4b5f43f6d90574fc38f8732",
-        kind: "whisper",
-        files: &[
-            ModelFileSpec {
-                local_name: "config.json",
-                remote_path: "config.json",
-                bytes: 2_227,
-                sha256: "457854d452f17661e197d74aee12b8e74fb75ba30ebfaa7426d0d61ea1e08a18",
-            },
-            ModelFileSpec {
-                local_name: "vocab.json",
-                remote_path: "vocab.json",
-                bytes: 1_036_584,
-                sha256: "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a",
-            },
-            ModelFileSpec {
-                local_name: "added_tokens.json",
-                remote_path: "added_tokens.json",
-                bytes: 34_604,
-                sha256: "9715fd2243b6f06a5858b5e32950d2853f73dd5bc201aafcf76f5082a2d8acd1",
-            },
-            ModelFileSpec {
-                local_name: "encoder_model_quantized.onnx",
-                remote_path: "onnx/encoder_model_quantized.onnx",
-                bytes: 92_326_160,
-                sha256: "a43a83f3c5361cd591cfa7c36f14b43cf7cb22f47a415cc14a8d557be800fa92",
-            },
-            ModelFileSpec {
-                local_name: "decoder_model_merged_quantized.onnx",
-                remote_path: "onnx/decoder_model_merged_quantized.onnx",
-                bytes: 156_750_845,
-                sha256: "ec07c3cbb64172c39791e26ee870a65ac22b458c36722bfe2776b3dbf741e0c9",
-            },
-        ],
-    },
-    LocalSpeechModel {
-        spec: "whisper:turbo",
-        folder: "whisper-large-v3-turbo-quantized",
-        repo: "onnx-community/whisper-large-v3-turbo",
-        revision: "360ebcde2559d60bb474678be3c1de9ef347d01a",
-        kind: "whisper",
-        files: &[
-            ModelFileSpec {
-                local_name: "config.json",
-                remote_path: "config.json",
-                bytes: 1_332,
-                sha256: "35cd83669f75bc2867f3b3a4461850392d5e308cd6ea951c3700539883c28df1",
-            },
-            ModelFileSpec {
-                local_name: "vocab.json",
-                remote_path: "vocab.json",
-                bytes: 1_036_558,
-                sha256: "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
-            },
-            ModelFileSpec {
-                local_name: "added_tokens.json",
-                remote_path: "added_tokens.json",
-                bytes: 34_648,
-                sha256: "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
-            },
-            ModelFileSpec {
-                local_name: "encoder_model_quantized.onnx",
-                remote_path: "onnx/encoder_model_quantized.onnx",
-                bytes: 644_822_195,
-                sha256: "d2f853dc3254fdc0079f55dd4433ea716ac98ec5574d3b475f288f2a77cebba9",
-            },
-            ModelFileSpec {
-                local_name: "decoder_model_merged_quantized.onnx",
-                remote_path: "onnx/decoder_model_merged_quantized.onnx",
-                bytes: 439_936_716,
-                sha256: "61481bd3be3a445d5a4b9070e8f8b2c6cc4fbbbbdc9f0e7ed048a132b8b84e0d",
-            },
-        ],
-    },
     LocalSpeechModel {
         spec: "sherpa:whisper-tiny.en",
         folder: "sherpa-whisper-tiny.en",
@@ -515,16 +373,16 @@ mod tests {
 
     #[test]
     fn catalog_has_the_pinned_models() {
-        assert_eq!(CATALOG.len(), 9);
-        assert!(is_local_spec("parakeet:v3"));
-        assert!(is_local_spec("canary:180m-flash"));
-        assert!(is_local_spec("whisper:small"));
-        assert!(is_local_spec("whisper:turbo"));
+        assert_eq!(CATALOG.len(), 5);
         assert!(is_local_spec("sherpa:whisper-tiny.en"));
         assert!(is_local_spec("sherpa:whisper-base.en"));
         assert!(is_local_spec("sherpa:whisper-tiny"));
         assert!(is_local_spec("sherpa:whisper-base"));
         assert!(is_local_spec("sherpa:whisper-small"));
+        assert!(
+            !is_local_spec("parakeet:v3"),
+            "HF-format entries were retired"
+        );
         for m in CATALOG {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64, "bad sha256 len for {}", f.local_name);
@@ -543,18 +401,10 @@ mod tests {
     #[test]
     fn engine_column_says_what_runs_each_model() {
         let models = list_models();
-        let engine = |spec: &str| {
-            models
-                .iter()
-                .find(|m| m.spec == spec)
-                .unwrap_or_else(|| panic!("{spec} missing"))
-                .engine
-                .clone()
-        };
-        assert_eq!(engine("sherpa:whisper-base.en"), "in-process");
-        assert_eq!(engine("sherpa:whisper-small"), "in-process");
-        assert_eq!(engine("parakeet:v3"), "whisper-local");
-        assert_eq!(engine("whisper:turbo"), "whisper-local");
+        assert_eq!(models.len(), CATALOG.len());
+        for m in &models {
+            assert_eq!(m.engine, "in-process", "{} should load in-process", m.spec);
+        }
     }
 
     #[tokio::test]

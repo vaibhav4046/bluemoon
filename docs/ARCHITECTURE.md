@@ -175,9 +175,7 @@ three multilingual) and are installed with `windfall speech-model install
 <spec>` after SHA-256 verification. `stt = "local"` loads the best installed
 model; `windfall transcribe clip.wav --stt local` runs it on a file. Audio is
 resampled to 16 kHz mono and inferred on a blocking thread, so the async voice
-loop stays free. The four Freefall-compatible catalog entries (parakeet,
-canary, whisper-small/turbo) are downloaded and verified but not loadable by
-this engine yet.
+loop stays free.
 
 ## Threads
 

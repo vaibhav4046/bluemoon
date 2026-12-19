@@ -144,25 +144,24 @@ safety gate. Each wins somewhere; none wins everywhere.
   brings. Model quality is not something the Windfall code can fix.
 - Freefall has a macOS-native app, 30k stars of community, a broader local
   ONNX speech catalog (parakeet, canary, whisper variants) and a public
-  p50/p95 latency page. Windfall now runs ONNX Whisper in-process too
+  p50/p95 latency page. Windfall runs ONNX Whisper in-process too
   (sherpa-onnx, statically linked, `stt = "local"`) with five pinned models
-  including multilingual ones (French and German clips verified), but
-  Freefall's engine also loads its parakeet/canary models, and Windfall's
-  latency evidence is component-level.
+  including multilingual ones (French and German clips verified), but its
+  catalog is Whisper-only and its latency evidence is component-level.
 - Freefall also covers macOS and preview Linux; Windfall is Windows-only.
 
-## Why the HF-format speech catalog stays server-only
+## Why the HF-format speech exports were retired
 
-The four pinned Freefall-compatible exports (parakeet, canary, whisper-small,
-whisper-turbo) are Hugging Face Optimum graphs: a merged KV-cache decoder with
-per-layer past tensors and a GPT-2 BPE tokenizer. The in-process engine is
-sherpa-onnx, whose Whisper decoder expects six tensors (tokens, self K, self V,
-cross K, cross V, offset) with whisper.cpp-style cache shapes and model metadata
-such as `n_text_layer`, `sot_sequence` and `n_text_ctx` (see the vendored
-`offline-whisper-model.cc` in the sherpa-rs-sys crate). Those interfaces do not
-match, so loading them would mean adding a second inference engine and a second
-ONNX Runtime to the binary. They stay downloadable for `whisper-local` servers,
-and `windfall speech-model list` labels them that way.
+The catalog once carried four Hugging Face Optimum exports (parakeet, canary,
+whisper-small, whisper-turbo) that the built-in engine could never load. They
+are merged KV-cache graphs with per-layer past tensors and a GPT-2 BPE
+tokenizer, while sherpa-onnx's Whisper decoder expects six tensors (tokens,
+self K, self V, cross K, cross V, offset) in whisper.cpp layout plus model
+metadata such as `n_text_layer`, `sot_sequence` and `n_text_ctx` (see the
+vendored `offline-whisper-model.cc` in the sherpa-rs-sys crate). Making them
+load would mean a second inference engine and a second ONNX Runtime in the
+binary. They were removed from the catalog in v0.5.0; `whisper-local` remains
+a provider for any local server you run with its own models.
 
 ## Rules this project keeps
 

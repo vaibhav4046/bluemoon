@@ -21,9 +21,24 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #9 with the
-speech-model engine column, binary SHA-256
-`8b334a8db9da5c327db9727f7c2b3c5a71423d1d8d3ed0b40425cb6f792ab06f`):
+`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #10 with the
+retired HF-format catalog entries, binary SHA-256
+`f9650b880d3be1cf40a4f42f59a2a62ec60ce5619366d6c0aa60ed6f192a7c6c`):
+
+| What | Measured |
+|---|---|
+| DSL assemble + parse (5 lines) | 0.007 ms |
+| Safety Tier-1 (3 commands) | 0.986 ms |
+| Risk heuristic (1 command) | 0.252 ms |
+| JPEG encode 1280x720 | 9.61 ms |
+| Change gate (thumb + diff) | 0.009 ms |
+| Input plan (click) | 0.0013 ms |
+| Local command pipeline (p50 / p95) | 0.0013 / 0.0148 ms |
+| Live capture (full screen) | 19.9 fps, 50.2 ms/frame |
+| UIA tree (foreground window) | 622.7 ms, 140 elements |
+
+Rebuild #9, before that retirement (binary SHA-256
+`8b334a8db9da5c327db9727f7c2b3c5a71423d1d8d3ed0b40425cb6f792ab06f`), read:
 
 | What | Measured |
 |---|---|

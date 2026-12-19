@@ -100,7 +100,7 @@ enum SpeechModelOp {
     List,
     /// Show Windows SAPI offline speech + local speech model status
     Status,
-    /// Download and SHA-256 verify a local speech model (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`)
+    /// Download and SHA-256 verify a local speech model (`sherpa:whisper-base.en`, `sherpa:whisper-small`, ...)
     Install { spec: String },
     /// Delete a downloaded speech model folder
     Remove { spec: String },
@@ -1133,7 +1133,7 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
                     );
                 }
                 println!(
-                    "\nin-process = the built-in ONNX engine can load it; whisper-local = run it behind a loopback server."
+                    "\nin-process = the built-in ONNX engine loads it; whisper-local servers still work with their own models."
                 );
             }
             0
