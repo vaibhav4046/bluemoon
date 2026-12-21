@@ -358,6 +358,27 @@ mod win {
     const ORB_RADIUS: f32 = 8.0;
     const TIMER_ANIM: usize = 1;
 
+    /// Twice the center of the primary monitor, in window pixels. The window
+    /// covers all monitors, so its own center can be between two screens.
+    fn island_span(window_w: f32) -> f32 {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXSCREEN, SM_XVIRTUALSCREEN,
+        };
+        // SAFETY: reads two system metrics, no preconditions.
+        let (primary, origin) = unsafe {
+            (
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+            )
+        };
+        let span = (primary - 2 * origin) as f32;
+        if span > 0.0 {
+            span
+        } else {
+            window_w
+        }
+    }
+
     thread_local! {
         /// Island size and the time of its last step.
         static ISLAND: std::cell::Cell<(Spring, u64)> = std::cell::Cell::new(Default::default());
@@ -642,7 +663,7 @@ mod win {
                     if let Some(p) = m.pill.as_mut() {
                         p.peek = peek;
                     }
-                    if m.pill.as_ref().is_some_and(|p| p.hit(x, y, w)) {
+                    if m.pill.as_ref().is_some_and(|p| p.hit(x, y, island_span(w))) {
                         return HT_CLIENT;
                     }
                     HT_TRANSPARENT
@@ -684,8 +705,8 @@ mod win {
                         let peek = shared.elapsed_ms() < m.peek_until;
                         if let Some(pill) = m.pill.as_mut() {
                             pill.peek = peek;
-                            if pill.hit(x, y, w) {
-                                let r = pill.rect(w);
+                            if pill.hit(x, y, island_span(w)) {
+                                let r = pill.rect(island_span(w));
                                 if let Some(flag) =
                                     stop_flag.filter(|_| x >= (r.x + r.width - 26) as f32)
                                 {
@@ -845,9 +866,10 @@ mod win {
                 (st, frame)
             });
             let drop_pose: Option<FlightPose> = flight.map(|f| f.pose(now));
+            let top_w = island_span(win_w);
             let target = pill
                 .as_ref()
-                .map_or((REST_W, REST_H), |p| p.target_size(win_w));
+                .map_or((REST_W, REST_H), |p| p.target_size(top_w));
             let island = ISLAND.with(|i| {
                 let (mut spring, last) = i.get();
                 if animate {
@@ -901,12 +923,12 @@ mod win {
                 }
                 let mut resting_pose = None;
                 if let Some(p) = &pill {
-                    draw_pill(&rt, state, p, island, win_w, has_stop);
+                    draw_pill(&rt, state, p, island, top_w, has_stop);
                     // Open: the moon moves left. Closed: it stays centered.
                     let open = ((island.w - PILL_W) / (PILL_OPEN_W - PILL_W)).clamp(0.0, 1.0);
-                    let left = (win_w - island.w) * 0.5 + 26.0;
+                    let left = (top_w - island.w) * 0.5 + 26.0;
                     resting_pose = Some(FlightPose {
-                        x: win_w * 0.5 + (left - win_w * 0.5) * open,
+                        x: top_w * 0.5 + (left - top_w * 0.5) * open,
                         y: PILL_TOP + island.h * 0.5,
                         scale: (island.h / PILL_H).clamp(0.6, 1.1),
                         tilt_deg: 0.0,
@@ -917,7 +939,7 @@ mod win {
                     if let Some(bub) = &bubble {
                         let (ox, oy) = drop_pose
                             .map(|p| (p.x, p.y))
-                            .unwrap_or_else(|| orb_center(win_w));
+                            .unwrap_or_else(|| orb_center(island_span(win_w)));
                         draw_speech_bubble(&rt, state, bub, now, ox, oy, win_w);
                     }
                 }

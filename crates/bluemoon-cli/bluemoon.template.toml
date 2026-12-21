@@ -73,7 +73,7 @@ exclude_apps = ["keepassxc.exe", "1password.exe", "bitwarden.exe"]
 
 [voice]
 input = "push-to-talk"
-push_to_talk = "ctrl+space"
+push_to_talk = "rightctrl"
 language = ""
 vad_threshold = 0.012
 

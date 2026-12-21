@@ -4,13 +4,15 @@
 //! and no customizations, so it only returns text. Every action still goes
 //! through the Blue Moon safety gate.
 
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use futures_util::stream;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::provider::{ChatRequest, ItemStream, ModelProvider, ProviderError, Role};
 
@@ -91,57 +93,130 @@ impl ClaudeCode {
                     .into(),
             )
         })?;
+        // Start the first process now, so the first request is fast too.
+        let (warm_bin, warm_model) = (bin.clone(), model.to_string());
+        std::thread::spawn(move || warm(&warm_bin, &warm_model));
         Ok(Self {
             name: format!("claude-code:{model}"),
             model: model.to_string(),
             bin,
         })
     }
+}
 
-    async fn spawn(
-        &self,
-        input: String,
-    ) -> std::io::Result<(Child, Lines<BufReader<ChildStdout>>)> {
-        let mut command = Command::new(&self.bin);
-        command
-            .args(["-p", "--model", &self.model])
-            .args(["--input-format", "stream-json"])
-            .args(["--output-format", "stream-json"])
-            .args(["--verbose", "--include-partial-messages"])
-            .args([
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-            ])
-            .args(["--safe-mode", "--no-session-persistence"])
-            .args([
-                "--system-prompt",
-                "Follow the instructions in the message. Reply with the requested text only.",
-            ])
-            .current_dir(std::env::temp_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let mut child = command.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-        }
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| std::io::Error::other("no stdout"))?;
-        Ok((child, BufReader::new(stdout).lines()))
+/// One CLI process. It waits for its input, so it can start before the request.
+/// Plain processes and threads, so it can move between async runtimes.
+struct Running {
+    child: Child,
+    lines: UnboundedReceiver<std::io::Result<String>>,
+    model: String,
+    started: Instant,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
+}
+
+/// The process that is ready for the next request. It saves 1 s to 3 s.
+static SPARE: Mutex<Option<Running>> = Mutex::new(None);
+/// An older spare can hold an old sign-in, so it is not used.
+const SPARE_LIMIT: Duration = Duration::from_secs(600);
+
+fn start(bin: &Path, model: &str) -> std::io::Result<Running> {
+    let mut command = Command::new(bin);
+    command
+        .args(["-p", "--model", model])
+        .args(["--input-format", "stream-json"])
+        .args(["--output-format", "stream-json"])
+        .args(["--verbose", "--include-partial-messages"])
+        .args([
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
+        .args(["--safe-mode", "--no-session-persistence"])
+        .args([
+            "--system-prompt",
+            "Follow the instructions in the message. Reply with the requested text only.",
+        ])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdout"))?;
+    let (tx, lines) = unbounded_channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Running {
+        child,
+        lines,
+        model: model.to_string(),
+        started: Instant::now(),
+    })
+}
+
+fn spare() -> std::sync::MutexGuard<'static, Option<Running>> {
+    SPARE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Start a spare process for `model` if there is none.
+fn warm(bin: &Path, model: &str) {
+    let mut slot = spare();
+    let ready = slot
+        .as_ref()
+        .is_some_and(|r| r.model == model && r.started.elapsed() < SPARE_LIMIT);
+    if !ready {
+        *slot = start(bin, model).ok();
+    }
+}
+
+/// The spare when it fits, else a new process. Then send the request.
+fn send_request(bin: &Path, model: &str, input: String) -> std::io::Result<Running> {
+    let taken = spare()
+        .take()
+        .filter(|r| r.model == model && r.started.elapsed() < SPARE_LIMIT);
+    let mut running =
+        match taken.and_then(|mut r| matches!(r.child.try_wait(), Ok(None)).then_some(r)) {
+            Some(r) => r,
+            _ => start(bin, model)?,
+        };
+    let mut stdin = running
+        .child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdin"))?;
+    // A thread, because a large frame can fill the pipe.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    // The next request starts warm.
+    let (bin, model) = (bin.to_path_buf(), model.to_string());
+    std::thread::spawn(move || warm(&bin, &model));
+    Ok(running)
 }
 
 enum State {
     Start(String),
-    Read(Box<(Child, Lines<BufReader<ChildStdout>>)>),
+    Read(Box<Running>),
     Done,
 }
 
@@ -156,29 +231,30 @@ impl ModelProvider for ClaudeCode {
             let transport = |e: std::io::Error| ProviderError::Transport(format!("claude: {e}"));
             loop {
                 state = match state {
-                    State::Start(input) => match self.spawn(input).await {
+                    State::Start(input) => match send_request(&self.bin, &self.model, input) {
                         Ok(running) => State::Read(Box::new(running)),
                         Err(e) => return Some((Err(transport(e)), State::Done)),
                     },
                     State::Read(mut running) => {
-                        match tokio::time::timeout(SILENCE_LIMIT, running.1.next_line())
-                            .await
-                            .unwrap_or_else(|_| Err(std::io::Error::other("no reply in 60 s")))
-                        {
-                            Ok(Some(line)) => match parse_line(&line) {
-                                Ok(Line::Delta(text)) => {
-                                    return Some((Ok(text), State::Read(running)))
-                                }
-                                Ok(Line::End) => return None,
-                                Ok(Line::Other) => State::Read(running),
-                                Err(e) => return Some((Err(e), State::Done)),
-                            },
+                        let next = tokio::time::timeout(SILENCE_LIMIT, running.lines.recv()).await;
+                        let line = match next {
+                            Ok(Some(Ok(line))) => line,
                             // A good run ends with a result line, not with silence.
                             Ok(None) => {
                                 let e = std::io::Error::other("the CLI stopped with no result");
                                 return Some((Err(transport(e)), State::Done));
                             }
-                            Err(e) => return Some((Err(transport(e)), State::Done)),
+                            Ok(Some(Err(e))) => return Some((Err(transport(e)), State::Done)),
+                            Err(_) => {
+                                let e = std::io::Error::other("no reply in 60 s");
+                                return Some((Err(transport(e)), State::Done));
+                            }
+                        };
+                        match parse_line(&line) {
+                            Ok(Line::Delta(text)) => return Some((Ok(text), State::Read(running))),
+                            Ok(Line::End) => return None,
+                            Ok(Line::Other) => State::Read(running),
+                            Err(e) => return Some((Err(e), State::Done)),
                         }
                     }
                     State::Done => return None,
@@ -224,6 +300,7 @@ mod tests {
     async fn claude_live() {
         use futures_util::StreamExt;
         let provider = ClaudeCode::new("haiku").unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
         let started = std::time::Instant::now();
         let mut stream = provider.stream(ChatRequest {
             messages: vec![Message {

@@ -302,7 +302,7 @@ fn default_voice_input() -> String {
     "push-to-talk".to_string()
 }
 fn default_ptt() -> String {
-    "ctrl+space".to_string()
+    "rightctrl".to_string()
 }
 fn default_vad_threshold() -> f64 {
     0.012

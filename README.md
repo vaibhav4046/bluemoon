@@ -101,6 +101,7 @@ You can also start dictation from a terminal:
 | "Start listening" | Wakes |
 | "Blue Moon, open Notepad" | Does the task through the safety gate |
 | "Blue Moon, stop" | Stops the task |
+| "Blue Moon, ..." while a task runs | Changes the task |
 
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 
@@ -173,9 +174,9 @@ The Skydive data comes from [TechCrunch, 14 December 2026](https://techcrunch.co
 
 ## Limits
 
-- The hold-to-talk key is the right Ctrl key. You cannot change it.
+- The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
 - The default speech model understands English only. Install `sherpa:whisper-base` for other languages.
-- With two or more monitors, the island can appear between the monitors.
+- The island appears on the primary monitor only.
 - The program has no code signature, so Windows can show a warning.
 - There is no published release. You can build the installer with `scripts\build-release.ps1`.
 - The program folder changed from `windfall` to `bluemoon`. Store your API keys again with `bluemoon vault set`.

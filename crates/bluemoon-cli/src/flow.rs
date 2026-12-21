@@ -128,15 +128,36 @@ fn speech(cfg: &BlueMoonConfig) -> Result<Box<dyn SttProvider>, String> {
     bluemoon_voice::resolve_stt(spec, cfg).map_err(|e| e.to_string())
 }
 
+/// The keys to hold, from `voice.push_to_talk`. Right Ctrl if it names none.
+fn hold_keys(setting: &str) -> Vec<u16> {
+    const RIGHT_CTRL: u16 = 0xA3;
+    let setting = setting.trim().to_ascii_lowercase();
+    // "ctrl+space" was the old default and nothing read it.
+    if setting.is_empty() || setting == "ctrl+space" {
+        return vec![RIGHT_CTRL];
+    }
+    let keys: Option<Vec<u16>> = setting
+        .split('+')
+        .map(|name| match name.trim() {
+            "rightctrl" | "rctrl" => Some(RIGHT_CTRL),
+            "rightalt" | "ralt" => Some(0xA5),
+            "rightshift" | "rshift" => Some(0xA1),
+            other => bluemoon_input::keys::vk(other).map(|k| k.code),
+        })
+        .collect();
+    keys.unwrap_or_else(|| vec![RIGHT_CTRL])
+}
+
 #[cfg(windows)]
-fn hold_key_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RCONTROL};
+fn hold_key_down(keys: &[u16]) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     // SAFETY: reads the key state, no preconditions.
-    unsafe { GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0 }
+    keys.iter()
+        .all(|k| unsafe { GetAsyncKeyState(i32::from(*k)) } < 0)
 }
 
 #[cfg(not(windows))]
-fn hold_key_down() -> bool {
+fn hold_key_down(_: &[u16]) -> bool {
     false
 }
 
@@ -199,6 +220,10 @@ impl Session {
             }
             Action::Command(task) => {
                 self.last_typed = 0;
+                // While a task runs, the words change that task.
+                if desktop.steer(&task).is_ok() {
+                    return Ok(());
+                }
                 desktop.run_task(&task, None, None).map(|_| ())
             }
             Action::Stop => desktop.stop(),
@@ -314,11 +339,12 @@ pub fn listen(
 
     let mut vad = EnergyVad::new(rate).with_hangover_ms(HANGOVER_MS);
     let mut held: Vec<i16> = Vec::new();
+    let keys = hold_keys(&cfg.voice.push_to_talk);
     let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
     while !stop.load(Ordering::SeqCst) {
         let chunk = mic.next_chunk(Duration::from_millis(100));
         let utterance = if opts.hold {
-            if hold_key_down() {
+            if hold_key_down(&keys) {
                 held.extend(chunk.unwrap_or_default());
                 None
             } else {
@@ -378,6 +404,15 @@ mod tests {
             route("a new line of shoes", true),
             Action::Type(_)
         ));
+    }
+
+    #[test]
+    fn hold_keys_come_from_the_setting() {
+        assert_eq!(hold_keys(""), vec![0xA3]);
+        assert_eq!(hold_keys("ctrl+space"), vec![0xA3]);
+        assert_eq!(hold_keys("rightalt"), vec![0xA5]);
+        assert_eq!(hold_keys("control+space").len(), 2);
+        assert_eq!(hold_keys("nonsense"), vec![0xA3]);
     }
 
     #[test]

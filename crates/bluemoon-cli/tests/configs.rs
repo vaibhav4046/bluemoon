@@ -34,7 +34,7 @@ fn example_config_parses_with_current_fields() {
     assert!(!cfg.model.dexter_allow_cleartext);
     assert!(cfg.safety.confirm_risky);
     assert_eq!(cfg.capture.max_edge, 1280);
-    assert_eq!(cfg.voice.push_to_talk, "ctrl+space");
+    assert_eq!(cfg.voice.push_to_talk, "rightctrl");
     assert_eq!(cfg.provider("openrouter").key_env, "OPENROUTER_API_KEY");
 }
 
