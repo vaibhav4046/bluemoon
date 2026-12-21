@@ -24,7 +24,11 @@ pub enum Pick {
 /// provider has a key, and `local_models` is what the local server reports.
 pub fn choose(configured: &str, keyed: bool, local_models: &[String]) -> Pick {
     let configured = configured.trim();
-    if !configured.is_empty() && keyed {
+    // A signed-in CLI needs no key, so a local model must not replace it.
+    let signed_in_cli = ["claude-code:", "chatgpt:", "codex:"]
+        .iter()
+        .any(|p| configured.starts_with(p));
+    if !configured.is_empty() && (keyed || signed_in_cli) {
         return Pick::Configured(configured.to_string());
     }
     match best_local(local_models) {
@@ -157,6 +161,14 @@ mod tests {
         assert_eq!(
             choose("openai:gpt-5", true, &local(&["gemma3:4b"])),
             Pick::Configured("openai:gpt-5".into())
+        );
+    }
+
+    #[test]
+    fn keeps_a_signed_in_cli() {
+        assert_eq!(
+            choose("claude-code:haiku", false, &local(&["gemma3:4b"])),
+            Pick::Configured("claude-code:haiku".into())
         );
     }
 

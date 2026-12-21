@@ -1,3 +1,5 @@
+> This record describes the version before the rename. See README.md for the current application.
+
 # Use-case UAT matrix (80 cases)
 
 Source of the use-case universe: `decode.md` §5 (80 numbered prompts, shared by

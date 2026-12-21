@@ -389,10 +389,24 @@ impl DesktopControl for LocalDesktop {
             #[cfg(not(windows))]
             let confirmer: Box<dyn crate::brain::Confirmer> = Box::new(crate::brain::DenyAll);
 
+            // The configured decision model (for example Jev) judges risk and
+            // "done". Local rules stay the fallback.
+            let decider: Option<Arc<dyn bluemoon_llm::Decider>> =
+                bluemoon_llm::resolve_decider(&cfg.model.decider, &cfg)
+                    .ok()
+                    .map(Arc::from);
+            let scorer: Arc<dyn RiskScorer> = match &decider {
+                Some(d) if !d.is_local() => Arc::new(crate::brain::DeciderRiskScorer::new(
+                    d.clone(),
+                    cfg.safety.risk_timeout_ms,
+                )),
+                _ => Arc::new(HeuristicScorer),
+            };
+
             let mut brain = crate::brain::Brain::new(
                 Arc::from(provider),
                 Gate::new(cfg.safety.clone()),
-                Some(Arc::new(HeuristicScorer)),
+                Some(scorer),
                 executor,
                 frames,
                 trace,
@@ -409,6 +423,9 @@ impl DesktopControl for LocalDesktop {
             #[cfg(windows)]
             if let Some(ov) = overlay {
                 brain = brain.with_overlay(ov);
+            }
+            if let Some(d) = decider {
+                brain = brain.with_decider(d);
             }
             let result = rt.block_on(brain.run(&text));
             let mut final_msg = if !result.spoken.is_empty() {

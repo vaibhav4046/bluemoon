@@ -582,6 +582,42 @@ mod jev_tests {
         );
     }
 
+    /// A stand-in for the service: one real HTTP exchange over loopback.
+    #[tokio::test]
+    async fn a_full_exchange_over_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Read until the JSON body is complete.
+            while !seen.ends_with(b"}}") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "request ended early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let reply = r#"{"answers":{"done":{"type":"noul","noul":0.8},"risk":{"type":"score","score":1.0}}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                reply.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&seen).into_owned()
+        });
+        let jev = JevDecider::new("", &base, "test-key".into());
+        let answers = jev
+            .decide(&questions(), "click 1 2", &[], None)
+            .await
+            .unwrap();
+        assert_eq!(answers[0].probability, Some(0.8));
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST /v1/systemone"), "{request}");
+        assert!(request.contains("authorization: Bearer test-key"));
+    }
+
     #[test]
     fn frames_travel_as_assets() {
         let jev = JevDecider::new("", "http://x", "k".into());

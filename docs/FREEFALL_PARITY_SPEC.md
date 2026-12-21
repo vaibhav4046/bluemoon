@@ -1,3 +1,5 @@
+> This record describes the version before the rename. See README.md for the current application.
+
 # Freefall parity spec
 
 What Blue Moon took from the reference architecture

@@ -1,3 +1,5 @@
+> This record describes the version before the rename. See README.md for the current application.
+
 # PROGRESS - Blue Moon
 
 Living state of the build. Updated after every milestone. Read this first when

@@ -6,6 +6,7 @@
 
 use crate::bezier::{sample_path, CursorProfile};
 use crate::plan::{Held, InputOp};
+use bluemoon_core::clipboard::{ClipboardBackend, SystemClipboard};
 use bluemoon_core::coord::VirtualDesktop;
 use bluemoon_core::types::MouseButton;
 
@@ -63,8 +64,23 @@ impl DriveBackend {
 
     /// Perform planned operations.
     pub fn execute(&self, ops: &[InputOp]) -> Result<(), String> {
-        for op in ops {
-            self.execute_one(op)?;
+        let mut rest = ops;
+        while let Some((op, tail)) = rest.split_first() {
+            let text: String = rest
+                .iter()
+                .map_while(|o| match o {
+                    InputOp::Unicode(c) => Some(*c),
+                    _ => None,
+                })
+                .collect();
+            let count = text.chars().count();
+            // One character is a key press. More than one is pasted.
+            if count > 1 && paste(&text).is_ok() {
+                rest = &rest[count..];
+            } else {
+                self.execute_one(op)?;
+                rest = tail;
+            }
         }
         Ok(())
     }
@@ -213,6 +229,28 @@ fn send_unicode(unit: u16) -> Result<(), String> {
     let down = key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE);
     let up = key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
     send(&[down, up])
+}
+
+/// How long the target gets to read the clipboard before the old text returns.
+const PASTE_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Put text in the focused field through the clipboard. Windows 11 Notepad and
+/// some other editors corrupt fast synthetic characters, but paste correctly.
+/// The previous clipboard text returns afterwards.
+fn paste(text: &str) -> Result<(), String> {
+    let clipboard = SystemClipboard;
+    let previous = clipboard.get_text().ok();
+    clipboard.set_text(&text.replace("\r\n", "\n").replace('\n', "\r\n"))?;
+    send_key("control", false)?;
+    let pressed = send_key("v", false).and_then(|()| send_key("v", true));
+    // Release Ctrl also when V fails, so no key stays down.
+    send_key("control", true)?;
+    pressed?;
+    std::thread::sleep(PASTE_SETTLE);
+    match previous {
+        Some(old) => clipboard.set_text(&old),
+        None => Ok(()),
+    }
 }
 
 fn send(inputs: &[INPUT]) -> Result<(), String> {

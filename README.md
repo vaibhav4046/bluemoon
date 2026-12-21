@@ -102,6 +102,8 @@ You can also start dictation from a terminal:
 | "Blue Moon, open Notepad" | Does the task through the safety gate |
 | "Blue Moon, stop" | Stops the task |
 
+Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
+
 > **Caution:** Hands-free mode types all the speech that the microphone hears. This includes speech from a video or from another person. Use hold-to-talk mode in a noisy room.
 
 ## Connect your AI
@@ -120,7 +122,9 @@ stt = "local"                   # speech on this PC
 | Claude Code | `claude-code:haiku` or `claude-code:sonnet` | Tested with a live call |
 | Ollama or LM Studio | `ollama:<model>` or `lmstudio:<model>` | Tested with Ollama before the rename |
 | Codex CLI | `chatgpt:` | Not tested in this version |
-| OpenCode, Gemini, OpenAI, OpenRouter keys | `<provider>:<model>` | Not tested in this version |
+| OpenCode Zen key | `opencode-zen:<model>` | Tested with a live call |
+| Gemini key (Google models) | `gemini:<model>` | Tested with a live call |
+| OpenAI or OpenRouter key | `<provider>:<model>` | Not tested in this version |
 | Jev (TypeSafe) | `decider = "jev"` | Request format tested, no live key |
 
 To let other AI applications control Blue Moon through MCP, run this command:
@@ -173,7 +177,7 @@ The Skydive data comes from [TechCrunch, 14 December 2026](https://techcrunch.co
 - The default speech model understands English only. Install `sherpa:whisper-base` for other languages.
 - With two or more monitors, the island can appear between the monitors.
 - The program has no code signature, so Windows can show a warning.
-- This version has no installer release.
+- There is no published release. You can build the installer with `scripts\build-release.ps1`.
 - The program folder changed from `windfall` to `bluemoon`. Store your API keys again with `bluemoon vault set`.
 
 ## Why Rust
@@ -186,14 +190,12 @@ All the code is Rust. Anthropic released the Rattle language in December 2026. R
 cargo test --workspace -- --test-threads=1
 ```
 
-The last run on the test PC had 420 tests passed, 0 failed, and 2 ignored.
+The last run on the test PC had 423 tests passed, 0 failed, and 2 ignored.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Windows internals](docs/WINDOWS_INTERNALS.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
-
-The documents in `docs` and the web page in `site` describe the version before the rename.
 
 ## License
 

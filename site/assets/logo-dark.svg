@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="96" viewBox="0 0 420 96" role="img" aria-label="Blue Moon">
+  <circle cx="48" cy="48" r="34" fill="#6FA8FF" opacity="0.18"/>
+  <circle cx="48" cy="48" r="26" fill="#F6F9FF" stroke="#6FA8FF" stroke-width="2"/>
+  <circle cx="39" cy="41" r="6" fill="#A9C4F5"/><circle cx="56" cy="57" r="4" fill="#A9C4F5"/>
+  <text x="96" y="62" font-family="'Segoe UI Variable Display','Segoe UI',sans-serif" font-size="44" font-weight="700" fill="#F2F6FF">Blue Moon</text>
+</svg>
