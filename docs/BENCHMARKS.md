@@ -1,7 +1,7 @@
 # Benchmarks
 
-Every number here is produced by `windfall bench` on the machine that ran the
-build - no estimates, no copied figures. `cargo run --release -p windfall-cli
+Every number here is produced by `bluemoon bench` on the machine that ran the
+build - no estimates, no copied figures. `cargo run --release -p bluemoon-cli
 -- bench -n 10` reprints the table.
 
 ## What is measured
@@ -21,8 +21,8 @@ build - no estimates, no copied figures. `cargo run --release -p windfall-cli
 ## Results (release build, this machine)
 
 Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile,
-`target\release\windfall.exe bench -n 10` (19 Dec 2026, rebuild #14 with local
-voice in `windfall start`, binary SHA-256
+`target\release\bluemoon.exe bench -n 10` (19 Dec 2026, rebuild #14 with local
+voice in `bluemoon start`, binary SHA-256
 `cbfe6f7bb87bce33e550601e4ac825b2c0d91c1f74804d955999de0b970963fb`):
 
 | What | Measured |
@@ -101,15 +101,15 @@ What a person actually waits for, measured on this machine:
 | Instant phrase match + parse + Tier-1 gate + input plan | 0.0012 ms p50, 0.0168 ms p95 (rebuild #11); 0.0020 / 0.0579 ms on a busy machine (rebuild #12) |
 | Tier-1 safety on three commands | about 1 ms (0.995 to 1.945 ms across runs) |
 | Local planner, 4B model on the RTX 3050 | about 50 tokens/s generation, about 30 tokens/s prompt; a 755-token prompt took about 25 s cold and 0.8 s with the prompt cache warm |
-| App launch (`open`) | dominated by the app itself (typically 100 ms to seconds), not by Windfall |
+| App launch (`open`) | dominated by the app itself (typically 100 ms to seconds), not by Blue Moon |
 
-Everything Windfall itself decides is far under 100 ms. Model inference and
+Everything Blue Moon itself decides is far under 100 ms. Model inference and
 app startup are not, and no code change can make a 4B model answer in 100 ms
 on this GPU.
 
 ## Old results
 
-Rebuild #10, before `windfall start` (binary SHA-256
+Rebuild #10, before `bluemoon start` (binary SHA-256
 `f9650b880d3be1cf40a4f42f59a2a62ec60ce5619366d6c0aa60ed6f192a7c6c`), read:
 
 | What | Measured |

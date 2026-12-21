@@ -3,34 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Windfall: Windows-native voice + screen agent, bring your own model</title>
-  <meta name="description" content="Windfall is an open-source, MIT-licensed Windows desktop agent in one Rust executable. It sees your screen, hears your voice, and operates your apps in command lines that run as they stream. Bring your own model, local or cloud.">
+  <title>Blue Moon: Windows-native voice + screen agent, bring your own model</title>
+  <meta name="description" content="Blue Moon is an open-source, MIT-licensed Windows desktop agent in one Rust executable. It sees your screen, hears your voice, and operates your apps in command lines that run as they stream. Bring your own model, local or cloud.">
   <meta name="theme-color" content="#0D1016">
   <meta name="color-scheme" content="dark light">
   <meta name="robots" content="index, follow">
-  <link rel="canonical" href="https://windfall-nine.vercel.app/">
+  <link rel="canonical" href="https://bluemoon-nine.vercel.app/">
   <link rel="sitemap" type="application/xml" href="sitemap.xml">
-  <link rel="alternate" type="text/plain" href="llms.txt" title="Windfall summary for LLMs">
+  <link rel="alternate" type="text/plain" href="llms.txt" title="Blue Moon summary for LLMs">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Windfall">
-  <meta property="og:url" content="https://windfall-nine.vercel.app/">
-  <meta property="og:title" content="Windfall: Your desktop. Your model. One executable.">
+  <meta property="og:site_name" content="Blue Moon">
+  <meta property="og:url" content="https://bluemoon-nine.vercel.app/">
+  <meta property="og:title" content="Blue Moon: Your desktop. Your model. One executable.">
   <meta property="og:description" content="Open-source Windows-native alternative to OpenAI Skydive. Screen, voice, UI Automation, safety gate, MCP server. One Rust binary, bring your own model.">
-  <meta property="og:image" content="https://windfall-nine.vercel.app/og.png">
+  <meta property="og:image" content="https://bluemoon-nine.vercel.app/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Windfall: Windows-native voice and screen agent in one executable">
+  <meta property="og:image:alt" content="Blue Moon: Windows-native voice and screen agent in one executable">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Windfall: Your desktop. Your model. One executable.">
+  <meta name="twitter:title" content="Blue Moon: Your desktop. Your model. One executable.">
   <meta name="twitter:description" content="Open-source Windows-native desktop agent in Rust. Bring your own model, local or cloud.">
-  <meta name="twitter:image" content="https://windfall-nine.vercel.app/og.png">
+  <meta name="twitter:image" content="https://bluemoon-nine.vercel.app/og.png">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
-      "name": "Windfall",
-      "url": "https://windfall-nine.vercel.app/",
+      "name": "Blue Moon",
+      "url": "https://bluemoon-nine.vercel.app/",
       "description": "Open-source, MIT-licensed Windows desktop agent in one Rust executable. Sees the screen, hears your voice, operates apps through UI Automation, and runs command lines as they stream. Bring your own model, local or cloud.",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows 10, Windows 11",
@@ -48,7 +48,7 @@
   <script>
     (function () {
       try {
-        var saved = localStorage.getItem('windfall-site-theme');
+        var saved = localStorage.getItem('bluemoon-site-theme');
         var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
         document.documentElement.dataset.theme = saved || (prefersLight ? 'light' : 'dark');
         document.documentElement.classList.add('js');
@@ -67,9 +67,9 @@
 
   <header class="site-header" id="top">
     <div class="wrap header-row">
-      <a class="brand" href="#top" aria-label="Windfall home">
-        <img src="assets/windfall-mark.svg" width="30" height="30" alt="">
-        <span>Windfall</span>
+      <a class="brand" href="#top" aria-label="Blue Moon home">
+        <img src="assets/bluemoon-mark.svg" width="30" height="30" alt="">
+        <span>Blue Moon</span>
       </a>
       <nav class="nav" aria-label="Primary">
         <a href="#showcase">Interface</a>
@@ -99,7 +99,7 @@
         <div class="hero-copy">
           <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> Open source (MIT) &middot; Windows 10 / 11 x64 &middot; Bring your own model</p>
           <h1>Your desktop.<br><span class="accent">Your model.</span><br>One executable.</h1>
-          <p class="lede">Windfall is a Windows-native, open-source alternative to OpenAI Skydive. It sees your screen, hears your voice, and operates your apps in short command lines that run the moment each line streams in. Built in Rust after <a href="https://github.com/walidboulanouar/freefall" rel="noopener">Freefall</a> (MIT).</p>
+          <p class="lede">Blue Moon is a Windows-native, open-source alternative to OpenAI Skydive. It sees your screen, hears your voice, and operates your apps in short command lines that run the moment each line streams in. Built in Rust after <a href="https://github.com/walidboulanouar/freefall" rel="noopener">Freefall</a> (MIT).</p>
           <div class="cta-row">
             <a class="btn btn-primary" href="https://github.com/vaibhav4046/windfall/releases/latest" rel="noopener">
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
@@ -120,12 +120,12 @@
         <div class="hero-stage" id="stage">
           <canvas class="flight-canvas" id="flightCanvas" aria-hidden="true"></canvas>
           <figure class="stage-frame glass reveal">
-            <img class="only-dark" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Windfall Studio dashboard in dark theme: Canopy Glass sidebar with Companion orb, History and Replay timeline, Metrics, Compare, and Settings.">
-            <img class="only-light" src="assets/ui-studio-light.png" width="2880" height="1800" alt="Windfall Studio dashboard in light theme with the same panels on frosted daylight alabaster.">
+            <img class="only-dark" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Blue Moon Studio dashboard in dark theme: Canopy Glass sidebar with Companion orb, History and Replay timeline, Metrics, Compare, and Settings.">
+            <img class="only-light" src="assets/ui-studio-light.png" width="2880" height="1800" alt="Blue Moon Studio dashboard in light theme with the same panels on frosted daylight alabaster.">
           </figure>
           <figure class="stage-pop glass reveal" style="--i:2">
-            <img class="only-dark" src="assets/ui-popover-dark.png" width="784" height="1400" alt="Windfall companion popover in dark theme, compact Skydive-style glass panel with the Drop orb and Ask well.">
-            <img class="only-light" src="assets/ui-popover-light.png" width="784" height="1400" alt="Windfall companion popover in light theme.">
+            <img class="only-dark" src="assets/ui-popover-dark.png" width="784" height="1400" alt="Blue Moon companion popover in dark theme, compact Skydive-style glass panel with the Drop orb and Ask well.">
+            <img class="only-light" src="assets/ui-popover-light.png" width="784" height="1400" alt="Blue Moon companion popover in light theme.">
           </figure>
           <div class="orb-chip glass reveal" style="--i:3" aria-hidden="true">
             <span class="orb" id="heroOrb" data-state="listening"></span>
@@ -144,7 +144,7 @@
           <div><dt>Change gate</dt><dd>0.009<small>ms</small></dd></div>
           <div><dt>Single executable</dt><dd>28<small>MB</small></dd></div>
         </dl>
-        <p class="stat-note">Real <code>windfall bench -n 10</code> readings on Windows 11 x64, rustc 1.100.1, LTO release. Capture and UIA timings vary with load and target window; the full table is below.</p>
+        <p class="stat-note">Real <code>bluemoon bench -n 10</code> readings on Windows 11 x64, rustc 1.100.1, LTO release. Capture and UIA timings vary with load and target window; the full table is below.</p>
       </div>
     </section>
 
@@ -159,7 +159,7 @@
         <div class="gallery reveal">
           <figure class="gallery-main glass">
             <div class="gallery-mat">
-              <img id="galleryMain" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Windfall Studio dashboard, dark theme" decoding="async">
+              <img id="galleryMain" src="assets/ui-studio-dark.png" width="2880" height="1800" alt="Blue Moon Studio dashboard, dark theme" decoding="async">
             </div>
             <figcaption>
               <strong id="galleryTitle">Studio, dark theme</strong>
@@ -193,7 +193,7 @@
         <header class="section-head reveal">
           <p class="kicker">Four modes</p>
           <h2>From dry run to taking the wheel</h2>
-          <p class="section-lede">Windfall is not a remote VM and it does not take your pointer hostage. Pick how much of your desktop the agent is allowed to touch. You can stop it at any moment.</p>
+          <p class="section-lede">Blue Moon is not a remote VM and it does not take your pointer hostage. Pick how much of your desktop the agent is allowed to touch. You can stop it at any moment.</p>
         </header>
         <div class="mode-grid">
           <article class="mode-card glass reveal">
@@ -283,7 +283,7 @@
         <header class="section-head reveal">
           <p class="kicker">Measured, not claimed</p>
           <h2>Milliseconds where it matters</h2>
-          <p class="section-lede">One <code>windfall bench -n 10</code> run on the release executable, 18 Dec 2026. Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile. Third significant digits are noise.</p>
+          <p class="section-lede">One <code>bluemoon bench -n 10</code> run on the release executable, 18 Dec 2026. Windows 11 Home 10.0.26200, x86_64, rustc 1.100.1, LTO release profile. Third significant digits are noise.</p>
         </header>
         <div class="bench-grid">
           <div class="bench-tile glass reveal"><span class="bench-label">DSL assemble + parse</span><span class="bench-val">0.008<small>ms</small></span><span class="bench-sub">5 command lines</span></div>
@@ -314,7 +314,7 @@
       <div class="wrap">
         <header class="section-head reveal">
           <p class="kicker">Token saving</p>
-          <h2>Before spending a call, Windfall tries not to make it</h2>
+          <h2>Before spending a call, Blue Moon tries not to make it</h2>
           <p class="section-lede">Every saver below is built into the binary and covered by tests. No proxy, no extra service, no key.</p>
         </header>
         <div class="token-grid">
@@ -329,7 +329,7 @@
           <div class="headroom-copy">
             <p class="kicker">Optional proxy</p>
             <h3>Headroom, if you already run it</h3>
-            <p><a href="https://pypi.org/project/headroom-ai/" rel="noopener">Headroom</a> (<code>headroom-ai</code> 0.46.0) is a separate local proxy that compresses tool output and history. Preset 5 in <code>windfall.example.toml</code> points <code>headroom:anthropic/claude-sonnet-4.6</code> at <code>http://127.0.0.1:8787/v1</code>.</p>
+            <p><a href="https://pypi.org/project/headroom-ai/" rel="noopener">Headroom</a> (<code>headroom-ai</code> 0.46.0) is a separate local proxy that compresses tool output and history. Preset 5 in <code>bluemoon.example.toml</code> points <code>headroom:anthropic/claude-sonnet-4.6</code> at <code>http://127.0.0.1:8787/v1</code>.</p>
           </div>
           <div class="headroom-status">
             <span class="status-pill">Parse-tested preset only</span>
@@ -345,17 +345,17 @@
         <header class="section-head reveal">
           <p class="kicker">How it compares</p>
           <h2>A Windows-native take on the Skydive idea</h2>
-          <p class="section-lede">Skydive is closed and lives in the ChatGPT desktop app. Freefall is the open-source macOS companion with a Python brain. Windfall rebuilds that idea clean-room for Windows as one Rust executable.</p>
+          <p class="section-lede">Skydive is closed and lives in the ChatGPT desktop app. Freefall is the open-source macOS companion with a Python brain. Blue Moon rebuilds that idea clean-room for Windows as one Rust executable.</p>
         </header>
         <div class="table-wrap glass reveal" tabindex="0" role="region" aria-label="Comparison table">
           <table class="compare-table">
             <thead>
-              <tr><th scope="col"><span class="sr-only">Feature</span></th><th scope="col">OpenAI Skydive</th><th scope="col">Freefall</th><th scope="col" class="col-us">Windfall</th></tr>
+              <tr><th scope="col"><span class="sr-only">Feature</span></th><th scope="col">OpenAI Skydive</th><th scope="col">Freefall</th><th scope="col" class="col-us">Blue Moon</th></tr>
             </thead>
             <tbody>
               <tr><th scope="row">Open source</th><td>No</td><td>Yes (MIT)</td><td class="col-us"><strong>Yes (MIT)</strong></td></tr>
               <tr><th scope="row">Platform</th><td>macOS and Windows (ChatGPT desktop app)</td><td>macOS app; Windows and Linux preview CLI</td><td class="col-us"><strong>Windows 10 / 11 x64 native</strong></td></tr>
-              <tr><th scope="row">Stack</th><td>Closed</td><td>Python brain + Swift app</td><td class="col-us"><strong>Rust workspace, one windfall.exe</strong></td></tr>
+              <tr><th scope="row">Stack</th><td>Closed</td><td>Python brain + Swift app</td><td class="col-us"><strong>Rust workspace, one bluemoon.exe</strong></td></tr>
               <tr><th scope="row">Models</th><td>OpenAI only</td><td>Any (BYOM)</td><td class="col-us"><strong>Any (BYOM), 6 ready presets</strong></td></tr>
               <tr><th scope="row">Surface</th><td>ChatGPT desktop interface</td><td>macOS companion + CLI</td><td class="col-us"><strong>Glass popover, Studio dashboard, tray, CLI, MCP server</strong></td></tr>
               <tr><th scope="row">Token savers</th><td>Not applicable</td><td>Local instant commands, live session trims</td><td class="col-us"><strong>Instant fast path, change-gated capture, UIA cache, adaptive escalation, live trims, optional Headroom preset</strong></td></tr>
@@ -363,7 +363,7 @@
             </tbody>
           </table>
         </div>
-        <p class="bench-foot reveal">Windfall is not affiliated with OpenAI, the Freefall maintainers, or Anthropic. Freefall is MIT-licensed work by Walid Boulanouar; see <a href="https://github.com/vaibhav4046/windfall/blob/master/NOTICE" rel="noopener">NOTICE</a>.</p>
+        <p class="bench-foot reveal">Blue Moon is not affiliated with OpenAI, the Freefall maintainers, or Anthropic. Freefall is MIT-licensed work by Walid Boulanouar; see <a href="https://github.com/vaibhav4046/windfall/blob/master/NOTICE" rel="noopener">NOTICE</a>.</p>
       </div>
     </section>
 
@@ -373,39 +373,39 @@
         <header class="section-head reveal">
           <p class="kicker">Get started</p>
           <h2>Install and try it without a key</h2>
-          <p class="section-lede">Prebuilt <code>windfall.msi</code> and portable <code>windfall.exe</code> live on the Releases page. Building from source needs Windows 10 / 11 x64 and a stable Rust MSVC toolchain.</p>
+          <p class="section-lede">Prebuilt <code>bluemoon.msi</code> and portable <code>bluemoon.exe</code> live on the Releases page. Building from source needs Windows 10 / 11 x64 and a stable Rust MSVC toolchain.</p>
         </header>
         <div class="install-grid">
           <div class="code-card glass reveal">
-            <div class="code-head"><span>Build from source</span><button class="copy-btn" type="button" data-copy="git clone https://github.com/vaibhav4046/windfall.git&#10;cd windfall&#10;cargo build --release --locked&#10;.\target\release\windfall.exe --help">Copy</button></div>
+            <div class="code-head"><span>Build from source</span><button class="copy-btn" type="button" data-copy="git clone https://github.com/vaibhav4046/windfall.git&#10;cd bluemoon&#10;cargo build --release --locked&#10;.\target\release\bluemoon.exe --help">Copy</button></div>
             <pre><code><span class="c-prompt">PS&gt;</span> git clone https://github.com/vaibhav4046/windfall.git
-<span class="c-prompt">PS&gt;</span> cd windfall
+<span class="c-prompt">PS&gt;</span> cd bluemoon
 <span class="c-prompt">PS&gt;</span> cargo build --release --locked
-<span class="c-prompt">PS&gt;</span> .\target\release\windfall.exe --help</code></pre>
+<span class="c-prompt">PS&gt;</span> .\target\release\bluemoon.exe --help</code></pre>
           </div>
           <div class="code-card glass reveal" style="--i:1">
-            <div class="code-head"><span>Try it offline, no key</span><button class="copy-btn" type="button" data-copy="windfall demo&#10;windfall doctor&#10;windfall bench&#10;windfall run &quot;open notepad and type hello&quot; --provider fake:demo">Copy</button></div>
-            <pre><code><span class="c-prompt">PS&gt;</span> windfall demo       <span class="c-comment"># scripted dry run</span>
-<span class="c-prompt">PS&gt;</span> windfall doctor     <span class="c-comment"># check this machine</span>
-<span class="c-prompt">PS&gt;</span> windfall bench      <span class="c-comment"># real timings</span>
-<span class="c-prompt">PS&gt;</span> windfall run "open notepad and type hello" --provider fake:demo</code></pre>
+            <div class="code-head"><span>Try it offline, no key</span><button class="copy-btn" type="button" data-copy="bluemoon demo&#10;bluemoon doctor&#10;bluemoon bench&#10;bluemoon run &quot;open notepad and type hello&quot; --provider fake:demo">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> bluemoon demo       <span class="c-comment"># scripted dry run</span>
+<span class="c-prompt">PS&gt;</span> bluemoon doctor     <span class="c-comment"># check this machine</span>
+<span class="c-prompt">PS&gt;</span> bluemoon bench      <span class="c-comment"># real timings</span>
+<span class="c-prompt">PS&gt;</span> bluemoon run "open notepad and type hello" --provider fake:demo</code></pre>
           </div>
           <div class="code-card glass reveal" style="--i:2">
-            <div class="code-head"><span>Tray, dashboard, voice</span><button class="copy-btn" type="button" data-copy="windfall tray&#10;windfall serve&#10;windfall voice&#10;windfall say &quot;All done.&quot;">Copy</button></div>
-            <pre><code><span class="c-prompt">PS&gt;</span> windfall tray       <span class="c-comment"># Ctrl+Shift+Space popover</span>
-<span class="c-prompt">PS&gt;</span> windfall serve      <span class="c-comment"># loopback dashboard</span>
-<span class="c-prompt">PS&gt;</span> windfall voice      <span class="c-comment"># push-to-talk, offline SAPI</span>
-<span class="c-prompt">PS&gt;</span> windfall say "All done."</code></pre>
+            <div class="code-head"><span>Tray, dashboard, voice</span><button class="copy-btn" type="button" data-copy="bluemoon tray&#10;bluemoon serve&#10;bluemoon voice&#10;bluemoon say &quot;All done.&quot;">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> bluemoon tray       <span class="c-comment"># Ctrl+Shift+Space popover</span>
+<span class="c-prompt">PS&gt;</span> bluemoon serve      <span class="c-comment"># loopback dashboard</span>
+<span class="c-prompt">PS&gt;</span> bluemoon voice      <span class="c-comment"># push-to-talk, offline SAPI</span>
+<span class="c-prompt">PS&gt;</span> bluemoon say "All done."</code></pre>
           </div>
           <div class="code-card glass reveal" style="--i:3">
-            <div class="code-head"><span>Use it from other agents</span><button class="copy-btn" type="button" data-copy="windfall mcp&#10;windfall mcp --http 127.0.0.1:8766&#10;windfall connect --all">Copy</button></div>
-            <pre><code><span class="c-prompt">PS&gt;</span> windfall mcp        <span class="c-comment"># stdio MCP server</span>
-<span class="c-prompt">PS&gt;</span> windfall mcp --http 127.0.0.1:8766
-<span class="c-prompt">PS&gt;</span> windfall connect --all  <span class="c-comment"># register with detected AI apps</span></code></pre>
+            <div class="code-head"><span>Use it from other agents</span><button class="copy-btn" type="button" data-copy="bluemoon mcp&#10;bluemoon mcp --http 127.0.0.1:8766&#10;bluemoon connect --all">Copy</button></div>
+            <pre><code><span class="c-prompt">PS&gt;</span> bluemoon mcp        <span class="c-comment"># stdio MCP server</span>
+<span class="c-prompt">PS&gt;</span> bluemoon mcp --http 127.0.0.1:8766
+<span class="c-prompt">PS&gt;</span> bluemoon connect --all  <span class="c-comment"># register with detected AI apps</span></code></pre>
           </div>
         </div>
 
-        <div class="pipeline glass reveal" aria-label="How a task flows through Windfall">
+        <div class="pipeline glass reveal" aria-label="How a task flows through Blue Moon">
           <div class="pipe-step"><span class="pipe-num">01</span><strong>Capture</strong><span>Windows Graphics Capture or GDI, change-gated</span></div>
           <div class="pipe-arrow" aria-hidden="true"></div>
           <div class="pipe-step"><span class="pipe-num">02</span><strong>Planner</strong><span>Your vision model writes one command per line</span></div>
@@ -422,7 +422,7 @@
           <article class="internal glass reveal" style="--i:1"><h3>COM UI Automation</h3><p>An MTA engine on a dedicated thread walks a cached subtree, exposes numbered <code>#N</code> elements, and re-checks each target before acting.</p></article>
           <article class="internal glass reveal" style="--i:2"><h3>Direct2D overlay</h3><p>Click-through layered window with the companion orb, status pill, Bezier Drop flight with a 12-dot trail and Hold-Amber countdown.</p></article>
           <article class="internal glass reveal" style="--i:3"><h3>Windows speech and audio</h3><p>WASAPI audio in and out, SAPI 5.4 offline text-to-speech and speech recognition, and in-process ONNX Whisper through sherpa-onnx. No Python runtime, no Electron, no Node.</p></article>
-          <article class="internal glass reveal"><h3>Credential Manager vault</h3><p><code>windfall vault set/get/list/delete</code> stores provider keys without echoing them. Keys are scrubbed from errors and never written to config or logs.</p></article>
+          <article class="internal glass reveal"><h3>Credential Manager vault</h3><p><code>bluemoon vault set/get/list/delete</code> stores provider keys without echoing them. Keys are scrubbed from errors and never written to config or logs.</p></article>
           <article class="internal glass reveal" style="--i:1"><h3>Loopback by default</h3><p>The dashboard and HTTP MCP endpoints bind loopback and require a bearer token. Nothing leaves your machine except what you send to the model you chose.</p></article>
         </div>
       </div>
@@ -438,10 +438,10 @@
         <div class="faq-list">
           <details class="glass reveal" open>
             <summary>Do I need an API key?</summary>
-            <p>Not to try it. <code>windfall demo</code> is scripted and offline, <code>fake:demo</code> needs no key, and a local Ollama, LM Studio, llama.cpp or vLLM server needs none either. Cloud providers need their own key in the environment or <code>windfall vault</code>.</p>
+            <p>Not to try it. <code>bluemoon demo</code> is scripted and offline, <code>fake:demo</code> needs no key, and a local Ollama, LM Studio, llama.cpp or vLLM server needs none either. Cloud providers need their own key in the environment or <code>bluemoon vault</code>.</p>
           </details>
           <details class="glass reveal">
-            <summary>Why did <code>windfall doctor</code> exit 1?</summary>
+            <summary>Why did <code>bluemoon doctor</code> exit 1?</summary>
             <p>It reports every check and fails when the configured cloud provider's key is missing or a probe fails. Point the config at a local model or set the named environment variable.</p>
           </details>
           <details class="glass reveal">
@@ -450,11 +450,11 @@
           </details>
           <details class="glass reveal">
             <summary>What about offline speech recognition?</summary>
-            <p>Offline text-to-speech and speech-to-text default to Windows SAPI 5.4 (<code>native</code>, no network, no key). Windfall also runs ONNX speech models in-process through sherpa-onnx: <code>windfall speech-model install sherpa:whisper-base.en</code>, then <code>stt = "local"</code> (or <code>windfall transcribe clip.wav --stt local</code>). The pinned catalog is five Whisper models, all loadable in-process, including multilingual ones. <code>whisper-local</code> remains a provider for any loopback Whisper server you run.</p>
+            <p>Offline text-to-speech and speech-to-text default to Windows SAPI 5.4 (<code>native</code>, no network, no key). Blue Moon also runs ONNX speech models in-process through sherpa-onnx: <code>bluemoon speech-model install sherpa:whisper-base.en</code>, then <code>stt = "local"</code> (or <code>bluemoon transcribe clip.wav --stt local</code>). The pinned catalog is five Whisper models, all loadable in-process, including multilingual ones. <code>whisper-local</code> remains a provider for any loopback Whisper server you run.</p>
           </details>
           <details class="glass reveal">
             <summary>Is Headroom integrated?</summary>
-            <p>As an optional, parse-tested proxy preset only. Windfall does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.</p>
+            <p>As an optional, parse-tested proxy preset only. Blue Moon does not bundle Headroom, and the preset was not exercised against a live proxy on the build machine.</p>
           </details>
           <details class="glass reveal">
             <summary>How complete is the use-case coverage?</summary>
@@ -462,7 +462,7 @@
           </details>
           <details class="glass reveal">
             <summary>Is it Windows only?</summary>
-            <p>Yes. Windfall targets Windows 10 and 11 x64 and uses Windows-only APIs throughout. Freefall covers macOS, and its CLI has Windows and Linux preview support.</p>
+            <p>Yes. Blue Moon targets Windows 10 and 11 x64 and uses Windows-only APIs throughout. Freefall covers macOS, and its CLI has Windows and Linux preview support.</p>
           </details>
         </div>
       </div>
@@ -473,8 +473,8 @@
     <div class="wrap footer-grid">
       <div class="footer-brand">
         <a class="brand" href="#top" aria-label="Back to top">
-          <img src="assets/windfall-mark.svg" width="28" height="28" alt="">
-          <span>Windfall</span>
+          <img src="assets/bluemoon-mark.svg" width="28" height="28" alt="">
+          <span>Blue Moon</span>
         </a>
         <p>Windows-native voice and screen agent. Bring your own model. Own your desktop.</p>
         <p class="footer-fine">MIT licensed. Not affiliated with OpenAI, Anthropic, or the Freefall maintainers.</p>

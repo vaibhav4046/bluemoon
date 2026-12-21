@@ -1,7 +1,7 @@
-# How Windfall compares with Skydive and Freefall
+# How Blue Moon compares with Skydive and Freefall
 
 Researched on 18 December 2026 from primary sources. This file records what was
-actually read, what Windfall measurably does, and where the honest gaps are.
+actually read, what Blue Moon measurably does, and where the honest gaps are.
 No claim here is a same-machine head-to-head unless it says so.
 
 ## Sources
@@ -14,14 +14,14 @@ No claim here is a same-machine head-to-head unless it says so.
   was available to this machine.
 - Freefall repository and docs: github.com/walidboulanouar/freefall,
   freefall.run, README and comparison pages, read 18 Dec 2026.
-- Windfall's own evidence: `docs/BENCHMARKS.md`, `docs/USE_CASE_UAT.md`, the
-  release gate logs and `windfall bench` runs on this machine.
+- Blue Moon's own evidence: `docs/BENCHMARKS.md`, `docs/USE_CASE_UAT.md`, the
+  release gate logs and `bluemoon bench` runs on this machine.
 
 ## The short version
 
 Skydive is OpenAI's closed, subscription-only computer-use interface inside the
 ChatGPT desktop app. Freefall is the 30k-star MIT macOS app that rebuilds the
-idea in the open. Windfall is the Windows-native, MIT, single-executable
+idea in the open. Blue Moon is the Windows-native, MIT, single-executable
 rebuild: bring your own model, local or cloud, with an MCP server and a Rust
 safety gate. Each wins somewhere; none wins everywhere.
 
@@ -82,9 +82,9 @@ safety gate. Each wins somewhere; none wins everywhere.
 - **Interoperability:** MCP server, brain server over local WebSocket, six
   clocks per action, `freefall replay` and `freefall bench`.
 
-## Windfall: what it is today
+## Blue Moon: what it is today
 
-- Windows 10 / 11 x64 native, one Rust `windfall.exe` (13.7 MB in v0.2.0),
+- Windows 10 / 11 x64 native, one Rust `bluemoon.exe` (13.7 MB in v0.2.0),
   MIT, no telemetry, no Node/npm/CDN at runtime, embedded WebView2 UI.
 - Bring your own model: hosted providers and local OpenAI-compatible servers,
   with six parse-tested presets. Keys live in Windows Credential Manager.
@@ -96,7 +96,7 @@ safety gate. Each wins somewhere; none wins everywhere.
   AVI proof-clip recording, clipboard copy/paste/read.
 - Measured local command pipeline (instant match, parse, Tier-1 gate, input
   plan) on this machine: 0.0013 ms p50 / 0.0231 ms p95 at n = 10, and
-  0.0024 / 0.0031 ms at n = 30. That is the part Windfall owns; model time and
+  0.0024 / 0.0031 ms at n = 30. That is the part Blue Moon owns; model time and
   OS input dispatch are not included.
 - UAT matrix: 5 implemented, 74 partial, 1 gap (camera/gesture input) out of
   80 shared use cases.
@@ -106,7 +106,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 
 ## Feature matrix
 
-| | Skydive | Freefall | Windfall |
+| | Skydive | Freefall | Blue Moon |
 |---|---|---|---|
 | Open source | No | Yes, MIT | **Yes, MIT** |
 | Platforms | macOS, Windows (ChatGPT desktop) | macOS app; Windows/Linux preview CLI | **Windows 10/11 x64** |
@@ -124,7 +124,7 @@ safety gate. Each wins somewhere; none wins everywhere.
 | Published latency numbers | Relative speedups only | Yes (p50/p95 table) | **Component timings; local pipeline p50/p95** |
 | Price | ChatGPT subscription | Free + model usage | **Free + model usage** |
 
-## Where Windfall leads, matches and trails
+## Where Blue Moon leads, matches and trails
 
 **Leads or matches**
 
@@ -138,17 +138,17 @@ safety gate. Each wins somewhere; none wins everywhere.
 **Trails**
 
 - Skydive's continuous video and audio streaming into a frontier model is the
-  main reason it reports 5x to 26x speedups. Windfall's Live mode streams voice
+  main reason it reports 5x to 26x speedups. Blue Moon's Live mode streams voice
   and change-gated frames, not continuous video.
-- Skydive has OpenAI's frontier models; Windfall has whatever model the user
-  brings. Model quality is not something the Windfall code can fix.
+- Skydive has OpenAI's frontier models; Blue Moon has whatever model the user
+  brings. Model quality is not something the Blue Moon code can fix.
 - Freefall has a macOS-native app, 30k stars of community, a broader local
   ONNX speech catalog (parakeet, canary, whisper variants) and a public
-  p50/p95 latency page. Windfall runs ONNX Whisper in-process too
+  p50/p95 latency page. Blue Moon runs ONNX Whisper in-process too
   (sherpa-onnx, statically linked, `stt = "local"`) with five pinned models
   including multilingual ones (French and German clips verified), but its
   catalog is Whisper-only and its latency evidence is component-level.
-- Freefall also covers macOS and preview Linux; Windfall is Windows-only.
+- Freefall also covers macOS and preview Linux; Blue Moon is Windows-only.
 
 ## Why the HF-format speech exports were retired
 

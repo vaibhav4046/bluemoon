@@ -1,4 +1,4 @@
-/* Windfall landing page behavior.
+/* Blue Moon landing page behavior.
  * No network requests, no external libraries. Canopy Glass tokens drive every state.
  */
 (function () {
@@ -6,7 +6,7 @@
 
   var root = document.documentElement;
   var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var THEME_KEY = 'windfall-site-theme';
+  var THEME_KEY = 'bluemoon-site-theme';
 
   /* ---------- Theme ---------- */
   var themeMeta = document.querySelector('meta[name="theme-color"]');

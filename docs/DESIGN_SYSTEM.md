@@ -1,8 +1,8 @@
 # Design system
 
 One visual language, two renderers: the embedded web dashboard
-(`crates/windfall-mcp/ui/`) and the native Direct2D overlay
-(`crates/windfall-overlay`). Tokens are the contract.
+(`crates/bluemoon-mcp/ui/`) and the native Direct2D overlay
+(`crates/bluemoon-overlay`). Tokens are the contract.
 
 ## Tokens (`ui/tokens.css`)
 

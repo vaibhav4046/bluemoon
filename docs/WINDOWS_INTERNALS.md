@@ -4,13 +4,13 @@ Everything here is compiled and exercised on a real Windows machine.
 
 ## DPI
 
-`windfall_core::coord::init_dpi_awareness()` calls
+`bluemoon_core::coord::init_dpi_awareness()` calls
 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before any window exists
 (idempotent; `E_ACCESSDENIED` just means it was set earlier). Every coordinate
-in Windfall is a physical pixel on the virtual desktop, whose origin can be
+in Blue Moon is a physical pixel on the virtual desktop, whose origin can be
 negative when a monitor sits left of or above the primary one.
 
-## Screen capture (`windfall-capture`)
+## Screen capture (`bluemoon-capture`)
 
 Two backends, one interface:
 
@@ -41,7 +41,7 @@ Privacy masking happens here, before any frame is shared:
 - `LocalDesktop` passes the same `exclude_apps` / `only_app` options to every
   task's `CaptureOptions` in `desktop.rs` (observe, task threads, live task).
 
-## UI Automation (`windfall-uia`)
+## UI Automation (`bluemoon-uia`)
 
 - COM lives on one MTA thread (`CoInitializeEx(MULTITHREADED)`); callers send
   `UiaRequest`s and await replies.
@@ -66,7 +66,7 @@ Privacy masking happens here, before any frame is shared:
   fixture thread pumps messages - the provider answers on the window thread,
   so blocking it would deadlock.
 
-## Input (`windfall-input`)
+## Input (`bluemoon-input`)
 
 - `SendInput` with `MOUSEEVENTF_ABSOLUTE | VIRTUALDESK` and 0..65535
   normalization over the virtual screen (`normalize_absolute`, tested with
@@ -82,7 +82,7 @@ Privacy masking happens here, before any frame is shared:
   any key/button press is a takeover. Injected events are ignored twice over:
   the injected flag and our tag.
 
-## Overlay (`windfall-overlay`)
+## Overlay (`bluemoon-overlay`)
 
 `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
 popup covering the virtual desktop, black color-keyed transparent.
@@ -96,15 +96,15 @@ status pill and modal live in a shared mutex; a private `WM_APP + 1` message
 wakes the pump, and a 16 ms timer (`ANIM_INTERVAL_MS`) drives the orb animation
 only while it is moving.
 
-## System tray & single instance (`windfall-cli/src/tray.rs`)
+## System tray & single instance (`bluemoon-cli/src/tray.rs`)
 
-`windfall tray` acquires a named Win32 mutex (`Local\WindfallSingleInstance` via
+`bluemoon tray` acquires a named Win32 mutex (`Local\BlueMoonSingleInstance` via
 `CreateMutexW` + `ERROR_ALREADY_EXISTS`), starts the loopback dashboard server
 and optional Direct2D companion overlay, and registers a notification-area icon
 via `Shell_NotifyIconW` on a hidden `HWND_MESSAGE` window (`WM_APP + 1`
 callback, `TrackPopupMenu` with `TPM_RETURNCMD`).
 
-## Window and process identity (`windfall-core/src/winlist.rs`)
+## Window and process identity (`bluemoon-core/src/winlist.rs`)
 
 `EnumWindows` with `IsWindowVisible`, `IsIconic` and `DWMWA_CLOAKED` filtering,
 `DWMWA_EXTENDED_FRAME_BOUNDS` (with full `size_of::<RECT>()` buffer) for what
@@ -126,7 +126,7 @@ same app.
 | Overlay pill + modal | `pill_click_toggles_detail_in_the_real_window`, `modal_confirm_and_cancel_clicks_are_honoured`, `modal_times_out_fail_closed_and_ignores_clicks_inside_the_card` |
 | Hooks | `esc_twice_through_the_real_hooks_stops_the_brain`; doctor installs and unhooks them |
 | Real fixture E2E | `fixture_window_end_to_end_background_run` - real WGC/UIA/safety/executor against a loopback model |
-| Real binary press | `the_real_binary_presses_the_fixture_button` (4/4 E2E passed with `WINDFALL_RELEASE_BIN`) |
+| Real binary press | `the_real_binary_presses_the_fixture_button` (4/4 E2E passed with `BLUEMOON_RELEASE_BIN`) |
 | Window control | `window_control_arranges_the_fixture` via Win32 `winlist` activate/arrange/close |
 | Self-check + escalation | `adaptive_escalation_and_visual_check_trigger_on_failure` |
 | Steering | `mid_task_steering_reaches_brain_turn_context` |

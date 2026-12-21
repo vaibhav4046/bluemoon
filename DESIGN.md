@@ -1,4 +1,4 @@
-# Windfall Design Direction (Canopy Glass)
+# Blue Moon Design Direction (Canopy Glass)
 
 Reverse-engineered from Freefall (`walidboulanouar/freefall`, MIT) and adapted natively for Windows 11 (Direct2D + Canopy Glass Web UI) in the style of OpenAI Skydive.
 

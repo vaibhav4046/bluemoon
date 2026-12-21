@@ -1,16 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/windfall-core",
-  "crates/windfall-safety",
-  "crates/windfall-capture",
-  "crates/windfall-uia",
-  "crates/windfall-input",
-  "crates/windfall-overlay",
-  "crates/windfall-voice",
-  "crates/windfall-llm",
-  "crates/windfall-mcp",
-  "crates/windfall-cli",
+  "crates/bluemoon-core",
+  "crates/bluemoon-safety",
+  "crates/bluemoon-capture",
+  "crates/bluemoon-uia",
+  "crates/bluemoon-input",
+  "crates/bluemoon-overlay",
+  "crates/bluemoon-voice",
+  "crates/bluemoon-llm",
+  "crates/bluemoon-mcp",
+  "crates/bluemoon-cli",
 ]
 
 [workspace.package]
@@ -19,7 +19,7 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/vaibhav4046/windfall"
-authors = ["Windfall contributors"]
+authors = ["Blue Moon contributors"]
 
 # Development profile: no debuginfo, no incremental - keeps target\ small on
 # a tight disk and builds faster in CI.
@@ -36,15 +36,15 @@ strip = true
 
 [workspace.dependencies]
 # Shared internal crates
-windfall-core = { path = "crates/windfall-core" }
-windfall-safety = { path = "crates/windfall-safety" }
-windfall-capture = { path = "crates/windfall-capture" }
-windfall-uia = { path = "crates/windfall-uia" }
-windfall-input = { path = "crates/windfall-input" }
-windfall-overlay = { path = "crates/windfall-overlay" }
-windfall-voice = { path = "crates/windfall-voice" }
-windfall-llm = { path = "crates/windfall-llm" }
-windfall-mcp = { path = "crates/windfall-mcp" }
+bluemoon-core = { path = "crates/bluemoon-core" }
+bluemoon-safety = { path = "crates/bluemoon-safety" }
+bluemoon-capture = { path = "crates/bluemoon-capture" }
+bluemoon-uia = { path = "crates/bluemoon-uia" }
+bluemoon-input = { path = "crates/bluemoon-input" }
+bluemoon-overlay = { path = "crates/bluemoon-overlay" }
+bluemoon-voice = { path = "crates/bluemoon-voice" }
+bluemoon-llm = { path = "crates/bluemoon-llm" }
+bluemoon-mcp = { path = "crates/bluemoon-mcp" }
 
 # External
 sha2 = "0.11"

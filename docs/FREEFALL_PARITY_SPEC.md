@@ -1,6 +1,6 @@
 # Freefall parity spec
 
-What Windfall took from the reference architecture
+What Blue Moon took from the reference architecture
 (https://github.com/walidboulanouar/freefall, MIT) and how it maps to Windows.
 This document is the Phase-0 reverse-engineering record: every subsystem of
 Freefall's brain, macOS app and Rust clients, summarized from a full read of
@@ -42,8 +42,8 @@ Drive, Guide.
 ### Rust clients (`clients/`)
 
 `core` (protocol types, line grammar, plan/runner/session, safety), `windows`,
-`linux`. Windfall's own Windows-native Rust agent supersedes the CLI-client
-approach; the shared protocol types informed `windfall-core/src/protocol.rs`.
+`linux`. Blue Moon's own Windows-native Rust agent supersedes the CLI-client
+approach; the shared protocol types informed `bluemoon-core/src/protocol.rs`.
 
 ## 2. Wire protocol (Freefall v1)
 
@@ -71,7 +71,7 @@ approach; the shared protocol types informed `windfall-core/src/protocol.rs`.
   `off_target_element`, `element_disabled`, `bad_command`, `draw_limit`,
   `draw_secure_field`, `draw_paused`.
 
-Windfall: `protocol.rs` implements the envelope and media header; the native
+Blue Moon: `protocol.rs` implements the envelope and media header; the native
 agent is in-process, and the same shapes serve the MCP/daemon surface.
 
 ## 3. Action DSL
@@ -90,7 +90,7 @@ window switch|left|right|center|maximize|minimize|restore|close "App"
 point ...           circle/arrow/highlight/clear            (ink)
 ```
 
-Details preserved in Windfall's parser:
+Details preserved in Blue Moon's parser:
 
 - Smart quotes are normalized; bullets/numbering/backticks stripped;
   `verb(args)` -> `verb args`.
@@ -153,8 +153,8 @@ multilingual lookalike handling.
 Fast path: pressing/focusing a plainly-named ordinary text field skips the
 decider unless anything sensitive is held or named.
 
-Windfall keeps the same ordering and the same fail-closed property, with
-Tier-1 rules in `windfall-safety/src/rules.rs`.
+Blue Moon keeps the same ordering and the same fail-closed property, with
+Tier-1 rules in `bluemoon-safety/src/rules.rs`.
 
 ## 7. Prompt structure
 
@@ -171,12 +171,12 @@ screenshot size, cursor, element table, held modifiers, confirmed commands,
 feedback, hints, mode line, turn counter. Limits: 600 output tokens,
 150 elements, 12 confirmed, 6 feedback, 5 notes, 5 transcript.
 
-Windfall mirrors this shape in `windfall-cli/src/prompt.rs`, with untrusted
-blocks fenced by `windfall-safety/src/injection.rs`.
+Blue Moon mirrors this shape in `bluemoon-cli/src/prompt.rs`, with untrusted
+blocks fenced by `bluemoon-safety/src/injection.rs`.
 
 ## 8. macOS -> Windows translation table
 
-| macOS (Freefall) | Windows (Windfall) |
+| macOS (Freefall) | Windows (Blue Moon) |
 |---|---|
 | ScreenCaptureKit capture | Windows Graphics Capture (D3D11) + GDI fallback |
 | CGEvent tap input monitor | WH_KEYBOARD_LL / WH_MOUSE_LL hooks |
@@ -191,62 +191,62 @@ blocks fenced by `windfall-safety/src/injection.rs`.
 | CoreAudio / AVFoundation | WASAPI via cpal |
 | app bundle ids for exclusion | exe names for exclusion |
 | VM-based speech models | Native Windows Speech (SAPI offline STT/TTS) + HTTP STT (cloud or local whisper server) |
-| Swift menu-bar app | Rust CLI/daemon + system tray (`windfall tray`) |
-| Private mode: one app's windows | same: target app windows, others masked — `only_app` keeps only that app's window rects and paints everything else black in `windfall-capture/src/session.rs` (`mask_outside_rects`) |
+| Swift menu-bar app | Rust CLI/daemon + system tray (`bluemoon tray`) |
+| Private mode: one app's windows | same: target app windows, others masked — `only_app` keeps only that app's window rects and paints everything else black in `bluemoon-capture/src/session.rs` (`mask_outside_rects`) |
 
-Windows-only advantages Windfall adds: true background UIA actuation across
+Windows-only advantages Blue Moon adds: true background UIA actuation across
 Win32/WPF/WinUI3/Electron, virtual-desktop coordinates with negative origins,
 per-monitor DPI v2 from the first call, and a layered capture-excluded overlay.
 
-## 9. Windfall current implementation (18 Dec 2026)
+## 9. Blue Moon current implementation (18 Dec 2026)
 
 The sections above are the Phase-0 record of Freefall's architecture. This
-section records where Windfall's shipped code now matches or extends it; the
+section records where Blue Moon's shipped code now matches or extends it; the
 same parity gaps as the UAT matrix apply (no camera/gesture input, no
 timers/reminders/calendar, no live fact-check/web search, no screen recording,
 and SAPI 5.4 offline speech instead of ONNX models).
 
-- **Instant phrases** (`crates/windfall-core/src/instant.rs`) skip the model
+- **Instant phrases** (`crates/bluemoon-core/src/instant.rs`) skip the model
   for scroll, tab, zoom, click, type, open, "again"/"a little more", window
   commands (`window_phrases_map_to_window_commands`) and media transport
   (test `media_phrases_map_to_transport_keys`: "pause the music" ->
   `press playpause`, "next track" -> `press nexttrack`). On Windows the
   transport keys map to VK 0xB3/0xB0/0xB1/0xB2 with the extended-key flag
-  (`crates/windfall-input/src/keys.rs`, test `media_transport_keys`).
+  (`crates/bluemoon-input/src/keys.rs`, test `media_transport_keys`).
 - **Window control**: the `window ACTION [app]` DSL line
-  (`crates/windfall-core/src/dsl.rs`) dispatches to real Win32
+  (`crates/bluemoon-core/src/dsl.rs`) dispatches to real Win32
   `winlist::activate` / `arrange` / `close_window`
-  (`crates/windfall-core/src/winlist.rs`); close is confirm-gated and dry-run
+  (`crates/bluemoon-core/src/winlist.rs`); close is confirm-gated and dry-run
   only plans. Covered by the `window_control_arranges_the_fixture` E2E test.
 - **OpenCode Zen providers and chat-audio STT**: `opencode` and
   `opencode-go` base URLs and key env names live in
-  `crates/windfall-core/src/config.rs`; `windfall-voice/src/stt.rs` routes
+  `crates/bluemoon-core/src/config.rs`; `bluemoon-voice/src/stt.rs` routes
   them to `OpenAiChatAudioStt` (`resolve_stt_routes_opencode_zen_to_chat_audio`).
-  `windfall-llm/src/fallback.rs` + `resolve_with_fallbacks` in `registry.rs`
+  `bluemoon-llm/src/fallback.rs` + `resolve_with_fallbacks` in `registry.rs`
   implement the `model.fallback_models` chain
   (`resolve_with_fallbacks_keeps_primary_identity`).
 - **Private one-app mode**: `CaptureSession` takes `only_app` alongside
   `exclude_apps` and masks before any frame leaves the session
   (`mask_outside_keeps_only_private_app_pixels`). `LocalDesktop` in
-  `crates/windfall-cli/src/desktop.rs` propagates both options to every task's
+  `crates/bluemoon-cli/src/desktop.rs` propagates both options to every task's
   capture; `POST /api/private` drives it.
 - **Live desktop, steering, escalation and visual self-check**:
-  `LocalDesktop` (`crates/windfall-cli/src/desktop.rs`) runs observe and live
+  `LocalDesktop` (`crates/bluemoon-cli/src/desktop.rs`) runs observe and live
   tasks with the real capture session; `Brain::with_steer` injects mid-task
   user messages into the next turn (`mid_task_steering_reaches_brain_turn_context`);
   `Brain::with_escalation` switches to the escalation provider after failed
   verification or an unchanged frame, alongside the FNV-1a frame hash visual
   check (`adaptive_escalation_and_visual_check_trigger_on_failure`).
 - **Companion UI and Direct2D overlay**: the loopback dashboard API
-  (`crates/windfall-mcp/src/dashboard.rs`) serves the embedded UI from
-  `crates/windfall-mcp/ui/` with bearer-gated mutating routes
+  (`crates/bluemoon-mcp/src/dashboard.rs`) serves the embedded UI from
+  `crates/bluemoon-mcp/ui/` with bearer-gated mutating routes
   (`mutating_routes_require_the_token`, `index_serves_the_ui`,
   `no_external_urls_anywhere_in_the_bundle`); the layered overlay
-  (`crates/windfall-overlay/src/overlay.rs`) renders ink, Drop flight/ripple,
+  (`crates/bluemoon-overlay/src/overlay.rs`) renders ink, Drop flight/ripple,
   the status pill and the safety modal through Direct2D with four real-window
   tests.
-- **Real-binary E2E**: `crates/windfall-cli/tests/e2e_fixture.rs` drives a
+- **Real-binary E2E**: `crates/bluemoon-cli/tests/e2e_fixture.rs` drives a
   real Win32 fixture window through Win32 press, window control, Esc-twice
   through real low-level hooks, and the background run loop against a
-  loopback model server, with `WINDFALL_RELEASE_BIN` pointing at the release
+  loopback model server, with `BLUEMOON_RELEASE_BIN` pointing at the release
   executable.

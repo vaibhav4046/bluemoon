@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://windfall-nine.vercel.app/sitemap.xml
+Sitemap: https://bluemoon-nine.vercel.app/sitemap.xml

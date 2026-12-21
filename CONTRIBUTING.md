@@ -1,6 +1,6 @@
-# Contributing to Windfall
+# Contributing to Blue Moon
 
-Windfall is a Windows-native Rust workspace. Issues and pull requests are
+Blue Moon is a Windows-native Rust workspace. Issues and pull requests are
 welcome; this page covers the checks a change has to pass and the rules that
 keep the safety gate trustworthy.
 
@@ -17,9 +17,9 @@ You need:
 
 ```powershell
 git clone https://github.com/vaibhav4046/windfall.git
-cd windfall
+cd bluemoon
 cargo build --release --locked
-.\target\release\windfall.exe --help
+.\target\release\bluemoon.exe --help
 ```
 
 ## Checks before opening a PR
@@ -30,7 +30,7 @@ Run these from the repository root and paste real output in the PR:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -- --test-threads=1
-cargo test -p windfall-cli --test configs
+cargo test -p bluemoon-cli --test configs
 ```
 
 Known build noise: debug test links print `LNK4098` because the prebuilt
@@ -40,12 +40,12 @@ sherpa-onnx archive is release-CRT. The release link is clean. Do not try to
 For a release-path change, also run `.\scripts\build-release.ps1` (locked
 release build, the cross-process E2E test against the built exe, SHA-256
 printout, MSI when WiX is installed, and Authenticode signing when
-`WINDFALL_SIGN_CERT` or `WINDFALL_SIGN_PFX` is set). To run just the E2E test
+`BLUEMOON_SIGN_CERT` or `BLUEMOON_SIGN_PFX` is set). To run just the E2E test
 against an existing binary:
 
 ```powershell
-$env:WINDFALL_RELEASE_BIN = (Resolve-Path .\target\release\windfall.exe).Path
-cargo test -p windfall-cli --test e2e_fixture
+$env:BLUEMOON_RELEASE_BIN = (Resolve-Path .\target\release\bluemoon.exe).Path
+cargo test -p bluemoon-cli --test e2e_fixture
 ```
 
 ## Test rules
@@ -71,15 +71,15 @@ cargo test -p windfall-cli --test e2e_fixture
   matrix in `docs/USE_CASE_UAT.md` must stay honest: partial stays partial
   until a dedicated test exists.
 - **Numbers need a source.** Benchmark tables only change from real
-  `windfall bench -n 10` output, with the machine, Rust version, and binary
+  `bluemoon bench -n 10` output, with the machine, Rust version, and binary
   SHA-256 recorded. Never copy a figure from another machine or estimate one.
-- **Embedded UI only.** The UI in `crates/windfall-mcp/ui/` must make zero
+- **Embedded UI only.** The UI in `crates/bluemoon-mcp/ui/` must make zero
   external requests (no CDNs, fonts, or scripts). Tokens live in `tokens.css`
   and must keep passing the WCAG contrast test in both themes. Keep the
   `[hidden] { display: none !important; }` rule: visible-authority display
   rules on cards otherwise override the `hidden` attribute.
-- **Configs stay parse-tested.** `windfall.example.toml` presets are parsed by
-  `crates/windfall-cli/tests/configs.rs`. Preset blocks use `# PRESET N - ...`
+- **Configs stay parse-tested.** `bluemoon.example.toml` presets are parsed by
+  `crates/bluemoon-cli/tests/configs.rs`. Preset blocks use `# PRESET N - ...`
   followed immediately by `# [model]`; do not add prose comment lines inside a
   block.
 - **Prose style.** Short, direct sentences. No em dashes in authored docs, no

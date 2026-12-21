@@ -1,0 +1,33 @@
+[package]
+name = "bluemoon-voice"
+description = "WASAPI microphone capture, WAV replay, VAD, pluggable cloud and local STT, speculative early start"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bluemoon-core = { workspace = true }
+bluemoon-llm = { workspace = true }
+crossbeam-channel = { workspace = true }
+futures-util = { workspace = true }
+dirs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+base64 = { workspace = true }
+cpal = { workspace = true }
+parking_lot = { workspace = true }
+uuid = { workspace = true }
+sherpa-rs = { version = "0.6.8", default-features = false, features = ["download-binaries", "static"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }

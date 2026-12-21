@@ -1,12 +1,12 @@
 # Security policy
 
-Windfall drives your real desktop: it captures the screen, reads UI Automation
+Blue Moon drives your real desktop: it captures the screen, reads UI Automation
 trees, injects mouse and keyboard input, and can store provider keys. We take
 reports about those boundaries seriously.
 
 ## Supported versions
 
-Windfall is pre-1.0. Only the latest `0.1.x` release on `master` receives
+Blue Moon is pre-1.0. Only the latest `0.1.x` release on `master` receives
 security fixes.
 
 ## Reporting a vulnerability
@@ -42,7 +42,7 @@ Reports that show any of these failing are in scope:
 - **Local API or MCP auth:** an unauthenticated request on the loopback
   dashboard or HTTP MCP endpoint can start tasks, change modes, or read data,
   or a non-loopback bind is possible when it should not be.
-- **Secret leakage:** a provider key is echoed by `windfall vault`, written to
+- **Secret leakage:** a provider key is echoed by `bluemoon vault`, written to
   config or logs, or returned in an error or trace.
 - **Capture exclusion:** the agent captures its own overlay, a window from an
   excluded app, or a window forbidden by Private one-app mode.
@@ -54,22 +54,22 @@ Reports that show any of these failing are in scope:
 - **Unsigned binaries.** Releases are not Authenticode-signed because no code
   signing certificate is available. Verify the published SHA-256 or build from
   source. "SmartScreen warned me" is expected, not a vulnerability. The release
-  script signs the exe and MSI automatically when `WINDFALL_SIGN_CERT` or
-  `WINDFALL_SIGN_PFX` is set (`scripts/sign-release.ps1`), so a signed build
+  script signs the exe and MSI automatically when `BLUEMOON_SIGN_CERT` or
+  `BLUEMOON_SIGN_PFX` is set (`scripts/sign-release.ps1`), so a signed build
   needs only the certificate.
 - **Third-party model providers and proxies.** Data you send to a provider
   (frames, text, audio) is handled under that provider's policy. Review any
   endpoint you configure, including local Headroom, Ollama, or compatible
   servers.
 - **Same-user local attackers.** A process already running as your Windows
-  user can usually read your files and call loopback services. Windfall does
+  user can usually read your files and call loopback services. Blue Moon does
   not claim to defend against a compromised user session, debugger, or
   malicious administrator.
 - **UAC and secure desktop.** Windows consent prompts are outside the agent's
   sandbox and input injection on the secure desktop is intentionally not
   attempted.
 - **Model behaviour.** A model can be prompt-injected by content on screen.
-  Windfall's deterministic gate, confirmation rules, and preemption limit what
+  Blue Moon's deterministic gate, confirmation rules, and preemption limit what
   happens, but the planner is not a security boundary.
 - **Known gaps listed in [PROGRESS.md](PROGRESS.md) and
   [docs/USE_CASE_UAT.md](docs/USE_CASE_UAT.md).** Missing features are not
