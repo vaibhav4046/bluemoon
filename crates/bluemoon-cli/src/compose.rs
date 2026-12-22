@@ -1,0 +1,286 @@
+//! "Go to ChatGPT and type hello": open an application and type into it.
+//!
+//! No model call. The words keep their spelling, so names stay correct.
+
+/// What one spoken sentence asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compose {
+    /// The application to open. `None` types at the cursor.
+    pub app: Option<String>,
+    /// The words to type. `None` opens the application only.
+    pub text: Option<String>,
+    /// Press Enter after the text.
+    pub send: bool,
+    /// Type the next sentences as dictation.
+    pub dictate: bool,
+}
+
+/// Applications that "type in ..." and "ask ..." can name without "open".
+const KNOWN: &[&str] = &["chatgpt", "claude", "gemini", "notepad", "word"];
+/// "Go to ..." with one of these moves inside a window. It opens nothing.
+const NOT_APPS: &[&str] = &[
+    "sleep", "bed", "tab", "page", "next", "previous", "top", "bottom", "end", "and",
+];
+
+/// One word: how it was said, and in lowercase letters and digits only.
+type Word<'a> = (&'a str, String);
+
+fn words(spoken: &str) -> Vec<Word<'_>> {
+    let mut out: Vec<Word<'_>> = Vec::new();
+    for word in spoken.split_whitespace() {
+        let key: String = word
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if key.is_empty() {
+            continue;
+        }
+        // The recognizer writes "chat GPT" as two words.
+        match out.last_mut() {
+            Some(last) if key == "gpt" && last.1 == "chat" => last.1 = "chatgpt".into(),
+            _ => out.push((word, key)),
+        }
+    }
+    out
+}
+
+fn starts(words: &[Word<'_>], keys: &[&str]) -> bool {
+    words.len() >= keys.len() && words.iter().zip(keys).all(|(w, k)| w.1 == *k)
+}
+
+fn is_one_of(word: Option<&Word<'_>>, keys: &[&str]) -> bool {
+    word.is_some_and(|w| keys.contains(&w.1.as_str()))
+}
+
+fn name(words: &[Word<'_>]) -> String {
+    let keys: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+    keys.join(" ")
+}
+
+/// The words to type, and what to do after them.
+fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
+    let mut send = verb == "ask";
+    for ending in [
+        &["and", "press", "enter"][..],
+        &["and", "send", "it"],
+        &["and", "send"],
+    ] {
+        let Some(at) = rest.len().checked_sub(ending.len()) else {
+            continue;
+        };
+        if starts(&rest[at..], ending) {
+            (rest, send) = (&rest[..at], true);
+            break;
+        }
+    }
+    if verb == "ask" && is_one_of(rest.first(), &["it"]) {
+        rest = &rest[1..];
+    }
+    if is_one_of(
+        rest.first(),
+        if verb == "ask" {
+            &["to", "that"]
+        } else {
+            &["that"]
+        },
+    ) {
+        rest = &rest[1..];
+    }
+    let text = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+    let dictate = text.is_empty();
+    Compose {
+        app,
+        send: send && !dictate,
+        text: (!dictate).then_some(text),
+        dictate,
+    }
+}
+
+/// Read one sentence. `None` when it is some other command.
+pub fn parse(spoken: &str) -> Option<Compose> {
+    let all = words(spoken);
+    let mut w = all.as_slice();
+    loop {
+        if is_one_of(w.first(), &["please", "now", "okay", "ok"]) {
+            w = &w[1..];
+        } else if starts(w, &["can", "you"]) || starts(w, &["could", "you"]) {
+            w = &w[2..];
+        } else {
+            break;
+        }
+    }
+    let mut go_to = false;
+    let mut opener = false;
+    if starts(w, &["go", "to"]) || starts(w, &["go", "into"]) {
+        (w, go_to, opener) = (&w[2..], true, true);
+    } else if starts(w, &["go"]) {
+        w = &w[1..];
+        if starts(w, &["and"]) {
+            w = &w[1..];
+        }
+    }
+    if !opener && starts(w, &["switch", "to"]) {
+        (w, opener) = (&w[2..], true);
+    } else if !opener && starts(w, &["open"]) {
+        (w, opener) = (&w[1..], true);
+    }
+
+    if opener {
+        while is_one_of(w.first(), &["the", "my", "a"]) {
+            w = &w[1..];
+        }
+        let verb = w
+            .iter()
+            .take(5)
+            .position(|x| ["type", "write", "ask", "say"].contains(&x.1.as_str()));
+        if let Some(at) = verb {
+            let mut app = &w[..at];
+            while is_one_of(app.last(), &["and", "then"]) {
+                app = &app[..app.len() - 1];
+            }
+            return (1..=3)
+                .contains(&app.len())
+                .then(|| finish(Some(name(app)), &w[at].1, &w[at + 1..]));
+        }
+        let plain = go_to
+            && (1..=3).contains(&w.len())
+            && !w.iter().any(|x| NOT_APPS.contains(&x.1.as_str()));
+        return plain.then(|| Compose {
+            app: Some(name(w)),
+            text: None,
+            send: false,
+            dictate: false,
+        });
+    }
+
+    let verb = w.first()?.1.as_str();
+    let rest = &w[1..];
+    match verb {
+        "ask" if is_one_of(rest.first(), KNOWN) => {
+            Some(finish(Some(rest[0].1.clone()), verb, &rest[1..]))
+        }
+        "type" | "write" => {
+            if is_one_of(rest.first(), &["in", "into", "on"]) && is_one_of(rest.get(1), KNOWN) {
+                return Some(finish(Some(rest[1].1.clone()), verb, &rest[2..]));
+            }
+            let n = rest.len();
+            if n > 2 && is_one_of(rest.get(n - 2), &["in", "into", "on"]) {
+                if let Some(app) = rest.last().filter(|a| KNOWN.contains(&a.1.as_str())) {
+                    return Some(finish(Some(app.1.clone()), verb, &rest[..n - 2]));
+                }
+            }
+            (!rest.is_empty()).then(|| finish(None, verb, rest))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is(spoken: &str, app: Option<&str>, text: Option<&str>, send: bool, dictate: bool) {
+        assert_eq!(
+            parse(spoken),
+            Some(Compose {
+                app: app.map(str::to_string),
+                text: text.map(str::to_string),
+                send,
+                dictate,
+            }),
+            "{spoken:?}"
+        );
+    }
+
+    #[test]
+    fn go_type_in_an_app_opens_it_and_starts_dictation() {
+        is("Go type in ChatGPT.", Some("chatgpt"), None, false, true);
+        is(
+            "go and type in chat GPT",
+            Some("chatgpt"),
+            None,
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn open_and_type_keeps_the_spelling() {
+        is(
+            "Go to ChatGPT and type Hello World.",
+            Some("chatgpt"),
+            Some("Hello World."),
+            false,
+            false,
+        );
+        is(
+            "Open Notepad and write buy milk",
+            Some("notepad"),
+            Some("buy milk"),
+            false,
+            false,
+        );
+        is(
+            "type in ChatGPT what is Rust",
+            Some("chatgpt"),
+            Some("what is Rust"),
+            false,
+            false,
+        );
+        is(
+            "type what is Rust in ChatGPT",
+            Some("chatgpt"),
+            Some("what is Rust"),
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn ask_sends_the_text() {
+        is(
+            "Ask ChatGPT what is Rust?",
+            Some("chatgpt"),
+            Some("what is Rust?"),
+            true,
+            false,
+        );
+        is(
+            "go to Claude and ask it to say hi",
+            Some("claude"),
+            Some("say hi"),
+            true,
+            false,
+        );
+        is(
+            "open ChatGPT and type hello and press enter",
+            Some("chatgpt"),
+            Some("hello"),
+            true,
+            false,
+        );
+    }
+
+    #[test]
+    fn single_steps() {
+        is("go to YouTube", Some("youtube"), None, false, false);
+        is("Type Hello World", None, Some("Hello World"), false, false);
+    }
+
+    #[test]
+    fn other_speech_is_not_taken() {
+        for spoken in [
+            "go to sleep",
+            "go back",
+            "go to the next tab",
+            "open Notepad",
+            "open youtube and play music",
+            "I will go to bed and type later",
+            "ask him about it",
+            "click Save",
+        ] {
+            assert_eq!(parse(spoken), None, "{spoken:?}");
+        }
+    }
+}

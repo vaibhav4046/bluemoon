@@ -419,6 +419,7 @@ pub fn resolve_open_target(target: &str) -> std::borrow::Cow<'_, str> {
         "calendar" | "google calendar" => Cow::Borrowed("https://calendar.google.com"),
         "github" => Cow::Borrowed("https://github.com"),
         "chatgpt" => Cow::Borrowed("https://chatgpt.com"),
+        "gemini" => Cow::Borrowed("https://gemini.google.com"),
         "frame.io" | "frameio" => Cow::Borrowed("https://app.frame.io"),
         "figma" => Cow::Borrowed("https://www.figma.com"),
         "maps" | "google maps" => Cow::Borrowed("https://maps.google.com"),
