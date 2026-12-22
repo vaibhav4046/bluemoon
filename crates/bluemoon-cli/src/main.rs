@@ -186,6 +186,9 @@ struct TrayArgs {
 
 #[derive(clap::Args)]
 struct StartArgs {
+    /// Listen at once, hands-free. Then no key or mouse is necessary.
+    #[arg(long)]
+    voice: bool,
     /// Loopback address for the dashboard
     #[arg(long, default_value = "127.0.0.1:8765")]
     bind: String,
@@ -411,6 +414,7 @@ fn main() {
                     bind: args.bind,
                     token: args.token,
                     overlay: !args.no_overlay,
+                    voice: false,
                 },
                 cfg,
             )
@@ -447,6 +451,7 @@ fn main() {
                     bind: args.bind,
                     token: args.token,
                     overlay: !args.no_overlay,
+                    voice: args.voice,
                 },
                 cfg,
             )

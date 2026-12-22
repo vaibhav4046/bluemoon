@@ -1,0 +1,342 @@
+//! Use the screen by voice: "click Save", "show numbers", "click 5".
+//!
+//! No model call. The names come from Windows UI Automation, so a command
+//! takes only the time to read the window.
+
+use bluemoon_safety::scorer::HeuristicScorer;
+use bluemoon_uia::UiaElement;
+
+/// What the words ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiCommand {
+    Click { target: String, kind: Kind },
+    ShowNumbers,
+    HideNumbers,
+    Confirm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Single,
+    Double,
+    Right,
+}
+
+/// Lowercase words only.
+fn key(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Read one spoken command. A bare "click" stays the click at the pointer.
+pub fn parse(spoken: &str) -> Option<UiCommand> {
+    let words = key(spoken);
+    match words.as_str() {
+        "show numbers" => return Some(UiCommand::ShowNumbers),
+        "hide numbers" => return Some(UiCommand::HideNumbers),
+        "confirm" => return Some(UiCommand::Confirm),
+        _ => {}
+    }
+    let (kind, rest) = [
+        ("double click ", Kind::Double),
+        ("right click ", Kind::Right),
+        ("click on ", Kind::Single),
+        ("click ", Kind::Single),
+        ("tap ", Kind::Single),
+        ("select ", Kind::Single),
+    ]
+    .iter()
+    .find_map(|(prefix, kind)| Some((*kind, words.strip_prefix(prefix)?)))?;
+    let rest = rest.strip_prefix("the ").unwrap_or(rest);
+    let rest = [" button", " link", " tab", " menu"]
+        .iter()
+        .find_map(|suffix| rest.strip_suffix(suffix))
+        .unwrap_or(rest);
+    (!rest.is_empty()).then(|| UiCommand::Click {
+        target: rest.to_string(),
+        kind,
+    })
+}
+
+/// A spoken number, as digits or as a word up to twenty.
+fn number(text: &str) -> Option<u32> {
+    const WORDS: [&str; 20] = [
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    let text = text.strip_prefix("number ").unwrap_or(text);
+    text.parse()
+        .ok()
+        .or_else(|| WORDS.iter().position(|w| *w == text).map(|i| i as u32 + 1))
+}
+
+/// The control that the words mean. The full name wins, then the start of a
+/// name, then all spoken words in a name. Two equal names: the first one.
+pub fn best_match<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a UiaElement> {
+    let usable = |e: &&UiaElement| e.enabled && !e.is_password;
+    if let Some(n) = number(target) {
+        return elements.iter().filter(usable).find(|e| e.id == n);
+    }
+    let named = || {
+        elements
+            .iter()
+            .filter(usable)
+            .map(|e| (key(&e.name), e))
+            .filter(|(name, _)| !name.is_empty())
+    };
+    let words: Vec<&str> = target.split(' ').collect();
+    named()
+        .find(|(name, _)| name == target)
+        .or_else(|| named().find(|(name, _)| name.starts_with(&format!("{target} "))))
+        .or_else(|| {
+            named().find(|(name, _)| {
+                let have: Vec<&str> = name.split(' ').collect();
+                words.iter().all(|w| have.contains(w))
+            })
+        })
+        .map(|(_, e)| e)
+}
+
+/// Buttons that send, delete or pay need a spoken "confirm".
+pub fn needs_confirm(element: &UiaElement) -> bool {
+    HeuristicScorer::risk_of(&element.name).0 >= bluemoon_safety::gate::RISK_THRESHOLD
+}
+
+#[cfg(windows)]
+pub use win::VoiceUi;
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use bluemoon_overlay::{InkItem, Overlay};
+    use bluemoon_uia::{UiaAction, UiaEngine};
+
+    const MAX_CONTROLS: usize = 300;
+
+    /// Keeps the UI Automation engine and the last numbers between commands.
+    #[derive(Default)]
+    pub struct VoiceUi {
+        engine: Option<UiaEngine>,
+        /// The window and its controls while numbers are on screen.
+        shown: Option<(isize, Vec<UiaElement>)>,
+        /// A risky control that waits for "confirm".
+        waiting: Option<(isize, UiaElement, Kind)>,
+    }
+
+    impl VoiceUi {
+        fn read(&mut self) -> Result<(isize, Vec<UiaElement>), String> {
+            let window = bluemoon_core::winlist::foreground().ok_or("no window in front")?;
+            if self.engine.is_none() {
+                self.engine = Some(UiaEngine::spawn().map_err(|e| e.to_string())?);
+            }
+            let engine = self.engine.as_ref().ok_or("no UI Automation")?;
+            let elements = engine
+                .tree(window.hwnd, MAX_CONTROLS)
+                .map_err(|e| e.to_string())?;
+            Ok((window.hwnd, elements))
+        }
+
+        /// Press with UI Automation. Use the mouse when that cannot work.
+        fn press(&mut self, hwnd: isize, element: &UiaElement, kind: Kind) -> Result<(), String> {
+            if kind == Kind::Single {
+                if let Some(engine) = &self.engine {
+                    if engine.act(hwnd, element, UiaAction::Press, None).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            let at = element.rect.center();
+            let line = match kind {
+                Kind::Single => format!("click {:.0} {:.0}", at.x, at.y),
+                Kind::Double => format!("double {:.0} {:.0}", at.x, at.y),
+                Kind::Right => format!("click {:.0} {:.0} right", at.x, at.y),
+            };
+            let command = bluemoon_core::dsl::parse_command(&line).map_err(|e| format!("{e}"))?;
+            crate::flow::send(&command)
+        }
+
+        /// Do one command. The result is a short text for the island.
+        pub fn run(
+            &mut self,
+            command: UiCommand,
+            overlay: Option<&Overlay>,
+        ) -> Result<String, String> {
+            let waiting = self.waiting.take();
+            match command {
+                UiCommand::Confirm => {
+                    let (hwnd, element, kind) = waiting.ok_or("nothing waits for confirm")?;
+                    self.press(hwnd, &element, kind)?;
+                    Ok(format!("Clicked {}", element.name))
+                }
+                UiCommand::HideNumbers => {
+                    self.shown = None;
+                    if let Some(ov) = overlay {
+                        ov.clear();
+                    }
+                    Ok(String::new())
+                }
+                UiCommand::ShowNumbers => {
+                    let (hwnd, elements) = self.read()?;
+                    let count = elements.len();
+                    if let Some(ov) = overlay {
+                        let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
+                        ov.set_ink(
+                            elements
+                                .iter()
+                                .map(|e| InkItem::Label {
+                                    x: f64::from(e.rect.x - origin.x),
+                                    y: f64::from(e.rect.y - origin.y),
+                                    text: e.id.to_string(),
+                                    color: "#6FA8FF".into(),
+                                })
+                                .collect(),
+                        );
+                    }
+                    self.shown = Some((hwnd, elements));
+                    Ok(format!("{count} numbers. Say click and a number."))
+                }
+                UiCommand::Click { target, kind } => {
+                    // A number means the numbers on screen, not a new read.
+                    let (hwnd, elements) = match self.shown.take() {
+                        Some(shown) if number(&target).is_some() => shown,
+                        _ => self.read()?,
+                    };
+                    if let Some(ov) = overlay {
+                        ov.clear();
+                    }
+                    let element = best_match(&target, &elements)
+                        .ok_or_else(|| format!("No control named {target}"))?
+                        .clone();
+                    if needs_confirm(&element) {
+                        let text = format!("Say confirm to click {}", element.name);
+                        self.waiting = Some((hwnd, element, kind));
+                        return Ok(text);
+                    }
+                    self.press(hwnd, &element, kind)?;
+                    Ok(format!("Clicked {}", element.name))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bluemoon_core::types::Rect;
+
+    fn control(id: u32, name: &str) -> UiaElement {
+        UiaElement {
+            id,
+            role: "Button".into(),
+            name: name.into(),
+            automation_id: String::new(),
+            value: None,
+            rect: Rect::new(0, 0, 10, 10),
+            enabled: true,
+            is_password: false,
+            patterns: Vec::new(),
+            runtime_id: Vec::new(),
+            dialog: None,
+            ancestor: None,
+        }
+    }
+
+    /// Clicks a real window. Open the `bm-click-test` window first, then:
+    /// `cargo test -p bluemoon-cli --lib click_live -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn click_live() {
+        let mut ui = VoiceUi::default();
+        for spoken in [
+            "click save",
+            "click next page",
+            "click delete file",
+            "confirm",
+            "show numbers",
+        ] {
+            let front = bluemoon_core::winlist::foreground().unwrap();
+            assert_eq!(front.title, "bm-click-test", "another window has the focus");
+            let started = std::time::Instant::now();
+            let result = ui.run(parse(spoken).unwrap(), None);
+            println!(
+                "{spoken:>18}: {:>4} ms  {result:?}",
+                started.elapsed().as_millis()
+            );
+        }
+    }
+
+    #[test]
+    fn spoken_commands_are_read() {
+        assert_eq!(
+            parse("Click the Save button."),
+            Some(UiCommand::Click {
+                target: "save".into(),
+                kind: Kind::Single
+            })
+        );
+        assert_eq!(
+            parse("Double click report"),
+            Some(UiCommand::Click {
+                target: "report".into(),
+                kind: Kind::Double
+            })
+        );
+        assert_eq!(parse("Show numbers."), Some(UiCommand::ShowNumbers));
+        assert_eq!(parse("click"), None);
+        assert_eq!(parse("the click was loud"), None);
+    }
+
+    #[test]
+    fn the_closest_name_wins() {
+        let controls = [
+            control(1, "Save as"),
+            control(2, "Save"),
+            control(3, "Open recent file"),
+        ];
+        assert_eq!(best_match("save", &controls).map(|e| e.id), Some(2));
+        assert_eq!(best_match("open", &controls).map(|e| e.id), Some(3));
+        assert_eq!(best_match("recent file", &controls).map(|e| e.id), Some(3));
+        assert_eq!(best_match("three", &controls).map(|e| e.id), Some(3));
+        assert_eq!(best_match("print", &controls).map(|e| e.id), None);
+    }
+
+    #[test]
+    fn password_and_disabled_controls_are_never_chosen() {
+        let mut secret = control(1, "Password");
+        secret.is_password = true;
+        let mut off = control(2, "Apply");
+        off.enabled = false;
+        assert!(best_match("password", &[secret]).is_none());
+        assert!(best_match("apply", &[off]).is_none());
+    }
+
+    #[test]
+    fn send_and_delete_need_confirm() {
+        assert!(needs_confirm(&control(1, "Send")));
+        assert!(needs_confirm(&control(2, "Delete file")));
+        assert!(!needs_confirm(&control(3, "Next")));
+    }
+}

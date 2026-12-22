@@ -109,6 +109,22 @@ You can also start dictation from a terminal:
 | "Blue Moon, ..." while a task runs | Changes the task |
 | "Blue Moon, open Notepad and ..." | Opens Notepad while you still speak |
 
+## Control the screen by voice
+
+You do not need the mouse. These commands use no model.
+
+| Say this | Blue Moon does this |
+|---|---|
+| "Control mode" | Runs commands with no wake words. Other speech does nothing. |
+| "Click Save" | Presses the control with that name |
+| "Show numbers", then "Click 5" | Presses the control with that number |
+| "Double click report" or "Right click report" | Does that click |
+| "Scroll down", "Next tab", "Switch to Chrome" | Does that action |
+| "Confirm" | Presses a button that sends, deletes, or pays |
+| "Dictation mode" | Types your words again |
+
+Say "Blue Moon" before these commands in dictation mode. To listen from the start, run `bluemoon start --voice`.
+
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 
 > **Caution:** Hands-free mode types all the speech that the microphone hears. This includes speech from a video or from another person. Use hold-to-talk mode in a noisy room.

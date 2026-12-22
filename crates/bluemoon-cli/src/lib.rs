@@ -11,3 +11,4 @@ pub mod prompt;
 pub mod resolve;
 pub mod start;
 pub mod tray;
+pub mod voice_ui;
