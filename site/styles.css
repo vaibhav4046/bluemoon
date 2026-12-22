@@ -54,7 +54,7 @@ header nav .button:hover, .cmd button:hover { background: var(--accent); color: 
 .date { margin: 0; color: var(--text-3); font-size: 15px; }
 h1 {
   margin: 14px auto; max-width: 18ch;
-  font: 600 clamp(2.6rem, 1.4rem + 5.4vw, 5.25rem)/1.02 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font: 600 clamp(2rem, .8rem + 7vw, 5.25rem)/1.02 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   letter-spacing: -.035em; text-wrap: balance;
 }
 .lead { margin: 0 auto; max-width: 34ch; color: var(--text-2); font-size: clamp(1.05rem, 1rem + .4vw, 1.3rem); }
