@@ -22,14 +22,20 @@ const HANGOVER_MS: f64 = 400.0;
 pub(crate) const PARTIAL_EVERY_S: f64 = 0.45;
 /// Command mode needs less silence, because commands are short.
 const COMMAND_HANGOVER_MS: f64 = 250.0;
+/// The user thinks about the next words of an unfinished sentence.
+const OPEN_ENDED_HANGOVER_MS: f64 = 1200.0;
+/// Silence that starts the look ahead. Shorter gaps are inside words.
+const AHEAD_MS: f64 = 90.0;
 /// Audio shorter than this is a click or a cough.
 const MIN_UTTERANCE_S: f64 = 0.35;
 
 /// Audio for the worker: a sentence in progress, or a finished one. The flag
-/// says that the PC played sound at the same time.
+/// says that the PC played sound at the same time. `id` names the sentence.
 enum Heard {
-    Partial(Vec<i16>, bool),
-    Final(Vec<i16>, bool),
+    Partial(Vec<i16>, bool, u64),
+    /// The number is where the voice stopped, in samples.
+    /// The time is when the voice stopped.
+    Final(Vec<i16>, bool, usize, u64, Instant),
 }
 
 /// Actions that do something on the PC. Played audio must not give them.
@@ -48,6 +54,8 @@ pub struct FlowOptions {
     /// Print the text. Do not type it or run commands.
     pub dry_run: bool,
     pub overlay: bool,
+    /// A WAV file in place of the microphone. The loop ends after it.
+    pub recording: Option<std::path::PathBuf>,
 }
 
 /// The speech engine. Dictation uses the on-device model first: it is fast and
@@ -175,8 +183,18 @@ pub fn listen(
     stop: &AtomicBool,
     ready: impl FnOnce(Result<(), String>),
 ) -> Result<(), String> {
+    let mut length = None;
     let started = speech(cfg).and_then(|stt| {
-        let mic = MicCapture::start().map_err(|e| format!("microphone: {e}"))?;
+        let mic = match &opts.recording {
+            Some(path) => {
+                let (samples, rate) = bluemoon_voice::read_wav(path).map_err(|e| e.to_string())?;
+                length = Some(Duration::from_secs_f64(
+                    samples.len() as f64 / f64::from(rate) + 3.0,
+                ));
+                MicCapture::from_recording(samples, rate)
+            }
+            None => MicCapture::start().map_err(|e| format!("microphone: {e}"))?,
+        };
         Ok((stt, mic))
     });
     let (stt, mic) = match started {
@@ -204,6 +222,9 @@ pub fn listen(
     // Hands-free starts in command mode, so no key or click is necessary.
     let control = Arc::new(AtomicBool::new(!opts.hold));
     let worker_control = control.clone();
+    // The sentence in progress needs more words, so a pause does not end it.
+    let open_ended = Arc::new(AtomicBool::new(false));
+    let worker_open_ended = open_ended.clone();
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
     let dry_run = opts.dry_run;
@@ -221,14 +242,28 @@ pub fn listen(
         };
         let mut session = Session::new(worker_control, worker_overlay.clone());
         let mut opened: Option<String> = None;
-        let mut learned = crate::intent::Learned::load();
+        let mut memory = crate::memory::Memory::load();
+        // The text of the last look, and how much audio it had.
+        let mut ahead: Option<(u64, usize, String)> = None;
+        let mut spoke_at = Instant::now();
         for heard in rx {
-            let (utterance, last, over_audio) = match heard {
-                Heard::Partial(u, played) => (u, false, played),
-                Heard::Final(u, played) => (u, true, played),
+            let (utterance, voiced_end, over_audio, id) = match heard {
+                Heard::Partial(u, played, id) => (u, None, played, id),
+                Heard::Final(u, played, voiced, id, at) => {
+                    spoke_at = at;
+                    (u, Some(voiced), played, id)
+                }
             };
             let started = Instant::now();
-            let text = match runtime.block_on(stt.transcribe(&utterance, rate)) {
+            // The last look already had every word: use its text at once.
+            let ready = ahead.take().filter(|(same, samples, _)| {
+                *same == id && voiced_end.is_some_and(|end| *samples >= end)
+            });
+            let read = match ready {
+                Some((_, _, text)) => Ok(text),
+                None => runtime.block_on(stt.transcribe(&utterance, rate)),
+            };
+            let text = match read {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("speech-to-text: {e}");
@@ -239,7 +274,9 @@ pub fn listen(
             if worker_closed.load(Ordering::SeqCst) {
                 break;
             }
-            if !last {
+            if voiced_end.is_none() {
+                worker_open_ended.store(is_open_ended(&text), Ordering::SeqCst);
+                ahead = Some((id, utterance.len(), text.clone()));
                 if session.awake {
                     show(&worker_overlay, CompanionState::Listening, text.trim());
                     if live_typing && !session.control.load(Ordering::SeqCst) {
@@ -266,6 +303,16 @@ pub fn listen(
             }
             opened = None;
             let mut action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
+            // Text for the screen gets the user's own shortcuts.
+            action = match action {
+                Action::Type(text) => Action::Type(memory.expand(&text)),
+                Action::Command(task)
+                    if crate::compose::parse(&task).is_some_and(|c| c.text.is_some()) =>
+                {
+                    Action::Command(memory.expand(&task))
+                }
+                other => other,
+            };
             record(&text, &action);
             if session.end_live(&action) {
                 continue;
@@ -276,20 +323,50 @@ pub fn listen(
                 && !over_audio
                 && session.control.load(Ordering::SeqCst)
                 && key(&text).contains(' ');
-            // A sentence that worked before needs no model.
-            let sentence = key(&crate::edit::plain(&text));
-            let mut learning = None;
-            if unknown && sentence == "forget that" {
-                if let Some(gone) = learned.forget_last() {
-                    session.say(&format!("Forgot: {gone}"));
-                    continue;
+            // The words for Blue Moon: all in control mode, else after its name.
+            let for_us = match &action {
+                _ if !session.awake || over_audio => None,
+                Action::Command(_) | Action::Ignore if session.control.load(Ordering::SeqCst) => {
+                    Some(text.trim().to_string())
                 }
+                Action::Command(rest) => Some(rest.clone()),
+                _ => None,
+            };
+            let sentence = key(&crate::edit::plain(for_us.as_deref().unwrap_or(&text)));
+            // "yes" to a task that Blue Moon offered.
+            let accepted = for_us
+                .as_ref()
+                .and_then(|_| session.accepted_task(&sentence));
+            let mut decided = accepted.is_some();
+            if let Some(task) = accepted {
+                action = Action::Command(task);
+            } else if let Some(lesson) = for_us.as_deref().and_then(crate::memory::teach) {
+                match memory.apply(&lesson) {
+                    Ok(said) if !said.is_empty() => session.say(&said),
+                    Ok(_) => {}
+                    Err(e) => session.say(&message(&e)),
+                }
+                let crate::memory::Teach::Meant(command) = lesson else {
+                    continue;
+                };
+                action = route_in(&command, true, true);
+                decided = true;
+            } else if let Some(steps) = for_us.as_ref().and_then(|_| memory.routine(&sentence)) {
+                if let Err(e) = session.routine(&steps, desktop.as_ref()) {
+                    session.say(&message(&e));
+                }
+                continue;
             }
-            if let Some(command) = learned.get(&sentence).filter(|_| unknown) {
-                action = route_in(command, true, true);
-                learned.used(&sentence);
+            // A learned sentence needs no model, and a correction beats a rule.
+            let mut learning = None;
+            let known_command = for_us
+                .as_ref()
+                .filter(|_| !decided)
+                .and_then(|_| memory.command_for(&sentence));
+            if let Some(command) = known_command {
+                action = route_in(&command, true, true);
                 record(&text, &action);
-            } else if unknown && !models.is_empty() {
+            } else if unknown && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
                 let known = |words: &str| {
@@ -304,13 +381,17 @@ pub fn listen(
                         learning = Some(command);
                     }
                     Some(Meaning::Task) => {
-                        action = Action::Command(text.trim().to_string());
+                        session.offer_task(text.trim());
+                        continue;
                     }
                     Some(Meaning::Nothing) | None => {}
                 }
                 record(&text, &action);
             }
-            println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
+            println!(
+                "{:>5} ms after the last word  {action:?}",
+                spoke_at.elapsed().as_millis()
+            );
             if let Some(words) = last_words_for_us(&text).filter(|_| over_audio && session.awake) {
                 action = Action::Command(words);
             }
@@ -324,20 +405,28 @@ pub fn listen(
             if action == Action::Ignore && session.control.load(Ordering::SeqCst) {
                 // Say why nothing occurred, or the user cannot know.
                 session.say(&format!("Not a command: {}", text.trim()));
+                memory.missed(&sentence);
                 continue;
             }
             let session_action = action.clone();
+            memory.heard(&sentence);
             match session.apply(action, desktop.as_ref(), dry_run) {
                 // Only a command that worked is worth remembering.
                 Ok(()) => {
-                    if let Some(command) = learning {
-                        learned.learn(&sentence, &command);
+                    if let Some(command) = &learning {
+                        memory.learn(&sentence, command);
+                    }
+                    if let Action::Command(command) = &session_action {
+                        if let Some(news) = memory.worked(&sentence, command) {
+                            session.say(&news);
+                        }
                     }
                 }
                 // The only place that shows an error of a command.
                 Err(e) => {
                     eprintln!("{e}");
                     session.say(&message(&e));
+                    memory.missed(&sentence);
                 }
             }
             // A click or a mode change keeps its own text in the island.
@@ -382,8 +471,12 @@ pub fn listen(
     let (mut playing, mut quiet) = (0u32, 0u32);
     let partial_step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
     let mut seen = 0usize;
-    while !stop.load(Ordering::SeqCst) {
-        vad.set_hangover_ms(if control.load(Ordering::SeqCst) {
+    let mut id = 0u64;
+    let began = Instant::now();
+    while !stop.load(Ordering::SeqCst) && length.is_none_or(|l| began.elapsed() < l) {
+        vad.set_hangover_ms(if open_ended.load(Ordering::SeqCst) {
+            OPEN_ENDED_HANGOVER_MS
+        } else if control.load(Ordering::SeqCst) {
             COMMAND_HANGOVER_MS
         } else {
             HANGOVER_MS
@@ -414,7 +507,10 @@ pub fn listen(
             match chunk.map(|c| vad.push(&c)) {
                 Some(VadEvent::End(u)) => Some(u),
                 Some(VadEvent::Speech(u)) => {
-                    if u.len() >= seen + partial_step {
+                    // At the first short silence, read the sentence ahead. When no
+                    // more words come, the answer is ready before the wait ends.
+                    let paused = vad.silence_ms() >= AHEAD_MS && seen < vad.voiced_end();
+                    if u.len() >= seen + partial_step || paused {
                         so_far = Some(u);
                     }
                     None
@@ -423,21 +519,38 @@ pub fn listen(
             }
         };
         if let Some(u) = so_far {
-            seen = u.len();
-            if !busy.swap(true, Ordering::SeqCst) && tx.send(Heard::Partial(u, over_audio)).is_err()
-            {
-                return Err("the speech worker stopped".into());
+            if !busy.swap(true, Ordering::SeqCst) {
+                seen = u.len();
+                if tx.send(Heard::Partial(u, over_audio, id)).is_err() {
+                    return Err("the speech worker stopped".into());
+                }
             }
         }
         let finished = utterance.as_ref().is_some_and(|u| !u.is_empty());
+        let this = id;
         if finished {
             seen = 0;
+            id += 1;
+            open_ended.store(false, Ordering::SeqCst);
         }
         if finished || (!opts.hold && vad.is_idle()) {
             (playing, quiet, key_held) = (0, 0, false);
         }
+        // A held key gives no voice end, so the whole recording counts.
+        let voiced = if opts.hold {
+            usize::MAX
+        } else {
+            vad.voiced_end()
+        };
         if let Some(u) = utterance.filter(|u| long_enough(u)) {
-            if tx.send(Heard::Final(u, over_audio)).is_err() {
+            let silence = u.len().saturating_sub(voiced) as f64 / f64::from(rate);
+            let spoke_at = Instant::now()
+                .checked_sub(Duration::from_secs_f64(silence))
+                .unwrap_or_else(Instant::now);
+            if tx
+                .send(Heard::Final(u, over_audio, voiced, this, spoke_at))
+                .is_err()
+            {
                 return Err("the speech worker stopped".into());
             }
         }

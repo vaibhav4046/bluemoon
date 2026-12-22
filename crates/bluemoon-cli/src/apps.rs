@@ -1,6 +1,6 @@
 //! The installed applications, from the Start menu, and the spoken name.
 
-use crate::words::key;
+use crate::words::{distance, key};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -45,22 +45,6 @@ fn read() -> Option<Vec<App>> {
 #[cfg(not(windows))]
 fn read() -> Option<Vec<App>> {
     None
-}
-
-/// How many letters are different. Speech gives "antigravty" or "obsidien".
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut before = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let cost = before + usize::from(x != *y);
-            before = row[j + 1];
-            row[j + 1] = cost.min(before + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
 }
 
 /// The application that a spoken name means. The full name wins, then the start

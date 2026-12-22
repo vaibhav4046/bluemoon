@@ -38,6 +38,63 @@ pub fn choose(configured: &str, keyed: bool, local_models: &[String]) -> Pick {
     }
 }
 
+/// Models that this PC can use now, best first, when the user made no choice.
+/// Each one is small and quick, because the voice loop needs a fast answer.
+pub fn suggest(has_key: &dyn Fn(&str) -> bool, has_claude: bool) -> Option<&'static str> {
+    const KEYED: &[(&str, &str)] = &[
+        ("gemini", "gemini:gemini-3.5-flash-lite"),
+        ("openai", "openai:gpt-6-luna"),
+        ("anthropic", "anthropic:claude-haiku-5-5"),
+        ("openrouter", "openrouter:anthropic/claude-haiku-5.5"),
+    ];
+    KEYED
+        .iter()
+        .find(|(provider, _)| has_key(provider))
+        .map(|(_, spec)| *spec)
+        .or(has_claude.then_some("claude-code:haiku"))
+}
+
+/// Ask one time before a hosted model gets anything. The answer is saved, so
+/// the next start does not ask.
+#[cfg(windows)]
+pub fn ask_to_use(spec: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO,
+    };
+    let text = format!(
+        "Blue Moon can use {spec}, which is ready on this PC.\n\n\
+         It gets the text of commands that Blue Moon does not know. For long tasks \
+         it also gets pictures of your screen. Your voice stays on this PC.\n\n\
+         Use this model?"
+    );
+    // SAFETY: a plain message box with two strings that live during the call.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("Blue Moon"),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
+#[cfg(not(windows))]
+pub fn ask_to_use(_: &str) -> bool {
+    false
+}
+
+/// Write the first settings file. A file that exists is never changed.
+pub fn save_choice(dir: &std::path::Path, planner: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("bluemoon.toml"))?
+        .write_all(format!("[model]\nplanner = {planner:?}\n").as_bytes())
+}
+
 /// Which in-process speech spec `start` should switch to, if any.
 ///
 /// Only fills an empty STT role: an explicit choice (native, a cloud model)
@@ -162,6 +219,23 @@ mod tests {
             choose("openai:gpt-5", true, &local(&["gemma3:4b"])),
             Pick::Configured("openai:gpt-5".into())
         );
+    }
+
+    #[test]
+    fn suggests_a_key_first_and_then_claude_code() {
+        assert_eq!(suggest(&|p| p == "openai", true), Some("openai:gpt-6-luna"));
+        assert_eq!(suggest(&|_| false, true), Some("claude-code:haiku"));
+        assert_eq!(suggest(&|_| false, false), None);
+    }
+
+    #[test]
+    fn the_first_choice_is_saved_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        save_choice(dir.path(), "claude-code:haiku").unwrap();
+        assert!(save_choice(dir.path(), "other:model").is_err());
+        let text = std::fs::read_to_string(dir.path().join("bluemoon.toml")).unwrap();
+        let cfg = bluemoon_core::config::BlueMoonConfig::parse(&text).unwrap();
+        assert_eq!(cfg.model.planner, "claude-code:haiku");
     }
 
     #[test]

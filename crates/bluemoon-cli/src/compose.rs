@@ -58,6 +58,11 @@ fn name(words: &[Word<'_>]) -> String {
     keys.join(" ")
 }
 
+/// The recognizer adds quotation marks. Nobody says them.
+pub fn without_quotes(text: &str) -> String {
+    text.replace(['"', '\u{201c}', '\u{201d}'], "")
+}
+
 /// The words to type, and what to do after them.
 fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
     let mut send = verb == "ask";
@@ -88,6 +93,7 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
         rest = &rest[1..];
     }
     let text = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+    let text = without_quotes(&text);
     let dictate = text.is_empty();
     Compose {
         app,
@@ -266,6 +272,13 @@ mod tests {
     fn single_steps() {
         is("go to YouTube", Some("youtube"), None, false, false);
         is("Type Hello World", None, Some("Hello World"), false, false);
+        is(
+            "Type \"I am here.\"",
+            None,
+            Some("I am here."),
+            false,
+            false,
+        );
     }
 
     #[test]

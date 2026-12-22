@@ -48,6 +48,31 @@ impl MicCapture {
         Self::open(true)
     }
 
+    /// Play a recording as if a person speaks now. Tests of the whole voice
+    /// loop use it.
+    pub fn from_recording(samples: Vec<i16>, rate: u32) -> Self {
+        let (tx, rx) = bounded::<Vec<i16>>(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let join = std::thread::spawn(move || {
+            let chunk = rate as usize * 30 / 1000;
+            let began = std::time::Instant::now();
+            for (n, part) in samples.chunks(chunk.max(1)).enumerate() {
+                let due = std::time::Duration::from_millis(30 * (n as u64 + 1));
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+                if flag.load(Ordering::SeqCst) || tx.send(part.to_vec()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            stop,
+            rx,
+            rate,
+            join: Some(join),
+        }
+    }
+
     fn open(loopback: bool) -> Result<Self, String> {
         let (tx, rx) = bounded::<Vec<i16>>(64);
         let stop = Arc::new(AtomicBool::new(false));

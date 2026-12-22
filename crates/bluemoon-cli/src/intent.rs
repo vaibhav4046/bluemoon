@@ -8,8 +8,6 @@
 use bluemoon_core::config::BlueMoonConfig;
 use bluemoon_llm::{ChatRequest, Message, ModelProvider, Role};
 use futures_util::StreamExt;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +15,6 @@ use std::time::Duration;
 const LIMIT: Duration = Duration::from_secs(4);
 /// After this time a second model starts on the same sentence.
 const RIVAL_AFTER: Duration = Duration::from_millis(900);
-/// Remembered sentences. The file stays small.
-const MAX_LEARNED: usize = 500;
 
 const INSTRUCTIONS: &str = "You turn one spoken sentence into one computer command for Windows.\n\
 Reply with one command from this list and nothing else. No quotes, no explanation. \
@@ -176,72 +172,6 @@ pub async fn meaning_of(
     tokio::time::timeout(LIMIT, race).await.ok()?
 }
 
-/// Sentences that worked, and their commands. The next time needs no model, and
-/// a change of the model does not change the result.
-#[derive(Debug, Default)]
-pub struct Learned {
-    path: Option<PathBuf>,
-    phrases: BTreeMap<String, String>,
-    last: Option<String>,
-}
-
-impl Learned {
-    pub fn load() -> Self {
-        let path = std::env::var_os("APPDATA")
-            .map(|dir| PathBuf::from(dir).join("bluemoon").join("phrases.json"));
-        Self::from_file(path)
-    }
-
-    fn from_file(path: Option<PathBuf>) -> Self {
-        let phrases = path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        Self {
-            path,
-            phrases,
-            last: None,
-        }
-    }
-
-    pub fn get(&self, sentence: &str) -> Option<&str> {
-        self.phrases.get(sentence).map(String::as_str)
-    }
-
-    pub fn learn(&mut self, sentence: &str, command: &str) {
-        if self.phrases.len() >= MAX_LEARNED {
-            return;
-        }
-        self.phrases.insert(sentence.into(), command.into());
-        self.last = Some(sentence.into());
-        self.save();
-    }
-
-    /// "forget that": the last learned sentence was wrong.
-    pub fn forget_last(&mut self) -> Option<String> {
-        let sentence = self.last.take()?;
-        self.phrases.remove(&sentence);
-        self.save();
-        Some(sentence)
-    }
-
-    /// Mark the sentence that ran now, so "forget that" can remove it.
-    pub fn used(&mut self, sentence: &str) {
-        self.last = Some(sentence.into());
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let written = serde_json::to_string_pretty(&self.phrases)
-            .map_err(|e| e.to_string())
-            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
-        if let Err(e) = written {
-            eprintln!("cannot save the learned phrases: {e}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,19 +253,6 @@ mod tests {
         let models = [fake(1, &["what", "ever"]), fake(1, &["new tab"])];
         let got = meaning_of(&models, "another tab", &known).await;
         assert_eq!(got, Some(Meaning::Command("new tab".into())));
-    }
-
-    #[test]
-    fn a_learned_sentence_stays_until_forget_that() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Some(dir.path().join("phrases.json"));
-        let mut learned = Learned::from_file(path.clone());
-        learned.learn("too loud", "volume down");
-        let mut again = Learned::from_file(path.clone());
-        assert_eq!(again.get("too loud"), Some("volume down"));
-        again.used("too loud");
-        assert_eq!(again.forget_last(), Some("too loud".into()));
-        assert_eq!(Learned::from_file(path).get("too loud"), None);
     }
 
     /// The same sentences for many models. None of them is in the instructions.

@@ -52,6 +52,7 @@
         <a href="#what">What it is</a>
         <a href="#say">What you can say</a>
         <a href="#speed">Speed</a>
+        <a href="#learns">Learning</a>
         <a href="#models">Models</a>
         <a href="#safety">Safety</a>
         <a href="#compare">Compare</a>
@@ -89,12 +90,24 @@
           <h2>Words appear while you speak</h2>
           <p>In dictation mode, Blue Moon types a word when two looks at the sound agree on it. When you stop, it corrects the sentence.</p>
           <table>
+            <tr><th scope="row">Last word to the action</th><td>0.27 s</td></tr>
             <tr><th scope="row">First word on the screen</th><td>1.3 s</td></tr>
             <tr><th scope="row">Text behind your voice after that</th><td>0.4 to 1.0 s</td></tr>
             <tr><th scope="row">Your own words to a command</th><td>0.6 to 1.2 s</td></tr>
             <tr><th scope="row">Speech to text after a short sentence</th><td>135 to 290 ms</td></tr>
           </table>
-          <p class="note">We measured these values on one Windows 11 PC with a synthetic voice. The first two use the standard speech model in Notepad.</p>
+          <p class="note">We measured these values on one Windows 11 PC with a synthetic voice. The times for words on the screen use the standard speech model in Notepad.</p>
+        </section>
+
+        <section id="learns">
+          <h2>It learns how you work</h2>
+          <p>Say a thing in other words when it fails, and Blue Moon learns the first wording. Say "I meant open Claude", and it corrects itself. When you do the same steps three times, it offers to make them one command.</p>
+          <dl class="says">
+            <div><dt>Correct it</dt><dd>"I meant open Claude"</dd><dd>"Forget that"</dd></div>
+            <div><dt>Save your steps</dt><dd>"Save this as morning"</dd><dd>"Start my morning"</dd></div>
+            <div><dt>Tell it once</dt><dd>"When I say my street, write 12 Moon Street"</dd><dd>"Remember that I use Brave for work"</dd></div>
+          </dl>
+          <p class="note">What it learns stays in one file on your PC. A long task sends the facts to the model that you selected.</p>
         </section>
 
         <section id="models">

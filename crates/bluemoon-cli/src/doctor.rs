@@ -200,6 +200,21 @@ pub fn run_checks(cfg: &bluemoon_core::config::BlueMoonConfig) -> Vec<Check> {
             }
             continue;
         }
+        // A local server needs no key, so only a request shows that it works.
+        if let Some(model) = spec.strip_prefix("ollama:") {
+            let models = crate::start::ollama_models(&cfg.provider("ollama").base_url);
+            if !models.iter().any(|m| m == model || m.starts_with(model)) {
+                out.push(Check {
+                    name,
+                    ok: false,
+                    detail: format!("{spec}: this model is not ready in Ollama"),
+                    fix: Some(format!(
+                        "Run `ollama pull {model}`, or set `planner` in %APPDATA%\\bluemoon\\bluemoon.toml."
+                    )),
+                });
+                continue;
+            }
+        }
         match bluemoon_llm::resolve(spec, cfg) {
             Ok(p) => out.push(Check {
                 name,
