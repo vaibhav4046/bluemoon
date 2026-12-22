@@ -74,6 +74,10 @@ impl EnergyVad {
         self
     }
 
+    pub fn set_hangover_ms(&mut self, ms: f64) {
+        self.hangover_ms = ms;
+    }
+
     /// Feed one chunk (any length). Returns what changed.
     pub fn push(&mut self, chunk: &[i16]) -> VadEvent {
         let chunk_ms = chunk.len() as f64 * 1000.0 / f64::from(self.rate);

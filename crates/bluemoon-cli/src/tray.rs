@@ -15,6 +15,8 @@ pub struct TrayOptions {
     pub bind: String,
     pub token: Option<String>,
     pub overlay: bool,
+    /// Turn on hands-free voice at the start.
+    pub voice: bool,
 }
 
 /// Build the compact Skydive Companion Popover URL from the dashboard root URL.
@@ -534,6 +536,11 @@ mod win {
             None
         };
 
+        if opts.voice {
+            if let Err(e) = desktop.clone().set_dictation("handsfree") {
+                eprintln!("voice: {e}");
+            }
+        }
         eprintln!("Blue Moon tray active: {}#token={token}", url);
         eprintln!("token for actions (auto-paired when launched from tray): {token}");
 

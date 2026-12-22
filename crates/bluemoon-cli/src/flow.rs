@@ -20,6 +20,8 @@ const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
 const HANGOVER_MS: f64 = 400.0;
 /// New audio needed before the next look at an unfinished sentence.
 const PARTIAL_EVERY_S: f64 = 0.6;
+/// Command mode needs less silence, because commands are short.
+const COMMAND_HANGOVER_MS: f64 = 250.0;
 /// Audio shorter than this is a click or a cough.
 const MIN_UTTERANCE_S: f64 = 0.35;
 
@@ -33,6 +35,8 @@ pub enum Action {
     Stop,
     Sleep,
     Wake,
+    /// Command mode on or off: every sentence is a command, or it is text.
+    Control(bool),
     Ignore,
 }
 
@@ -77,8 +81,44 @@ pub fn polish(text: &str) -> String {
     out
 }
 
+/// Words that start a command which needs no model.
+const INSTANT: &[&str] = &[
+    "scroll",
+    "open",
+    "switch to",
+    "close",
+    "next tab",
+    "previous tab",
+    "zoom",
+    "press",
+    "type",
+    "go back",
+    "pause",
+    "play",
+    "next track",
+    "previous track",
+    "maximize",
+    "minimize",
+    "set a timer",
+];
+
+/// True when command mode can run this without a model. Other speech is
+/// ignored there, so a video in the room cannot start a task.
+fn is_instant(words: &str) -> bool {
+    crate::voice_ui::parse(words).is_some()
+        || words == "click"
+        || INSTANT
+            .iter()
+            .any(|p| words == *p || words.starts_with(&format!("{p} ")))
+}
+
 /// Decide what one transcript means. `awake` is false after "stop listening".
 pub fn route(text: &str, awake: bool) -> Action {
+    route_in(text, awake, false)
+}
+
+/// The same, with command mode when `control` is true.
+pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
     let command = after_wake(text);
     let k = command.as_deref().map(key).unwrap_or_else(|| key(text));
     if !awake {
@@ -90,6 +130,8 @@ pub fn route(text: &str, awake: bool) -> Action {
         "new line" => return Action::Press("shift+enter"),
         "press enter" => return Action::Press("enter"),
         "scratch that" => return Action::Undo,
+        "control mode" | "command mode" => return Action::Control(true),
+        "dictation mode" => return Action::Control(false),
         _ => {}
     }
     if let Some(rest) = command {
@@ -101,6 +143,13 @@ pub fn route(text: &str, awake: bool) -> Action {
         };
     }
     let clean = polish(text);
+    if control {
+        return if is_instant(&k) {
+            Action::Command(clean.trim_end_matches(['.', '!', '?']).to_string())
+        } else {
+            Action::Ignore
+        };
+    }
     if key(&clean).is_empty() {
         return Action::Ignore;
     }
@@ -186,7 +235,7 @@ fn hold_key_down(_: &[u16]) -> bool {
 }
 
 #[cfg(windows)]
-fn send(command: &Command) -> Result<(), String> {
+pub(crate) fn send(command: &Command) -> Result<(), String> {
     use bluemoon_input::backend::DriveBackend;
     let backend = DriveBackend::new(bluemoon_input::bezier::CursorProfile::default());
     let ops = backend.plan_command(command).map_err(|e| format!("{e}"))?;
@@ -194,7 +243,7 @@ fn send(command: &Command) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn send(_: &Command) -> Result<(), String> {
+pub(crate) fn send(_: &Command) -> Result<(), String> {
     Err("typing needs Windows".into())
 }
 
@@ -205,12 +254,26 @@ fn press(chord: &str) -> Command {
 }
 
 /// State that the worker keeps between utterances.
+#[derive(Default)]
 struct Session {
     awake: bool,
+    /// Shared with the microphone loop, which ends sentences sooner.
+    control: Arc<AtomicBool>,
     last_typed: usize,
+    #[cfg(windows)]
+    ui: crate::voice_ui::VoiceUi,
+    overlay: Option<Arc<Overlay>>,
 }
 
 impl Session {
+    /// Show a short text in the island.
+    fn say(&self, text: &str) {
+        println!("        {text}");
+        if let Some(ov) = &self.overlay {
+            ov.set_pill(CompanionState::Done, text);
+        }
+    }
+
     fn apply(
         &mut self,
         action: Action,
@@ -220,6 +283,14 @@ impl Session {
         match &action {
             Action::Sleep => self.awake = false,
             Action::Wake => self.awake = true,
+            Action::Control(on) => {
+                self.control.store(*on, Ordering::SeqCst);
+                self.say(if *on {
+                    "Command mode"
+                } else {
+                    "Dictation mode"
+                });
+            }
             _ => {}
         }
         if dry_run {
@@ -244,6 +315,13 @@ impl Session {
             }
             Action::Command(task) => {
                 self.last_typed = 0;
+                #[cfg(windows)]
+                if let Some(command) = crate::voice_ui::parse(&task) {
+                    let result = self.ui.run(command, self.overlay.as_deref());
+                    let text = result.as_ref().map_or_else(Clone::clone, Clone::clone);
+                    self.say(&text);
+                    return result.map(|_| ());
+                }
                 // While a task runs, the words change that task.
                 if desktop.steer(&task).is_ok() {
                     return Ok(());
@@ -251,7 +329,7 @@ impl Session {
                 desktop.run_task(&task, None, None).map(|_| ())
             }
             Action::Stop => desktop.stop(),
-            Action::Sleep | Action::Wake | Action::Ignore => Ok(()),
+            Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
         }
     }
 }
@@ -313,6 +391,8 @@ pub fn listen(
     // True while the worker looks at partial audio, so partials never queue up.
     let busy = Arc::new(AtomicBool::new(false));
     let worker_busy = busy.clone();
+    let control = Arc::new(AtomicBool::new(false));
+    let worker_control = control.clone();
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
     let dry_run = opts.dry_run;
@@ -326,7 +406,9 @@ pub fn listen(
         };
         let mut session = Session {
             awake: true,
-            last_typed: 0,
+            control: worker_control,
+            overlay: worker_overlay.clone(),
+            ..Default::default()
         };
         let mut opened: Option<String> = None;
         for heard in rx {
@@ -367,10 +449,15 @@ pub fn listen(
                 continue;
             }
             opened = None;
-            let action = route(&text, session.awake);
+            let action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
             println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
+            let session_action = action.clone();
             if let Err(e) = session.apply(action, desktop.as_ref(), dry_run) {
                 eprintln!("{e}");
+            }
+            // A click or a mode change keeps its own text in the island.
+            if matches!(session_action, Action::Command(_) | Action::Control(_)) {
+                continue;
             }
             let (state, label) = if session.awake {
                 (CompanionState::Listening, "")
@@ -398,6 +485,11 @@ pub fn listen(
     let partial_step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
     let mut seen = 0usize;
     while !stop.load(Ordering::SeqCst) {
+        vad.set_hangover_ms(if control.load(Ordering::SeqCst) {
+            COMMAND_HANGOVER_MS
+        } else {
+            HANGOVER_MS
+        });
         let mut so_far: Option<Vec<i16>> = None;
         let chunk = mic.next_chunk(Duration::from_millis(100));
         let utterance = if opts.hold {
@@ -521,6 +613,28 @@ mod tests {
         panic!("no early open in {total:.1} s");
     }
 
+    /// How well the speech model hears short commands. Put `c0.wav`, `c1.wav`
+    /// and so on in `BLUEMOON_TEST_DIR`: `cargo test -- --ignored heard_live`.
+    #[tokio::test]
+    #[ignore]
+    async fn heard_live() {
+        let dir = std::path::PathBuf::from(std::env::var("BLUEMOON_TEST_DIR").unwrap());
+        let stt = speech(&BlueMoonConfig::default()).unwrap();
+        for n in 0.. {
+            let Ok((samples, rate)) = bluemoon_voice::read_wav(&dir.join(format!("c{n}.wav")))
+            else {
+                break;
+            };
+            let started = Instant::now();
+            let text = stt.transcribe(&samples, rate).await.unwrap();
+            println!(
+                "{:>4} ms  {text:?} -> {:?}",
+                started.elapsed().as_millis(),
+                route_in(&text, true, true)
+            );
+        }
+    }
+
     #[test]
     fn hold_keys_come_from_the_setting() {
         assert_eq!(hold_keys(""), vec![0xA3]);
@@ -528,6 +642,26 @@ mod tests {
         assert_eq!(hold_keys("rightalt"), vec![0xA5]);
         assert_eq!(hold_keys("control+space").len(), 2);
         assert_eq!(hold_keys("nonsense"), vec![0xA3]);
+    }
+
+    #[test]
+    fn command_mode_needs_no_wake_words_and_ignores_talk() {
+        assert_eq!(route("Control mode.", true), Action::Control(true));
+        assert_eq!(
+            route_in("Click Save.", true, true),
+            Action::Command("Click Save".into())
+        );
+        assert_eq!(
+            route_in("scroll down", true, true),
+            Action::Command("scroll down".into())
+        );
+        assert_eq!(route_in("and then he said no", true, true), Action::Ignore);
+        assert_eq!(
+            route_in("dictation mode", true, true),
+            Action::Control(false)
+        );
+        // In dictation mode the same words are text.
+        assert!(matches!(route("Click Save.", true), Action::Type(_)));
     }
 
     #[test]
