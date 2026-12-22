@@ -24,6 +24,16 @@
 
 <p align="center"><a href="assets/bluemoon-demo.mp4">Watch the video (20 seconds)</a></p>
 
+## Install in one line
+
+Open PowerShell, and run this command:
+
+```powershell
+irm https://raw.githubusercontent.com/vaibhav4046/bluemoon/master/install.ps1 | iex
+```
+
+The [installer](install.ps1) checks the SHA-256 value, gets the speech model, and adds "Blue Moon" to the Start menu. It needs no administrator rights. Then say **"control mode"**.
+
 ## What it does
 
 - **Dictation in all applications.** Speak, and the text goes into the field that has the focus.
@@ -48,7 +58,7 @@
 | Working | A moon with a moving ring |
 | New text | The island opens, and then it closes |
 
-## Install
+## Build from source
 
 You need these items:
 
