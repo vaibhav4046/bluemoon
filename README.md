@@ -24,6 +24,7 @@
 
 - **Dictation in all applications.** Speak, and the text goes into the field that has the focus.
 - **Hands-free or hold-to-talk.** Click one icon to select the mode.
+- **Live words.** The island shows your words while you speak.
 - **Commands by voice.** Say "Blue Moon," and then the task.
 - **Screen agent.** Blue Moon sees the screen, clicks, types, and opens applications.
 - **Your models.** Use your Claude Code sign-in, a local model, or an API key.
@@ -102,6 +103,7 @@ You can also start dictation from a terminal:
 | "Blue Moon, open Notepad" | Does the task through the safety gate |
 | "Blue Moon, stop" | Stops the task |
 | "Blue Moon, ..." while a task runs | Changes the task |
+| "Blue Moon, open Notepad and ..." | Opens Notepad while you still speak |
 
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 

@@ -18,6 +18,8 @@ use bluemoon_voice::{EnergyVad, LocalOnnxStt, MicCapture, SttProvider, VadEvent}
 const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
 /// Silence that ends an utterance. A short value makes text appear sooner.
 const HANGOVER_MS: f64 = 400.0;
+/// New audio needed before the next look at an unfinished sentence.
+const PARTIAL_EVERY_S: f64 = 0.6;
 /// Audio shorter than this is a click or a cough.
 const MIN_UTTERANCE_S: f64 = 0.35;
 
@@ -103,6 +105,28 @@ pub fn route(text: &str, awake: bool) -> Action {
         return Action::Ignore;
     }
     Action::Type(clean)
+}
+
+/// The application to open while the command is still being spoken. The word
+/// after the name ("and", "then") shows that the name is complete. Only "open"
+/// runs early, because it is easy to undo. All other words wait for the pause.
+pub fn early_open(partial: &str) -> Option<String> {
+    let command = key(&after_wake(partial)?);
+    // The space lets a last word "and" or "then" count.
+    let rest = format!("{} ", command.strip_prefix("open ")?);
+    let name = [" and ", " then "]
+        .iter()
+        .filter_map(|word| rest.find(word))
+        .min()
+        .map(|end| &rest[..end])?;
+    let words = name.split(' ').count();
+    (words <= 3).then(|| name.to_string())
+}
+
+/// Audio for the worker: a sentence in progress, or a finished one.
+enum Heard {
+    Partial(Vec<i16>),
+    Final(Vec<i16>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -285,7 +309,10 @@ pub fn listen(
     };
 
     // Transcription runs on its own thread so the microphone never waits.
-    let (tx, rx) = mpsc::channel::<Vec<i16>>();
+    let (tx, rx) = mpsc::channel::<Heard>();
+    // True while the worker looks at partial audio, so partials never queue up.
+    let busy = Arc::new(AtomicBool::new(false));
+    let worker_busy = busy.clone();
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
     let dry_run = opts.dry_run;
@@ -301,18 +328,45 @@ pub fn listen(
             awake: true,
             last_typed: 0,
         };
-        for utterance in rx {
+        let mut opened: Option<String> = None;
+        for heard in rx {
+            let (utterance, last) = match heard {
+                Heard::Partial(u) => (u, false),
+                Heard::Final(u) => (u, true),
+            };
             let started = Instant::now();
             let text = match runtime.block_on(stt.transcribe(&utterance, rate)) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("speech-to-text: {e}");
+                    worker_busy.store(false, Ordering::SeqCst);
                     continue;
                 }
             };
             if worker_closed.load(Ordering::SeqCst) {
                 break;
             }
+            if !last {
+                if session.awake {
+                    show(&worker_overlay, CompanionState::Listening, text.trim());
+                    if let Some(app) = early_open(&text).filter(|a| opened.as_ref() != Some(a)) {
+                        println!(
+                            "{:>5} ms  early: open {app:?}",
+                            started.elapsed().as_millis()
+                        );
+                        if !dry_run {
+                            let line = format!("open {app:?}");
+                            if let Err(e) = desktop.act(&[line]) {
+                                eprintln!("{e}");
+                            }
+                        }
+                        opened = Some(app);
+                    }
+                }
+                worker_busy.store(false, Ordering::SeqCst);
+                continue;
+            }
+            opened = None;
             let action = route(&text, session.awake);
             println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
             if let Err(e) = session.apply(action, desktop.as_ref(), dry_run) {
@@ -341,11 +395,17 @@ pub fn listen(
     let mut held: Vec<i16> = Vec::new();
     let keys = hold_keys(&cfg.voice.push_to_talk);
     let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
+    let partial_step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
+    let mut seen = 0usize;
     while !stop.load(Ordering::SeqCst) {
+        let mut so_far: Option<Vec<i16>> = None;
         let chunk = mic.next_chunk(Duration::from_millis(100));
         let utterance = if opts.hold {
             if hold_key_down(&keys) {
                 held.extend(chunk.unwrap_or_default());
+                if held.len() >= seen + partial_step {
+                    so_far = Some(held.clone());
+                }
                 None
             } else {
                 Some(std::mem::take(&mut held))
@@ -353,11 +413,26 @@ pub fn listen(
         } else {
             match chunk.map(|c| vad.push(&c)) {
                 Some(VadEvent::End(u)) => Some(u),
+                Some(VadEvent::Speech(u)) => {
+                    if u.len() >= seen + partial_step {
+                        so_far = Some(u);
+                    }
+                    None
+                }
                 _ => None,
             }
         };
+        if let Some(u) = so_far {
+            seen = u.len();
+            if !busy.swap(true, Ordering::SeqCst) && tx.send(Heard::Partial(u)).is_err() {
+                return Err("the speech worker stopped".into());
+            }
+        }
+        if utterance.as_ref().is_some_and(|u| !u.is_empty()) {
+            seen = 0;
+        }
         if let Some(u) = utterance.filter(|u| long_enough(u)) {
-            if tx.send(u).is_err() {
+            if tx.send(Heard::Final(u)).is_err() {
                 return Err("the speech worker stopped".into());
             }
         }
@@ -404,6 +479,46 @@ mod tests {
             route("a new line of shoes", true),
             Action::Type(_)
         ));
+    }
+
+    #[test]
+    fn only_a_complete_app_name_opens_early() {
+        assert_eq!(
+            early_open("Blue moon, open Notepad and write"),
+            Some("notepad".into())
+        );
+        assert_eq!(
+            early_open("Blue Moon open Visual Studio Code then"),
+            Some("visual studio code".into())
+        );
+        // The name is possibly not complete yet.
+        assert_eq!(early_open("Blue moon, open Note"), None);
+        // Dictation never opens anything.
+        assert_eq!(early_open("open Notepad and write"), None);
+        assert_eq!(early_open("Blue moon, delete it and close"), None);
+    }
+
+    /// A recording in growing pieces, as the listen loop sends it. Needs the
+    /// speech model and `BLUEMOON_TEST_WAV`: `cargo test -- --ignored early_live`.
+    #[tokio::test]
+    #[ignore]
+    async fn early_live() {
+        let path = std::env::var("BLUEMOON_TEST_WAV").unwrap();
+        let (samples, rate) = bluemoon_voice::read_wav(std::path::Path::new(&path)).unwrap();
+        let stt = speech(&BlueMoonConfig::default()).unwrap();
+        let step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
+        let total = samples.len() as f64 / f64::from(rate);
+        let mut end = step;
+        while end < samples.len() {
+            let text = stt.transcribe(&samples[..end], rate).await.unwrap();
+            if let Some(app) = early_open(&text) {
+                let at = end as f64 / f64::from(rate);
+                println!("open {app:?} after {at:.1} s of {total:.1} s: {text:?}");
+                return;
+            }
+            end += step;
+        }
+        panic!("no early open in {total:.1} s");
     }
 
     #[test]
