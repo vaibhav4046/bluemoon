@@ -96,13 +96,8 @@ async function playExample() {
 $('said').textContent = SCENES[0].say;
 $('win-page').innerHTML = SCENES[0].after;
 
-const pauseButton = $('pause');
-function showPause() {
-  pauseButton.textContent = paused ? 'Play the example' : 'Pause the example';
-  pauseButton.setAttribute('aria-pressed', String(paused));
-}
-pauseButton.addEventListener('click', () => { paused = !paused; showPause(); });
-showPause();
+// A click on the example pauses it.
+stage.addEventListener('click', () => { paused = !paused; });
 playExample();
 
 // The moon turns only while it is in view and the example plays.

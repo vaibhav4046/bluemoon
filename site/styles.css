@@ -88,7 +88,6 @@ h1 {
 .page { min-height: 128px; padding: 18px; font-size: 1.05rem; white-space: pre-wrap; }
 .page .caret { display: inline-block; width: 2px; height: 1.1em; vertical-align: -.2em; background: var(--accent); }
 .page mark { background: #1c3f80; color: inherit; }
-.quiet { background: none; border: 0; color: var(--text-3); font: inherit; font-size: 14px; padding: 10px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 
 .article {
   display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, var(--column)) 1fr; gap: 32px;
