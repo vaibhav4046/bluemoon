@@ -478,11 +478,11 @@ fn http_get(base_url: &str, path: &str) -> Option<String> {
     stream
         .set_read_timeout(Some(Duration::from_millis(1200)))
         .ok()?;
-    write!(
-        stream,
-        "GET {path} HTTP/1.0\r\nHost: {authority}\r\nAccept: application/json\r\n\r\n"
-    )
-    .ok()?;
+    // One write: `write!` sends small pieces, and a quick server closes the
+    // connection before it reads the last one.
+    let request =
+        format!("GET {path} HTTP/1.0\r\nHost: {authority}\r\nAccept: application/json\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     // Read until the server closes. A slow server that keeps the socket open
     // must not throw away the bytes that already arrived when the timeout hits.
     let mut body = Vec::new();

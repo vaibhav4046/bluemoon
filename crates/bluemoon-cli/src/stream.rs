@@ -27,7 +27,7 @@ const TAKES_THE_REST: &[&str] = &[
     "how do i",
 ];
 /// Sites with their own search, when they were opened just before.
-const SITES: &[&str] = &["youtube", "github"];
+const SITES: &[&str] = &["youtube", "github", "wikipedia", "amazon", "maps", "reddit"];
 
 /// The parts of a sentence that are commands.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -65,8 +65,24 @@ fn without_fillers(said: &str) -> &str {
     said
 }
 
+/// "open the budget chat": no application has that name, so it is a thing in
+/// the window. The agent finds it.
+pub fn is_on_the_page(part: &str) -> bool {
+    let said = key(&crate::edit::plain(part));
+    if !without_fillers(&said).starts_with("open the ") {
+        return false;
+    }
+    opens(without_fillers(&said)).is_some_and(|name| {
+        let (name, _) = crate::apps::want(&name);
+        !crate::apps::is_known(name, crate::apps::installed())
+    })
+}
+
 /// True for words that a rule can do now, with no model.
 pub fn is_command(part: &str) -> bool {
+    if is_on_the_page(part) {
+        return false;
+    }
     !matches!(route_in(part, true, true), Action::Ignore)
 }
 
@@ -126,6 +142,20 @@ pub fn may_run_early(part: &str) -> bool {
     !sends
         && close_target(&said).is_none()
         && matches!(route_in(part, true, true), Action::Command(_))
+}
+
+/// The site in the browser in front, from its title.
+pub fn site_in_title(title: &str) -> Option<&'static str> {
+    let title = title.to_lowercase();
+    // A result page of Google can name a site too: "youtube - Google Search".
+    if title.contains("google search") {
+        return None;
+    }
+    SITES.iter().copied().find(|site| {
+        title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == *site)
+    })
 }
 
 /// "search for lofi" after "open YouTube" means a search on YouTube.
@@ -229,6 +259,23 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thing_in_the_window_is_no_application() {
+        let said = "open the budget chat and pin it";
+        assert_eq!(all(said), [said]);
+        assert!(!is_command("open the budget chat"));
+        assert!(is_command("open the YouTube website"));
+    }
+
+    #[test]
+    fn a_search_stays_on_the_site_in_front() {
+        let site = |t| site_in_title(t);
+        assert_eq!(site("(3) YouTube - Google Chrome"), Some("youtube"));
+        assert_eq!(site("Oslo - Wikipedia - Google Chrome"), Some("wikipedia"));
+        assert_eq!(site("youtube - Google Search - Google Chrome"), None);
+        assert_eq!(site("New Tab - Google Chrome"), None);
+    }
 
     #[test]
     fn a_polite_sentence_keeps_its_words() {

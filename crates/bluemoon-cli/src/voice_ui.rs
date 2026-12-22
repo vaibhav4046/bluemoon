@@ -4,7 +4,6 @@
 //! takes only the time to read the window.
 
 use crate::words::key;
-use bluemoon_safety::scorer::HeuristicScorer;
 use bluemoon_uia::UiaElement;
 
 /// What the words ask for.
@@ -32,6 +31,18 @@ pub enum Kind {
     Single,
     Double,
     Right,
+}
+
+/// True for a description, such as "the cheapest flight" or "first video".
+/// Buttons have short names.
+pub fn is_described(target: &str) -> bool {
+    const HINTS: &[&str] = &[
+        "first", "second", "third", "last", "next", "best", "most", "cheapest", "newest", "latest",
+        "oldest", "biggest", "smallest", "longest", "shortest", "highest", "lowest", "that",
+        "with", "about", "from",
+    ];
+    let words = key(target);
+    words.split(' ').count() >= 4 || words.split(' ').any(|w| HINTS.contains(&w))
 }
 
 /// Read one spoken command. A bare "click" stays the click at the pointer.
@@ -211,7 +222,7 @@ pub fn best_match<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a Ui
 /// with no name, because an icon can also send or delete.
 pub fn needs_confirm(element: &UiaElement) -> bool {
     element.name.trim().is_empty()
-        || HeuristicScorer::risk_of(&element.name).0 >= bluemoon_safety::gate::RISK_THRESHOLD
+        || bluemoon_safety::target::press_reason(&element.role, &element.name).is_some()
 }
 
 #[cfg(windows)]
@@ -257,6 +268,17 @@ mod win {
                 .tree(window.hwnd, MAX_CONTROLS)
                 .map_err(|e| e.to_string())?;
             Ok((window.hwnd, elements))
+        }
+
+        /// True while a risky control waits for a yes.
+        pub fn is_waiting(&self) -> bool {
+            self.waiting
+                .as_ref()
+                .is_some_and(|(_, _, _, at)| at.elapsed() < CONFIRM_WINDOW)
+        }
+
+        pub fn forget(&mut self) {
+            self.waiting = None;
         }
 
         /// True when typed words go to a text field of the page, or to the
@@ -404,6 +426,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_description_is_not_a_name() {
+        assert!(is_described("cheapest flight that has no stops"));
+        assert!(is_described("first video"));
+        assert!(!is_described("save draft"));
+        assert!(!is_described("send"));
+    }
     use bluemoon_core::types::Rect;
 
     fn control(id: u32, name: &str) -> UiaElement {

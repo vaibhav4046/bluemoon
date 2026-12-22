@@ -81,6 +81,7 @@ exclude_apps = ["keepassxc.exe", "1password.exe", "bitwarden.exe"]
 input = "push-to-talk"
 push_to_talk = "rightctrl"
 language = ""
+speak_replies = false        # speak the answers with the offline Windows voice
 vad_threshold = 0.012
 
 [server]

@@ -295,6 +295,22 @@ impl Overlay {
         answer
     }
 
+    /// Answer the open question without the mouse. False when no question is
+    /// open, or when it is so new that the words cannot be about it.
+    pub fn answer_modal(&self, answer: bool) -> bool {
+        const READING_TIME: Duration = Duration::from_millis(600);
+        let pending = {
+            let mut model = self.shared.model.lock();
+            let is_read = |p: &PendingModal| p.started.elapsed() >= READING_TIME;
+            if !model.modal.as_ref().is_some_and(is_read) {
+                return false;
+            }
+            model.modal.take()
+        };
+        self.shared.wake();
+        pending.is_some_and(|p| p.reply.send(answer).is_ok())
+    }
+
     /// Whether a safety confirmation modal is on screen right now.
     pub fn modal_visible(&self) -> bool {
         self.shared.model.lock().modal.is_some()

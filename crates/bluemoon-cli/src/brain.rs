@@ -172,7 +172,7 @@ impl Confirmer for TerminalConfirmer {
         match rx.recv_timeout(std::time::Duration::from_secs(countdown_s.max(1))) {
             Ok(line) => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
             Err(_) => {
-                println!("no answer: treated as no");
+                eprintln!("no answer: treated as no");
                 false
             }
         }
@@ -989,6 +989,12 @@ impl Brain {
         }
     }
 
+    /// Why this command needs a yes, from the name of the control that it
+    /// lands on. Preview and Guide mode change nothing, so they do not ask.
+    fn target_risk(&self, cmd: &Command) -> Option<String> {
+        crate::risk::of(cmd, self.executor.mode, &self.executor.elements)
+    }
+
     /// Run a live session: realtime events in, tool calls (`act`, `find`, `check`,
     /// `say`, `draw`, `task`) through the 3-tier resolver, safety gate and executor,
     /// until the backend ends or the user stops. With a microphone attached
@@ -1738,7 +1744,15 @@ impl Brain {
                 serde_json::json!({"line": line, "verdict": verdict, "risk": assessment.risk}),
             );
         }
+        // A position says nothing. The control below it decides.
         let verdict = match assessment.verdict {
+            Verdict::Allow => match self.target_risk(&cmd) {
+                Some(reason) => Verdict::Confirm { reason },
+                None => Verdict::Allow,
+            },
+            other => other,
+        };
+        let verdict = match verdict {
             Verdict::Allow => Verdict::Allow,
             Verdict::Confirm { reason } => {
                 self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, &reason);
@@ -2107,6 +2121,7 @@ async fn resolve_live_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use bluemoon_core::Mode;
     use bluemoon_llm::mock::MockProvider;
     use bluemoon_safety::scorer::HeuristicScorer;

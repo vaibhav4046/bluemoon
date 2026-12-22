@@ -43,6 +43,9 @@ impl LocalDesktop {
     pub fn new(cfg: BlueMoonConfig) -> Self {
         let mode = Mode::DryRun;
         bluemoon_mcp::accounts::prepare(&cfg);
+        if cfg.voice.speak_replies {
+            crate::speaker::set(true);
+        }
         let planner = cfg.model.planner.clone();
         let (events, _) = tokio::sync::broadcast::channel(128);
         Self {
@@ -132,6 +135,45 @@ impl LocalDesktop {
 }
 
 /// Write the end of a task for the chat, the dashboard and the voice loop.
+/// Can a model see the screen now? The user hides applications, and says yes to
+/// each service one time.
+#[cfg(windows)]
+fn may_look(
+    cfg: &BlueMoonConfig,
+    overlay: Option<&bluemoon_overlay::Overlay>,
+    only_app: Option<&str>,
+) -> Result<(), String> {
+    // The question can take a while, so look at the window after it.
+    let window_is_open = || {
+        let front = bluemoon_core::winlist::foreground().map(|w| w.exe);
+        let exe = only_app.map(str::to_string).or(front);
+        let is_hidden =
+            exe.is_some_and(|e| crate::consent::is_hidden(&e, &cfg.capture.exclude_apps));
+        (!is_hidden)
+            .then_some(())
+            .ok_or_else(|| format!("I did not start: {}.", crate::hands::HIDDEN))
+    };
+    // Without the island there is nobody to ask: the command line and MCP
+    // clients start a task themselves and name the model.
+    let Some(overlay) = overlay else {
+        return window_is_open();
+    };
+    let is_agreed = crate::consent::is_given(cfg, |who| {
+        let question = bluemoon_overlay::ModalRequest::new(
+            format!("Share this screen with {who}?"),
+            "A task sends the text of the window, and sometimes its picture. I ask one time. Say yes or no.",
+        );
+        // The hand still moves after the answer. That is no takeover.
+        crate::guard::while_asking(|| {
+            overlay.ask_modal(question, std::time::Duration::from_secs(45))
+        })
+    });
+    if !is_agreed {
+        return Err("You did not agree, so I sent nothing.".into());
+    }
+    window_is_open()
+}
+
 fn finish_task(
     tasks: &Mutex<HashMap<u64, TaskState>>,
     chat: &Mutex<Vec<serde_json::Value>>,
@@ -141,6 +183,9 @@ fn finish_task(
     message: String,
 ) {
     const KEEP: usize = 24;
+    crate::speaker::say(&message);
+    // Not on the standard output: that is the data channel of the MCP server.
+    eprintln!("        {status}: {message}");
     let entry = serde_json::json!({
         "role": "assistant",
         "text": message,
@@ -258,7 +303,10 @@ impl DesktopControl for LocalDesktop {
             }
         }
         let mut elements = Vec::new();
-        if let (Some(fg), Some(uia)) = (bluemoon_core::winlist::foreground(), self.uia()) {
+        // The picture hides these applications. Their text stays private too.
+        let front = bluemoon_core::winlist::foreground()
+            .filter(|w| !crate::consent::is_hidden(&w.exe, &self.cfg.capture.exclude_apps));
+        if let (Some(fg), Some(uia)) = (front, self.uia()) {
             if let Ok(table) = uia.tree(fg.hwnd, 150) {
                 elements = table.iter().map(bluemoon_uia::tree::describe).collect();
             }
@@ -399,6 +447,11 @@ impl DesktopControl for LocalDesktop {
         *self.steer_tx.lock() = Some(stx);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("task runtime");
+            #[cfg(windows)]
+            if let Err(why) = may_look(&cfg, overlay.as_deref(), only_app.as_deref()) {
+                finish_task(&tasks, &chat, &events, id, "stopped", why);
+                return;
+            }
             // Esc two times, or the user's own mouse and keyboard, stop the task.
             let acts = matches!(mode, Mode::Drive | Mode::Background);
             let guard = acts.then(|| crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive));
@@ -408,12 +461,22 @@ impl DesktopControl for LocalDesktop {
                 let models = crate::intent::providers(&cfg);
                 let ov = overlay.clone();
                 let facts = crate::memory::Memory::load().notes().join("; ");
-                let ask = if facts.is_empty() {
-                    text.clone()
-                } else {
-                    format!("{text} (facts about the user: {facts})")
-                };
-                let outcome = crate::hands::RealWindow::new(ov).map(|mut window| {
+                let front = bluemoon_core::winlist::foreground().map(|w| w.exe);
+                let notes = front
+                    .map(|exe| bluemoon_core::notes::AppNotes::open().for_app(&exe))
+                    .unwrap_or_default()
+                    .join("; ");
+                let mut ask = text.clone();
+                if !facts.is_empty() {
+                    ask.push_str(&format!(" (facts about the user: {facts})"));
+                }
+                if !notes.is_empty() {
+                    ask.push_str(&format!(
+                        " (notes of the user for this application: {notes})"
+                    ));
+                }
+                let hidden = cfg.capture.exclude_apps.clone();
+                let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
                     rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
                 });
                 let (status, message) = match outcome {
@@ -603,6 +666,11 @@ impl DesktopControl for LocalDesktop {
             let verdict = gate
                 .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
                 .verdict;
+            let known = self.executor.lock().elements.clone();
+            let verdict = match (verdict, crate::risk::of(&cmd, mode, &known)) {
+                (Verdict::Allow, Some(reason)) => Verdict::Confirm { reason },
+                (verdict, _) => verdict,
+            };
             match verdict {
                 Verdict::Allow => {
                     let outcome = self.executor.lock().execute(&cmd);
@@ -648,6 +716,12 @@ impl DesktopControl for LocalDesktop {
             Some(m) => m.parse::<Mode>()?,
             None => *self.mode.lock(),
         };
+        #[cfg(windows)]
+        {
+            let overlay = self.overlay.lock().clone();
+            let only_app = self.private_app.lock().clone();
+            may_look(&self.live_config(), overlay.as_deref(), only_app.as_deref())?;
+        }
         let spec = self.cfg.model.live.trim();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         *self.live_stop.lock() = Some(stop.clone());

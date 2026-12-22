@@ -192,9 +192,8 @@ pub fn match_instant(
         "select all" => return Some(vec![format!("press {sc}+a")]),
         "save" | "save file" => return Some(vec![format!("press {sc}+s")]),
         "find" | "find on page" => return Some(vec![format!("press {sc}+f")]),
-        "fullscreen" | "full screen" | "toggle fullscreen" => {
-            return Some(vec!["press f11".to_string()])
-        }
+        "fullscreen" | "full screen" | "toggle fullscreen" | "exit full screen"
+        | "exit fullscreen" | "leave full screen" => return Some(vec!["press f11".to_string()]),
         "mute" | "unmute" | "toggle mute" => return Some(vec!["press mute".to_string()]),
         "volume up" | "louder" | "turn up volume" | "turn up the volume" => {
             return Some(vec!["press volumeup".to_string()])
@@ -329,6 +328,13 @@ pub fn match_instant(
     for (prefix, base_url) in [
         ("search google for ", "https://www.google.com/search?q="),
         ("google ", "https://www.google.com/search?q="),
+        (
+            "search wikipedia for ",
+            "https://en.wikipedia.org/w/index.php?search=",
+        ),
+        ("search amazon for ", "https://www.amazon.com/s?k="),
+        ("search maps for ", "https://www.google.com/maps/search/"),
+        ("search reddit for ", "https://www.reddit.com/search/?q="),
         (
             "search youtube for ",
             "https://www.youtube.com/results?search_query=",

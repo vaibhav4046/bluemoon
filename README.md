@@ -126,6 +126,11 @@ You do not need the mouse. These commands use no model.
 | "Show numbers", then "Click 5" | Presses the control with that number |
 | "Double click report" or "Right click report" | Does that click |
 | "Scroll down", "Next tab", "Switch to Chrome" | Does that action |
+| "Yes" or "No" | Answers each question of Blue Moon |
+| "What is 48 times 17?", then "Type the answer" | Calculates with no model, and then writes the result |
+| "Click the first video", "Select the cheapest flight" | Reads the window and finds it |
+| "How high is this mountain?" | Answers from the page in front |
+| "Find the capital of Australia on Wikipedia and write it in Notepad" | Works in more than one application |
 | "Confirm" | Presses a button that sends, deletes, pays, or has no name. Say it within 10 seconds. |
 | "Dictation mode" | Types your words |
 | "Go type in ChatGPT" | Opens ChatGPT, then types your next sentences |
@@ -136,7 +141,7 @@ You do not need the mouse. These commands use no model.
 | "Open Claude app", "Open Claude website" | Selects the application or the website. The application is first. |
 | "Close three of the tabs" | Closes them at once |
 | "Close Notepad", then "Confirm" | Closes the window. The application can still offer to save. |
-| "Open Chrome, go to YouTube and search for lofi" | Does each part while you still speak |
+| "Open Chrome, go to YouTube and search for lofi" | Does each part while you still speak, in that browser |
 | "Open Android Studio" | Opens each application that is in your Start menu. Small speech errors are permitted. |
 | "Open Chrome and Notepad" | Opens both |
 | "Scroll down", "Again", "Go back" | Moves in the window in front |
@@ -152,6 +157,7 @@ You do not need the mouse. These commands use no model.
 | "Save this as morning", then "Start my morning" | Saves your last commands, then does them in a row |
 | "When I say my street, write 12 Moon Street" | Writes that text for you, in dictation too |
 | "Remember that I use Brave for work" | Tells the screen agent a fact about you |
+| "Speak your answers", "Stop speaking" | Switches the offline voice on or off. It is off at the start. |
 | "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
 | "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
@@ -310,7 +316,8 @@ Blue Moon answers simple commands, such as "scroll down", with no model call.
 ## Safety
 
 - A rule gate examines each agent command before Blue Moon does it.
-- Blue Moon asks you before it sends, deletes, or pays.
+- Blue Moon asks you before it presses a button that sends, deletes, pays, signs, or signs in. It also asks before it writes in a card, code or sign-in field.
+- It knows a button by its name. A picture of a button, for example in a game, has no name, so Blue Moon cannot ask there.
 - Blue Moon does not read password fields.
 - Press Esc two times to stop all tasks.
 - Move the mouse or press a key, and a task on your screen stops. The PC is yours again.
@@ -323,6 +330,55 @@ Dictation types your words directly. The safety gate does not examine dictation.
 
 Claude Code runs with no tools. It returns text only, and the Blue Moon safety gate still applies.
 
+## Work done by voice only
+
+On 22 December 2026, a computer voice gave these tasks to version 0.17.0. A script read the real result in the window. There was no mouse and no keyboard.
+
+| Task | Result | Time with the voice |
+|---|---|---|
+| Write a mail to Sam, do not send it | Correct | 17 s |
+| Select the cheapest flight with no stops | Correct | 14 s |
+| Add an event on Thursday at three | Correct | 18 s |
+| Which month had the highest income? | Correct | 22 s |
+| Change three settings | Correct | 17 s |
+| One umbrella and two hats in the cart, do not pay | Correct | 17 s |
+| Fill in an expense form with the total, do not submit it | Correct | 24 s |
+| Open a chat and pin it | Correct | 16 s |
+
+The times include the start of the program and the spoken sentence. The pages are our own test pages. In longer sessions we also used YouTube, Wikipedia, Notepad, Calculator and File Explorer. A human voice, a loud room and difficult websites give more errors.
+
+## What leaves your PC
+
+| What | Where it goes |
+|---|---|
+| Your voice | Nowhere, when a speech model is on your PC. The installer gets one. |
+| A common command | Nowhere. It uses no model. |
+| Other wording | The sentence goes to your model. |
+| A long task | The text of the window in front, the task, your facts and your notes for that application go to your model. Some tasks also send a picture. |
+
+Before a task sends your screen to a company for the first time, Blue Moon names the company and asks you. No answer means no.
+
+The command line and the MCP server do not ask this question, because you start them yourself. There, a button that pays or sends is refused, not asked.
+
+To hide an application, add its name to `exclude_apps` in `bluemoon.toml`. Blue Moon starts no task there, and masks that window in pictures:
+
+```toml
+[capture]
+exclude_apps = ["keepassxc.exe", "signal.exe"]
+```
+
+A model on your PC, for example with Ollama, keeps everything on your PC. There is no telemetry.
+
+## Use Blue Moon from other AI agents
+
+Blue Moon is also an MCP server. The agent can see the screen, start tasks and stop them, through the same safety gate. For Claude Code:
+
+```powershell
+claude mcp add --scope user bluemoon -- "$env:LOCALAPPDATA\Programs\BlueMoon\bluemoon.exe" mcp
+```
+
+For other applications, use the page **Connect your AI**.
+
 ## Blue Moon, Skydive, and Freefall
 
 | | OpenAI Skydive | Freefall | Blue Moon |
@@ -331,6 +387,12 @@ Claude Code runs with no tools. It returns text only, and the Blue Moon safety g
 | Main platform | macOS and Windows | macOS. Windows and Linux are previews. | Windows |
 | Models | OpenAI | Many | Many |
 | Price | A ChatGPT plan | Free, you pay for models | Free, you pay for models |
+| Acts while you speak | Yes | Yes | Yes |
+| Commands with no model | Not stated | Yes | Yes |
+| Speech on your computer | Not stated | An option | The standard |
+| Always-on video and voice model | Yes | Preview | Preview |
+| Other AI agents can use it (MCP) | Not stated | Yes | Yes |
+| Learns your words and habits | Not stated | Notes for each application | Words, habits, facts and notes |
 
 The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
 

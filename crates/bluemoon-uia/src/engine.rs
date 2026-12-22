@@ -48,6 +48,23 @@ enum UiaRequest {
     Focus {
         reply: Reply<Focus>,
     },
+    Text {
+        hwnd: isize,
+        max: i32,
+        reply: Reply<String>,
+    },
+    Under {
+        at: Option<(i32, i32)>,
+        reply: Reply<Vec<Named>>,
+    },
+}
+
+/// The kind and the name of a control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub role: String,
+    pub name: String,
+    pub is_password: bool,
 }
 
 /// What has the keyboard focus.
@@ -93,6 +110,27 @@ impl UiaEngine {
         let (reply, rx) = crossbeam_channel::bounded(1);
         self.tx
             .send(UiaRequest::Focus { reply })
+            .map_err(|_| UiaError::NoAnswer)?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| UiaError::NoAnswer)?
+    }
+
+    /// The text of the page or the document in a window, up to `max` characters.
+    pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(UiaRequest::Text { hwnd, max, reply })
+            .map_err(|_| UiaError::NoAnswer)?;
+        rx.recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| UiaError::NoAnswer)?
+    }
+
+    /// The control at a position on the screen now, and the controls around it.
+    /// With no position: the control that has the keyboard focus.
+    pub fn under(&self, at: Option<(i32, i32)>) -> Result<Vec<Named>, UiaError> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(UiaRequest::Under { at, reply })
             .map_err(|_| UiaError::NoAnswer)?;
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| UiaError::NoAnswer)?
@@ -145,6 +183,12 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
                     }
                     UiaRequest::Focus { reply } => {
                         let _ = reply.send(automation.focus());
+                    }
+                    UiaRequest::Text { hwnd, max, reply } => {
+                        let _ = reply.send(automation.text(hwnd, max));
+                    }
+                    UiaRequest::Under { at, reply } => {
+                        let _ = reply.send(automation.under(at));
                     }
                     UiaRequest::Act {
                         hwnd,
@@ -416,6 +460,57 @@ mod win {
             }
         }
 
+        pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+            use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
+            let root = self.root(hwnd)?;
+            let mut best = String::new();
+            for el in self.walk(&root)? {
+                // SAFETY: COM calls on the COM thread; each result is checked.
+                let text = unsafe {
+                    let kind = control_type_name(el.CachedControlType().unwrap_or_default());
+                    if kind != "Document" || el.CachedIsPassword().is_ok_and(|p| p.as_bool()) {
+                        continue;
+                    }
+                    el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        .and_then(|p| p.DocumentRange())
+                        .and_then(|range| range.GetText(max))
+                };
+                // The page is the longest text. Frames and panels are shorter.
+                if let Ok(text) = text.map(|t| t.to_string()) {
+                    if text.len() > best.len() {
+                        best = text;
+                    }
+                }
+            }
+            Ok(best)
+        }
+
+        pub fn under(&self, at: Option<(i32, i32)>) -> Result<Vec<super::Named>, UiaError> {
+            /// A text lies in a button, and the button can lie in a link.
+            const LEVELS: usize = 3;
+            let mut found = Vec::new();
+            // SAFETY: COM calls on the COM thread; each result is checked.
+            unsafe {
+                let first = match at {
+                    Some((x, y)) => self
+                        .uia
+                        .ElementFromPoint(windows::Win32::Foundation::POINT { x, y }),
+                    None => self.uia.GetFocusedElement(),
+                };
+                let walker = self.uia.ControlViewWalker().map_err(com_err)?;
+                let mut next = Some(first.map_err(com_err)?);
+                while let Some(el) = next.take().filter(|_| found.len() < LEVELS) {
+                    found.push(super::Named {
+                        role: control_type_name(el.CurrentControlType().unwrap_or_default()),
+                        name: el.CurrentName().unwrap_or_default().to_string(),
+                        is_password: el.CurrentIsPassword().is_ok_and(|p| p.as_bool()),
+                    });
+                    next = walker.GetParentElement(&el).ok();
+                }
+            }
+            Ok(found)
+        }
+
         pub fn focus(&self) -> Result<super::Focus, UiaError> {
             use windows::Win32::UI::Accessibility::{
                 UIA_DocumentControlTypeId, UIA_EditControlTypeId,
@@ -450,9 +545,16 @@ mod win {
                 .enumerate()
                 .map(|(i, el)| (i, self.cheap(el)))
                 .filter(|(_, e)| {
-                    !e.offscreen && !e.rect.is_empty() && crate::tree::is_actionable(&e.role)
+                    let is_cell = e.role == "DataItem" && !e.name.trim().is_empty();
+                    !e.offscreen
+                        && !e.rect.is_empty()
+                        && (is_cell || crate::tree::is_actionable(&e.role))
                 })
                 .collect();
+            // Cells tell which row a button belongs to. A big sheet has too many.
+            if candidates.len() > max {
+                candidates.retain(|(_, e)| e.role != "DataItem");
+            }
             candidates.sort_by_key(|(_, e)| (e.rect.y, e.rect.x));
             candidates.truncate(max.min(crate::tree::MAX_ELEMENTS));
             // ...then value (only for value-bearing controls) and cached runtime id.

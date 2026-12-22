@@ -49,7 +49,7 @@ pub fn is_open_ended(partial: &str) -> bool {
     });
     let unfinished = [
         "and", "then", "type", "write", "to", "called", "ask", "search", "for", "the", "a", "in",
-        "i meant", "with",
+        "i meant", "with", "uh", "um", "uhm", "umm", "erm", "open", "close", "you to", "my",
     ]
     .iter()
     .any(|w| said == *w || said.ends_with(&format!(" {w}")));
@@ -118,6 +118,7 @@ fn is_instant(words: &str) -> bool {
         || crate::edit::keys(words).is_some()
         || close_target(words).is_some()
         || crate::captions::parse(words).is_some()
+        || crate::speaker::parse(words).is_some()
         || file_ask(words).is_some()
         || is_guide(words)
         || is_shortcut(words)
@@ -152,10 +153,48 @@ fn is_shortcut(words: &str) -> bool {
     bluemoon_core::instant::match_instant(words, &ctx, &mut state, 0).is_some() || at_pointer(words)
 }
 
+/// A name starts with a capital letter. The recognizer often drops it.
+fn titled(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// The answer to a question on the screen. Only clear words count.
+pub fn yes_or_no(words: &str) -> Option<bool> {
+    const YES: &[&str] = &[
+        "yes",
+        "yes please",
+        "yes do it",
+        "confirm",
+        "i agree",
+        "allow",
+        "allow it",
+        "go ahead",
+    ];
+    const NO: &[&str] = &[
+        "no",
+        "no thanks",
+        "no thank you",
+        "cancel",
+        "dont",
+        "dont do it",
+        "do not do it",
+        "stop",
+        "never mind",
+    ];
+    YES.contains(&words)
+        .then_some(true)
+        .or_else(|| NO.contains(&words).then_some(false))
+}
+
 /// Commands that a video may give without harm: at worst it pauses itself. The
 /// user needs them exactly while something plays.
 pub fn is_safe_over_sound(words: &str) -> bool {
-    if words.starts_with("volume ") || crate::captions::parse(words).is_some() {
+    let is_harmless =
+        crate::captions::parse(words).is_some() || crate::speaker::parse(words) == Some(false);
+    if words.starts_with("volume ") || is_harmless {
         return true;
     }
     [
@@ -179,6 +218,10 @@ pub fn is_safe_over_sound(words: &str) -> bool {
         "next track",
         "previous track",
         "next song",
+        "full screen",
+        "fullscreen",
+        "exit full screen",
+        "exit fullscreen",
     ]
     .contains(&words)
 }
@@ -225,7 +268,8 @@ pub fn file_ask(task: &str) -> Option<FileAsk> {
         for named in [" called", " named", ""] {
             if let Some(name) = after(&format!("{start}{named}")) {
                 let extra = named.is_empty() && !name.is_empty();
-                return (!extra).then(|| FileAsk::NewFolder(Some(name).filter(|n| !n.is_empty())));
+                return (!extra)
+                    .then(|| FileAsk::NewFolder(Some(titled(&name)).filter(|n| !n.is_empty())));
             }
         }
     }
@@ -387,6 +431,29 @@ pub fn words_for_us(text: &str, control: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_can_think_while_speaking() {
+        // Real words of the user, cut off at the pause.
+        assert!(is_open_ended("Hey I want you to close uh"));
+        assert!(is_open_ended("open"));
+        assert!(!is_open_ended("close Firefox"));
+        let whole = "Hey I want you to close, uh, Firefox.";
+        assert_eq!(crate::edit::plain(whole), "close, Firefox.");
+        assert_eq!(
+            close_target(&key(&crate::edit::plain(whole))).as_deref(),
+            Some("firefox")
+        );
+    }
+
+    #[test]
+    fn only_clear_words_answer_a_question() {
+        assert_eq!(yes_or_no("yes"), Some(true));
+        assert_eq!(yes_or_no("never mind"), Some(false));
+        for other in ["yes but later", "i know", "okay", "no problem"] {
+            assert_eq!(yes_or_no(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn plain_speech_is_typed_without_fillers() {
