@@ -80,6 +80,8 @@ pub struct EnergyVad {
     voiced_ms: f64,
     silence_ms: f64,
     utterance: Vec<i16>,
+    /// Samples of the utterance up to its last voiced chunk.
+    voiced_end: usize,
     pre_roll: std::collections::VecDeque<i16>,
     pre_roll_max: usize,
 }
@@ -99,6 +101,7 @@ impl EnergyVad {
             voiced_ms: 0.0,
             silence_ms: 0.0,
             utterance: Vec::new(),
+            voiced_end: 0,
             pre_roll: std::collections::VecDeque::new(),
             pre_roll_max: (rate as f64 * 0.3) as usize,
         }
@@ -119,6 +122,17 @@ impl EnergyVad {
     /// True between sentences.
     pub fn is_idle(&self) -> bool {
         !self.in_speech && self.voiced_ms == 0.0
+    }
+
+    /// Silence at the end of the sentence in progress.
+    pub fn silence_ms(&self) -> f64 {
+        self.silence_ms
+    }
+
+    /// Where the voice stopped, in samples of the last sentence. Audio up to
+    /// here holds every word.
+    pub fn voiced_end(&self) -> usize {
+        self.voiced_end
     }
 
     pub fn set_hangover_ms(&mut self, ms: f64) {
@@ -148,6 +162,7 @@ impl EnergyVad {
             self.utterance.extend_from_slice(chunk);
             if voiced {
                 self.silence_ms = 0.0;
+                self.voiced_end = self.utterance.len();
             } else {
                 self.silence_ms += chunk_ms;
             }
@@ -170,6 +185,7 @@ impl EnergyVad {
                 // Include the pre-roll so the first word is not clipped.
                 self.utterance = self.pre_roll.drain(..).collect();
                 self.utterance.extend_from_slice(chunk);
+                self.voiced_end = self.utterance.len();
                 return VadEvent::Start;
             }
         } else {

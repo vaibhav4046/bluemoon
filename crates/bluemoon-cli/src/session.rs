@@ -62,6 +62,8 @@ pub struct Session {
     instant: bluemoon_core::instant::InstantState,
     began: Option<Instant>,
     captions: Option<crate::captions::Captions>,
+    /// A task for the agent that waits for "yes".
+    offered_task: Option<(String, Instant)>,
     /// A window that waits for "confirm" before it closes.
     closing: Option<(String, Instant)>,
     #[cfg(windows)]
@@ -144,12 +146,9 @@ fn close_window(_: &str) -> Result<String, String> {
 /// Dictated text is not stored, only its length.
 pub fn record(heard: &str, action: &Action) {
     use std::io::Write;
-    let Some(dir) = std::env::var_os("APPDATA") else {
+    let Some(path) = crate::memory::folder().map(|d| d.join("heard.log")) else {
         return;
     };
-    let path = std::path::Path::new(&dir)
-        .join("bluemoon")
-        .join("heard.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
         let _ = std::fs::remove_file(&path);
     }
@@ -381,6 +380,48 @@ impl Session {
         if ask.dictate {
             self.control.store(false, Ordering::SeqCst);
             self.say("Dictation mode. Say control mode to stop.");
+        }
+        Ok(())
+    }
+
+    /// The agent can change much, so a task that a model guessed needs a "yes".
+    pub fn offer_task(&mut self, task: &str) {
+        self.say(&format!("Say yes to start: {task}"));
+        self.offered_task = Some((task.to_string(), Instant::now()));
+    }
+
+    /// The offered task, when these words accept it. Other words cancel it.
+    pub fn accepted_task(&mut self, words: &str) -> Option<String> {
+        let (task, asked) = self.offered_task.take()?;
+        (is_yes(words) && asked.elapsed() < Duration::from_secs(15)).then_some(task)
+    }
+
+    /// Do the steps of a routine in a row. A step that fails ends the row.
+    pub fn routine(
+        &mut self,
+        steps: &[String],
+        desktop: &dyn DesktopControl,
+    ) -> Result<(), String> {
+        /// A long agent step gets this time.
+        const LONGEST: Duration = Duration::from_secs(120);
+        for (n, step) in steps.iter().enumerate() {
+            self.say(&format!("{} of {}: {step}", n + 1, steps.len()));
+            // The user saved this step, so it needs no "confirm". The
+            // application itself can still offer to save.
+            match close_target(step) {
+                Some(app) => {
+                    close_window(&app)?;
+                }
+                None => self.apply(route_in(step, true, true), desktop, false)?,
+            }
+            // The next step waits for an agent task. Its words must not change it.
+            let began = Instant::now();
+            while began.elapsed() < LONGEST
+                && desktop.tasks()?.iter().any(|t| t.status == "running")
+            {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            std::thread::sleep(Duration::from_millis(400));
         }
         Ok(())
     }

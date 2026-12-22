@@ -2,6 +2,8 @@
 
 use crate::words::key;
 
+/// What the recognizer can add after the last word.
+const END: [char; 6] = ['.', '!', '?', ',', '/', ' '];
 /// Words that send an utterance to the agent.
 const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
 /// What to do with one transcript.
@@ -32,7 +34,39 @@ pub fn after_wake(text: &str) -> Option<String> {
         .filter(|w| w.chars().any(char::is_alphanumeric))
         .skip(skip)
         .collect();
-    Some(rest.join(" ").trim_end_matches(['.', '!', '?']).to_string())
+    Some(rest.join(" ").trim_end_matches(END).to_string())
+}
+
+/// True while a sentence clearly needs more words, so a pause to think does not
+/// end it: "When I say my street, ..." or "Open Notepad and type ...".
+pub fn is_open_ended(partial: &str) -> bool {
+    let said = after_wake(partial).map_or_else(|| key(partial), |rest| key(&rest));
+    let teaches = said.starts_with("when i say") || said.starts_with("remember that");
+    // A lesson with its text can end at a normal pause.
+    let has_text = [" write ", " type "].iter().any(|w| {
+        said.split_once(w)
+            .is_some_and(|(_, text)| text.contains(' '))
+    });
+    let unfinished = [
+        "and", "then", "type", "write", "to", "called", "ask", "search", "for", "the", "a", "in",
+        "i meant", "with",
+    ]
+    .iter()
+    .any(|w| said == *w || said.ends_with(&format!(" {w}")));
+    (teaches && !has_text) || unfinished
+}
+
+/// Words that start a task that Blue Moon offered.
+pub fn is_yes(words: &str) -> bool {
+    [
+        "yes",
+        "yes please",
+        "yes do it",
+        "do it",
+        "go ahead",
+        "confirm",
+    ]
+    .contains(&words)
 }
 
 /// Remove hesitation sounds.
@@ -316,7 +350,7 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
     }
     let clean = polish(text);
     if control {
-        let said = crate::edit::plain(clean.trim_end_matches(['.', '!', '?']));
+        let said = crate::edit::plain(clean.trim_end_matches(END));
         return if is_instant(&key(&said)) {
             Action::Command(said)
         } else {
@@ -325,7 +359,7 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
     }
     // A whole sentence that moves the cursor or edits is not text.
     if crate::edit::keys(&clean).is_some() {
-        return Action::Command(clean.trim_end_matches(['.', '!', '?']).to_string());
+        return Action::Command(clean.trim_end_matches(END).to_string());
     }
     if key(&clean).is_empty() {
         return Action::Ignore;
@@ -374,6 +408,10 @@ mod tests {
             Action::Command("Ask ChatGPT what is Rust".into())
         );
         assert_eq!(route_in("I like ChatGPT.", true, true), Action::Ignore);
+        assert_eq!(
+            route_in("Scroll down. //", true, true),
+            Action::Command("Scroll down".into())
+        );
     }
 
     #[test]
@@ -483,6 +521,27 @@ mod tests {
         assert_eq!(close_target("close this"), Some(String::new()));
         assert_eq!(close_target("close tab"), None);
         assert_eq!(close_target("closing time"), None);
+    }
+
+    #[test]
+    fn an_unfinished_sentence_gets_more_time() {
+        for said in [
+            "When I say my street",
+            "When I say my street, write",
+            "Open Notepad and type",
+            "Blue Moon, open Chrome and",
+            "New folder called",
+        ] {
+            assert!(is_open_ended(said), "{said}");
+        }
+        for said in [
+            "Mute.",
+            "New tab",
+            "When I say my street write 12 Moon Street",
+            "Open Notepad",
+        ] {
+            assert!(!is_open_ended(said), "{said}");
+        }
     }
 
     #[test]

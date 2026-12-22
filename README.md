@@ -144,7 +144,12 @@ You do not need the mouse. These commands use no model.
 | "Start captions", "Stop captions" | Shows the words of the sound that the PC plays |
 | "Translate this to Hindi" | Shows the sound as text in that language |
 | "New folder called Taxes", "Rename this to Report" | Works in File Explorer |
-| "Forget that" | Removes the last learned wording |
+| "I meant open Claude" | Does that, and learns what the last sentence meant |
+| "Save this as morning", then "Start my morning" | Saves your last commands, then does them in a row |
+| "When I say my street, write 12 Moon Street" | Writes that text for you, in dictation too |
+| "Remember that I use Brave for work" | Tells the screen agent a fact about you |
+| "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
+| "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
 
 In dictation mode, say "Blue Moon" before these commands. To listen from the start, run `bluemoon start --voice`.
@@ -165,7 +170,7 @@ Blue Moon does most of the work, so a small model is enough for commands:
 2. For other wording, a model selects one command from a fixed list. It cannot send or confirm.
 3. A reply that is not in the list gets one more try.
 4. If the model needs more than 0.9 s, the first model in `fallback_models` also starts. The first good answer wins.
-5. A wording that worked is saved in `%APPDATA%\bluemoon\phrases.json`. The next time it needs no model.
+5. A wording that worked is saved on your PC. The next time it needs no model.
 
 We gave 22 new sentences to 8 models on 22 December 2026:
 
@@ -240,6 +245,17 @@ To let other AI applications control Blue Moon through MCP, run this command:
 
 This command supports Claude, Cursor, Windsurf, VS Code, Antigravity, Gemini CLI, and OpenCode.
 
+## It learns from you
+
+Blue Moon keeps one file on your PC: `%APPDATA%\bluemoon\memory.json`. No server gets it. You can read it, change it or delete it.
+
+- **It learns from a second try.** If a sentence fails and you say it in other words, it learns the first sentence.
+- **It learns from "I meant ...".** A correction is stronger than a rule.
+- **It sees habits.** After you do the same row of commands three times, it offers to save the row.
+- **It does not learn some things.** It does not learn to send or to confirm. It does not keep passwords, codes or typed text in the history.
+
+Facts from "Remember that ..." go to your model together with a long task.
+
 ## Speed
 
 These values come from one laptop with Windows 11. Your values will be different.
@@ -247,6 +263,7 @@ These values come from one laptop with Windows 11. Your values will be different
 | Step | Measured value |
 |---|---|
 | Speech to text, on device, after a pause | 135 ms to 290 ms |
+| Last word to the action, for a known command | 270 ms |
 | Silence that ends a sentence | 400 ms |
 | First dictated word on the screen | 1.3 s |
 | Text behind your voice after that | 0.4 s to 1.0 s |

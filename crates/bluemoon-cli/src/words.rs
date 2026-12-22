@@ -11,6 +11,22 @@ pub fn key(text: &str) -> String {
         .join(" ")
 }
 
+/// How many letters are different. Speech gives "antigravty" or "obsidien".
+pub fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = cost.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
 /// One style for each message that the user sees: no internal prefix, a capital
 /// letter first, a full stop last.
 pub fn message(text: &str) -> String {

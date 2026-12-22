@@ -132,7 +132,7 @@ impl LocalDesktop {
 
 /// Keep passwords and risky requests out of long-term memory. The reply is
 /// never stored, because it can quote what was on the screen.
-fn safe_to_remember(request: &str) -> bool {
+pub(crate) fn safe_to_remember(request: &str) -> bool {
     const SECRETS: &[&str] = &[
         "password", "passcode", "pin", "otp", "secret", "token", "key", "cvv", "card",
     ];
@@ -168,8 +168,8 @@ impl DesktopControl for LocalDesktop {
         let (tx, rx) = std::sync::mpsc::channel();
         let opts = crate::flow::FlowOptions {
             hold: mode == "hold",
-            dry_run: false,
             overlay: true,
+            ..Default::default()
         };
         let (desktop, flag) = (self.clone(), stop.clone());
         std::thread::spawn(move || {
@@ -448,8 +448,11 @@ impl DesktopControl for LocalDesktop {
                     tracing::warn!("memory: {e}");
                     None
                 });
+            let mut facts = crate::memory::Memory::load().notes().to_vec();
             if let Some(m) = &memory {
-                let facts = rt.block_on(m.recall(&text));
+                facts.extend(rt.block_on(m.recall(&text)));
+            }
+            if !facts.is_empty() {
                 brain = brain.with_memories(facts);
             }
             let result = rt.block_on(brain.run(&text));

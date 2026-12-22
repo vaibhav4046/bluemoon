@@ -48,6 +48,9 @@ enum Cmd {
         /// Start without the moon notch
         #[arg(long)]
         no_overlay: bool,
+        /// Use a WAV file in place of the microphone, for tests
+        #[arg(long, value_name = "WAV", conflicts_with = "hold")]
+        recording: Option<std::path::PathBuf>,
     },
     /// Serve the local dashboard (web UI + JSON API) on loopback
     Serve(ServeArgs),
@@ -421,9 +424,35 @@ fn main() {
         }
         Cmd::Start(args) => {
             let mut cfg = load_config(config.as_deref());
-            let local = bluemoon_cli::start::ensure_ollama(&cfg.provider("ollama").base_url);
+            // No settings yet: offer a model that is ready on this PC.
+            let settings = bluemoon_cli::memory::folder();
+            let is_new = config.is_none()
+                && settings
+                    .as_ref()
+                    .is_some_and(|d| !d.join("bluemoon.toml").exists());
+            if is_new {
+                let has_key = |p: &str| matches!(bluemoon_llm::key_for(&cfg, p), Ok(Some(_)));
+                let has_claude = bluemoon_llm::claude_code::find_claude().is_some();
+                if let Some(spec) = bluemoon_cli::start::suggest(&has_key, has_claude) {
+                    if bluemoon_cli::start::ask_to_use(spec) {
+                        cfg.model.planner = spec.to_string();
+                    }
+                    if let Some(Err(e)) = settings
+                        .as_ref()
+                        .map(|d| bluemoon_cli::start::save_choice(d, &cfg.model.planner))
+                    {
+                        eprintln!("cannot save the settings: {e}");
+                    }
+                }
+            }
             let provider = cfg.model.planner.split(':').next().unwrap_or("");
             let keyed = matches!(bluemoon_llm::key_for(&cfg, provider), Ok(Some(_)));
+            // Ollama starts only when it is the choice: it needs much memory.
+            let local = if provider == "ollama" {
+                bluemoon_cli::start::ensure_ollama(&cfg.provider("ollama").base_url)
+            } else {
+                Vec::new()
+            };
             match bluemoon_cli::start::choose(&cfg.model.planner, keyed, &local) {
                 bluemoon_cli::start::Pick::Local(spec) => {
                     println!("Using the free local model {spec} on this PC (no key needed).");
@@ -460,11 +489,13 @@ fn main() {
             hold,
             dry_run,
             no_overlay,
+            recording,
         } => bluemoon_cli::flow::run(
             bluemoon_cli::flow::FlowOptions {
                 hold,
                 dry_run,
                 overlay: !no_overlay,
+                recording,
             },
             load_config(config.as_deref()),
         ),

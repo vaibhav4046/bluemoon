@@ -12,6 +12,7 @@ pub mod edit;
 pub mod executor;
 pub mod flow;
 pub mod intent;
+pub mod memory;
 pub mod phrases;
 pub mod prompt;
 pub mod resolve;
