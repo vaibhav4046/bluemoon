@@ -568,7 +568,7 @@ impl DesktopControl for LocalDesktop {
     fn set_mode(&self, mode: &str) -> Result<String, String> {
         let m: Mode = mode.parse::<Mode>()?;
         *self.mode.lock() = m;
-        self.executor.lock().mode = m;
+        self.executor.lock().set_mode(m);
         Ok(format!("mode is now {}", m.as_str()))
     }
 

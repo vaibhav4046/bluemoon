@@ -133,6 +133,9 @@ You do not need the mouse. These commands use no model.
 | "Ask ChatGPT what is Rust" | Types the question and presses Enter |
 | "Open Notepad and type buy milk" | Types in a new document |
 | "Close Notepad", then "Confirm" | Closes the window. The application can still offer to save. |
+| "Open Android Studio" | Opens each application that is in your Start menu. Small speech errors are permitted. |
+| "Open Chrome and Notepad" | Opens both |
+| "Scroll down", "Again", "Go back" | Moves in the window in front |
 | "Go left three words", "Go to end" | Moves the text cursor |
 | "Select line", "Delete word", "Undo" | Edits the text |
 | "New tab", "Mute", "Volume up", "Copy" | Does the shortcut |

@@ -67,6 +67,8 @@ pub fn keys(spoken: &str) -> Option<Vec<&'static str>> {
         "cut" | "cut that" => Some(&["control+x"]),
         "undo" | "undo that" => Some(&["control+z"]),
         "redo" | "redo that" => Some(&["control+y"]),
+        "go back" | "back" => Some(&["alt+left"]),
+        "go forward" | "forward" => Some(&["alt+right"]),
         "escape" => Some(&["escape"]),
         "next field" => Some(&["tab"]),
         "previous field" => Some(&["shift+tab"]),
@@ -211,7 +213,7 @@ mod tests {
             "go to ChatGPT",
             "go left and then stop",
             "delete the file",
-            "go back",
+            "go back to the inbox",
         ] {
             assert_eq!(keys(other), None, "{other}");
         }
@@ -220,6 +222,8 @@ mod tests {
     #[test]
     fn every_chord_is_a_real_key() {
         for spoken in [
+            "go back",
+            "go forward",
             "go left",
             "go right",
             "go up",

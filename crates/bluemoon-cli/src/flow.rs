@@ -124,7 +124,89 @@ fn is_shortcut(words: &str) -> bool {
         platform: "windows",
     };
     let mut state = bluemoon_core::instant::InstantState::default();
-    bluemoon_core::instant::match_instant(words, &ctx, &mut state, 0).is_some()
+    bluemoon_core::instant::match_instant(words, &ctx, &mut state, 0).is_some() || at_pointer(words)
+}
+
+/// Scrolls and clicks that need a place on the screen, but no model.
+fn at_pointer(words: &str) -> bool {
+    [
+        "scroll",
+        "again",
+        "keep going",
+        "keep scrolling",
+        "a little more",
+        "a bit more",
+        "click",
+        "click here",
+        "double click",
+        "right click",
+    ]
+    .iter()
+    .any(|p| words == *p || (*p == "scroll" && words.starts_with("scroll ")))
+}
+
+/// True when the summary of a quick command reports that it did not work.
+fn is_problem(summary: &str) -> bool {
+    ["error:", "refused:", "blocked", "needs confirmation"]
+        .iter()
+        .any(|p| summary.starts_with(p))
+}
+
+/// Run command lines. An error when one of them did not work.
+fn do_lines(desktop: &dyn DesktopControl, lines: &[String]) -> Result<(), String> {
+    let results = desktop.act(lines)?;
+    let problem = results
+        .iter()
+        .filter_map(|r| r.split_once(" -> "))
+        .find(|(_, result)| is_problem(result) || result.starts_with("needs the user"));
+    problem.map_or(Ok(()), |(_, result)| Err(result.to_string()))
+}
+
+/// "open Chrome and Notepad": each application, if all of them are names.
+fn open_many(task: &str) -> Option<Vec<String>> {
+    const VERBS: &[&str] = &[
+        "add",
+        "ask",
+        "click",
+        "close",
+        "copy",
+        "find",
+        "go",
+        "make",
+        "play",
+        "press",
+        "read",
+        "say",
+        "search",
+        "select",
+        "send",
+        "show",
+        "start",
+        "tell",
+        "then",
+        "turn",
+        "type",
+        "write",
+        "calculate",
+        "create",
+        "delete",
+        "look",
+        "watch",
+        "check",
+        "put",
+        "set",
+    ];
+    let said = key(task);
+    let names: Vec<String> = said
+        .strip_prefix("open ")?
+        .split(" and ")
+        .map(|n| n.trim_start_matches("open ").trim().to_string())
+        .collect();
+    let all_names = names.iter().all(|n| {
+        let first = n.split(' ').next().unwrap_or("");
+        !n.is_empty() && n.split(' ').count() <= 2 && !VERBS.contains(&first)
+    });
+    ((2..=4).contains(&names.len()) && all_names).then_some(names)
 }
 
 /// The window that "close ..." names. Empty means the window in front.
@@ -355,6 +437,9 @@ struct Session {
     /// The text that appears while the user still speaks, and its window.
     live: crate::edit::Live,
     live_window: Option<isize>,
+    /// The last scroll, for "again" and "a little more".
+    instant: bluemoon_core::instant::InstantState,
+    began: Option<Instant>,
     /// A window that waits for "confirm" before it closes.
     closing: Option<(String, Instant)>,
     #[cfg(windows)]
@@ -526,6 +611,38 @@ impl Session {
         matches!(action, Action::Type(_))
     }
 
+    /// Scroll in the window in front, or click at the pointer. No model.
+    #[cfg(windows)]
+    fn point(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
+        let words = key(task);
+        if !at_pointer(&words) {
+            return None;
+        }
+        let window = bluemoon_core::winlist::foreground()?;
+        let pointer = if words.contains("click") {
+            bluemoon_capture::display::cursor_position().map(|p| (p.x, p.y))
+        } else {
+            let middle = window.rect.center();
+            Some((middle.x, middle.y))
+        };
+        let ctx = bluemoon_core::instant::InstantCtx {
+            frame: Some((
+                window.rect.width.max(1) as u32,
+                window.rect.height.max(1) as u32,
+            )),
+            pointer,
+            platform: "windows",
+        };
+        let now = self.began.get_or_insert_with(Instant::now).elapsed();
+        let lines = bluemoon_core::instant::match_instant(
+            &words,
+            &ctx,
+            &mut self.instant,
+            now.as_millis() as u64,
+        )?;
+        Some(do_lines(desktop, &lines))
+    }
+
     /// "close Notepad" waits for "confirm", because work can be lost.
     fn close(&mut self, task: &str) -> Option<Result<(), String>> {
         if key(task) == "confirm" {
@@ -557,7 +674,7 @@ impl Session {
         let app = ask.app.as_deref();
         if let Some(app) = app {
             self.say(&format!("Opening {app}"));
-            desktop.act(&[format!("open {app:?}")])?;
+            do_lines(desktop, &[format!("open {app:?}")]).inspect_err(|e| self.say(e))?;
             if ask.text.is_some() || ask.dictate {
                 let started = Instant::now();
                 while !in_front(app) {
@@ -649,6 +766,14 @@ impl Session {
                 if let Some(chords) = crate::edit::keys(&task) {
                     return chords.iter().try_for_each(|c| send(&press(c)));
                 }
+                #[cfg(windows)]
+                if let Some(result) = self.point(&task, desktop) {
+                    return result;
+                }
+                if let Some(names) = open_many(&task) {
+                    let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();
+                    return do_lines(desktop, &lines);
+                }
                 if let Some(ask) = crate::compose::parse(&task) {
                     return self.compose(ask, desktop);
                 }
@@ -663,7 +788,21 @@ impl Session {
                 if desktop.steer(&task).is_ok() {
                     return Ok(());
                 }
-                desktop.run_task(&task, None, None).map(|_| ())
+                // "switch to" an application that is not open yet opens it.
+                #[cfg(windows)]
+                if let Some(app) = key(&task).strip_prefix("switch to ") {
+                    if bluemoon_core::winlist::find_window(app).is_none() {
+                        return do_lines(desktop, &[format!("open {app:?}")]);
+                    }
+                }
+                let id = desktop.run_task(&task, None, None)?;
+                // A quick command that failed must not look like a success.
+                let done = desktop.task_status(id).ok().filter(|t| t.status == "done");
+                if let Some(problem) = done.map(|t| t.summary).filter(|s| is_problem(s)) {
+                    self.say(&problem);
+                    return Err(problem);
+                }
+                Ok(())
             }
             Action::Stop => desktop.stop(),
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
@@ -715,6 +854,8 @@ pub fn listen(
             return Err(e);
         }
     };
+    // The first "open ..." must not wait for the Start menu list.
+    crate::apps::warm();
     ready(Ok(()));
     let rate = mic.rate();
     let show = move |ov: &Option<Arc<Overlay>>, state, text: &str| {
@@ -1005,6 +1146,37 @@ mod tests {
             route("Delete the file today", true),
             Action::Type(_)
         ));
+    }
+
+    /// Ordinary requests that must not wait for a model. The first five come
+    /// from the everyday set of Freefall (MIT).
+    #[test]
+    fn everyday_requests_need_no_model() {
+        for said in [
+            "press 7",
+            "scroll down",
+            "open safari and mail",
+            "next tab",
+            "type hello world",
+            "scroll up two pages",
+            "again",
+            "click",
+            "go back",
+            "open downloads",
+            "switch to Chrome",
+            "zoom in",
+        ] {
+            let action = route_in(said, true, true);
+            assert!(matches!(action, Action::Command(_)), "{said}");
+            let words = key(said);
+            let local = is_shortcut(&words)
+                || crate::edit::keys(&words).is_some()
+                || crate::compose::parse(&words).is_some()
+                || open_many(&words).is_some();
+            assert!(local, "{said} goes to a model");
+        }
+        assert_eq!(open_many("open calculator and add 2 and 2"), None);
+        assert_eq!(open_many("open youtube and play music"), None);
     }
 
     #[test]

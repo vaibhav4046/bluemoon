@@ -109,10 +109,10 @@ impl DriveBackend {
             // Positive dy scrolls down; Windows wheel is positive up.
             InputOp::Wheel { dx, dy } => {
                 if *dy != 0 {
-                    send_mouse(MOUSEEVENTF_WHEEL, (-dy * 120i32) as u32)?;
+                    send_mouse(MOUSEEVENTF_WHEEL, wheel_units(-dy))?;
                 }
                 if *dx != 0 {
-                    send_mouse(MOUSEEVENTF_HWHEEL, (*dx * 120i32) as u32)?;
+                    send_mouse(MOUSEEVENTF_HWHEEL, wheel_units(*dx))?;
                 }
                 Ok(())
             }
@@ -251,6 +251,12 @@ fn send_unicode(unit: u16) -> Result<(), String> {
     send(&[down, up])
 }
 
+/// One wheel step is 120 units and moves about 120 pixels, so a pixel is a
+/// unit. The limit stops a wrong number from a model at 30 steps.
+fn wheel_units(pixels: i32) -> u32 {
+    pixels.clamp(-3600, 3600) as u32
+}
+
 /// Windows 11 Notepad corrupts fast synthetic characters, so it gets a paste.
 /// All other windows get keys. A paste in a busy browser can read the clipboard
 /// after the old text returns, and then the wrong text arrives.
@@ -310,6 +316,13 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_of_360_pixels_is_three_wheel_steps() {
+        assert_eq!(wheel_units(360), 3 * 120);
+        assert_eq!(wheel_units(-360) as i32, -360);
+        assert_eq!(wheel_units(1_000_000), 3600);
+    }
 
     #[test]
     fn only_notepad_gets_a_paste() {
