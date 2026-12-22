@@ -74,6 +74,17 @@ impl Executor {
         }
     }
 
+    /// Change the mode. Drive mode needs the input backend.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        #[cfg(windows)]
+        if mode == Mode::Drive && self.backend.is_none() {
+            self.backend = Some(bluemoon_input::backend::DriveBackend::new(
+                Default::default(),
+            ));
+        }
+    }
+
     /// Start the UIA engine if the platform allows it.
     pub fn with_uia(mut self) -> Self {
         #[cfg(windows)]
@@ -533,24 +544,49 @@ fn window_action(action: &str, app: &str) -> ExecOutcome {
     }
 }
 
+/// Start one target through the Windows shell. No command line is made, so no
+/// character in the name has a special meaning, and Windows shows no error window.
+#[cfg(windows)]
+fn shell_open(target: &str) -> Result<(), String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the struct is complete and `file` lives until the call returns.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.to_string())
+}
+
 /// Open an app, URL, or folder by name through the shell without console flash,
 /// waiting briefly for the launched window to take focus so immediate `type` works.
 fn open_target(target: &str) -> ExecOutcome {
     let resolved = resolve_open_target(target);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Stdio;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let plain_name =
+            resolved.as_ref() == target.trim() && !target.contains([':', '\\', '/', '.']);
+        let app = plain_name
+            .then(|| crate::apps::best(target, crate::apps::installed()))
+            .flatten()
+            // The safety gate saw the spoken name. A similar name must not turn
+            // into a command shell after that.
+            .filter(|a| {
+                use bluemoon_safety::rules::names_a_shell;
+                !names_a_shell(&a.name) || names_a_shell(target)
+            });
+        let launch = app.map_or_else(
+            || resolved.to_string(),
+            |a| format!("shell:AppsFolder\\{}", a.id),
+        );
         let before_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
-        match std::process::Command::new("cmd")
-            .args(["/C", "start", "", resolved.as_ref()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-        {
+        match shell_open(&launch) {
             Ok(_) => {
                 // Wait up to 1.2 s for the new app/browser window to come to foreground.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
@@ -562,12 +598,19 @@ fn open_target(target: &str) -> ExecOutcome {
                         break;
                     }
                 }
+                // Windows can keep a new window behind the one in use.
+                let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
+                if now_hwnd == before_hwnd {
+                    if let Some(w) = bluemoon_core::winlist::find_window(target.trim()) {
+                        let _ = bluemoon_core::winlist::activate(w.hwnd);
+                    }
+                }
                 ExecOutcome::Ran {
                     detail: format!("opened {:?}", resolved.as_ref()),
                 }
             }
-            Err(e) => ExecOutcome::Failed {
-                reason: format!("open {:?}: {e}", resolved.as_ref()),
+            Err(_) => ExecOutcome::Failed {
+                reason: format!("no application named {:?}", target.trim()),
             },
         }
     }
@@ -599,6 +642,15 @@ pub fn button(s: &str) -> MouseButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_change_to_drive_mode_brings_the_input_backend() {
+        let mut ex = Executor::new(Mode::Background);
+        assert!(ex.backend.is_none());
+        ex.set_mode(Mode::Drive);
+        assert!(ex.backend.is_some());
+    }
 
     fn element(id: u32, rect: Rect) -> UiaElement {
         UiaElement {

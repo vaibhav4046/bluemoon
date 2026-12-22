@@ -19,7 +19,7 @@ const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
 /// Silence that ends an utterance. A short value makes text appear sooner.
 const HANGOVER_MS: f64 = 400.0;
 /// New audio needed before the next look at an unfinished sentence.
-const PARTIAL_EVERY_S: f64 = 0.6;
+const PARTIAL_EVERY_S: f64 = 0.45;
 /// Command mode needs less silence, because commands are short.
 const COMMAND_HANGOVER_MS: f64 = 250.0;
 /// Audio shorter than this is a click or a cough.
@@ -107,10 +107,123 @@ const INSTANT: &[&str] = &[
 fn is_instant(words: &str) -> bool {
     crate::voice_ui::parse(words).is_some()
         || crate::compose::parse(words).is_some()
+        || crate::edit::keys(words).is_some()
+        || close_target(words).is_some()
+        || is_shortcut(words)
         || words == "click"
         || INSTANT
             .iter()
             .any(|p| words == *p || words.starts_with(&format!("{p} ")))
+}
+
+/// Phrases that need no model and no frame: tabs, zoom, volume, media, windows.
+fn is_shortcut(words: &str) -> bool {
+    let ctx = bluemoon_core::instant::InstantCtx {
+        frame: None,
+        pointer: None,
+        platform: "windows",
+    };
+    let mut state = bluemoon_core::instant::InstantState::default();
+    bluemoon_core::instant::match_instant(words, &ctx, &mut state, 0).is_some() || at_pointer(words)
+}
+
+/// Scrolls and clicks that need a place on the screen, but no model.
+fn at_pointer(words: &str) -> bool {
+    [
+        "scroll",
+        "again",
+        "keep going",
+        "keep scrolling",
+        "a little more",
+        "a bit more",
+        "click",
+        "click here",
+        "double click",
+        "right click",
+    ]
+    .iter()
+    .any(|p| words == *p || (*p == "scroll" && words.starts_with("scroll ")))
+}
+
+/// True when the summary of a quick command reports that it did not work.
+fn is_problem(summary: &str) -> bool {
+    ["error:", "refused:", "blocked", "needs confirmation"]
+        .iter()
+        .any(|p| summary.starts_with(p))
+}
+
+/// Run command lines. An error when one of them did not work.
+fn do_lines(desktop: &dyn DesktopControl, lines: &[String]) -> Result<(), String> {
+    let results = desktop.act(lines)?;
+    let problem = results
+        .iter()
+        .filter_map(|r| r.split_once(" -> "))
+        .find(|(_, result)| is_problem(result) || result.starts_with("needs the user"));
+    problem.map_or(Ok(()), |(_, result)| Err(result.to_string()))
+}
+
+/// "open Chrome and Notepad": each application, if all of them are names.
+fn open_many(task: &str) -> Option<Vec<String>> {
+    const VERBS: &[&str] = &[
+        "add",
+        "ask",
+        "click",
+        "close",
+        "copy",
+        "find",
+        "go",
+        "make",
+        "play",
+        "press",
+        "read",
+        "say",
+        "search",
+        "select",
+        "send",
+        "show",
+        "start",
+        "tell",
+        "then",
+        "turn",
+        "type",
+        "write",
+        "calculate",
+        "create",
+        "delete",
+        "look",
+        "watch",
+        "check",
+        "put",
+        "set",
+    ];
+    let said = key(task);
+    let names: Vec<String> = said
+        .strip_prefix("open ")?
+        .split(" and ")
+        .map(|n| n.trim_start_matches("open ").trim().to_string())
+        .collect();
+    let all_names = names.iter().all(|n| {
+        let first = n.split(' ').next().unwrap_or("");
+        !n.is_empty() && n.split(' ').count() <= 2 && !VERBS.contains(&first)
+    });
+    ((2..=4).contains(&names.len()) && all_names).then_some(names)
+}
+
+/// The window that "close ..." names. Empty means the window in front.
+/// "close tab" is a key press, not a window.
+fn close_target(words: &str) -> Option<String> {
+    let said = key(words);
+    let rest = said.strip_prefix("close ")?;
+    if rest.ends_with("tab") {
+        return None;
+    }
+    let rest = rest.strip_prefix("the ").unwrap_or(rest);
+    let rest = rest.strip_suffix(" window").unwrap_or(rest);
+    let rest = rest.strip_suffix(" app").unwrap_or(rest);
+    if ["window", "this", "it", "this window", "that"].contains(&rest) {
+        return Some(String::new());
+    }
+    (rest.split(' ').count() <= 3).then(|| rest.to_string())
 }
 
 /// Decide what one transcript means. `awake` is false after "stop listening".
@@ -140,16 +253,21 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
             "" => Action::Ignore,
             "sleep" | "go to sleep" => Action::Sleep,
             "stop" | "cancel" => Action::Stop,
-            _ => Action::Command(rest),
+            _ => Action::Command(crate::edit::plain(&rest)),
         };
     }
     let clean = polish(text);
     if control {
-        return if is_instant(&k) {
-            Action::Command(clean.trim_end_matches(['.', '!', '?']).to_string())
+        let said = crate::edit::plain(clean.trim_end_matches(['.', '!', '?']));
+        return if is_instant(&key(&said)) {
+            Action::Command(said)
         } else {
             Action::Ignore
         };
+    }
+    // A whole sentence that moves the cursor or edits is not text.
+    if crate::edit::keys(&clean).is_some() {
+        return Action::Command(clean.trim_end_matches(['.', '!', '?']).to_string());
     }
     if key(&clean).is_empty() {
         return Action::Ignore;
@@ -316,6 +434,14 @@ struct Session {
     /// Shared with the microphone loop, which ends sentences sooner.
     control: Arc<AtomicBool>,
     last_typed: usize,
+    /// The text that appears while the user still speaks, and its window.
+    live: crate::edit::Live,
+    live_window: Option<isize>,
+    /// The last scroll, for "again" and "a little more".
+    instant: bluemoon_core::instant::InstantState,
+    began: Option<Instant>,
+    /// A window that waits for "confirm" before it closes.
+    closing: Option<(String, Instant)>,
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     overlay: Option<Arc<Overlay>>,
@@ -357,6 +483,70 @@ fn new_document(_: &str) -> Result<(), String> {
     Err("typing needs Windows".into())
 }
 
+#[cfg(windows)]
+fn front_window() -> Option<isize> {
+    bluemoon_core::winlist::foreground().map(|w| w.hwnd)
+}
+
+#[cfg(not(windows))]
+fn front_window() -> Option<isize> {
+    None
+}
+
+/// Windows can keep a new window behind the one in use.
+#[cfg(windows)]
+fn bring_to_front(app: &str) {
+    if let Some(window) = bluemoon_core::winlist::find_window(app) {
+        let _ = bluemoon_core::winlist::activate(window.hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+fn bring_to_front(_: &str) {}
+
+/// Ask the window to close, so the application can still offer to save.
+#[cfg(windows)]
+fn close_window(app: &str) -> Result<String, String> {
+    let window =
+        bluemoon_core::winlist::find_window(app).ok_or_else(|| format!("No window named {app}"))?;
+    bluemoon_core::winlist::close_window(window.hwnd)?;
+    Ok(window.title)
+}
+
+#[cfg(not(windows))]
+fn close_window(_: &str) -> Result<String, String> {
+    Err("closing needs Windows".into())
+}
+
+/// What was heard and what it meant, so a wrong command can be found later.
+/// Dictated text is not stored, only its length.
+fn record(heard: &str, action: &Action) {
+    use std::io::Write;
+    let Some(dir) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir)
+        .join("bluemoon")
+        .join("heard.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let line = match action {
+        Action::Type(text) => format!("typed {} characters", text.chars().count()),
+        other => format!("{other:?} from {:?}", heard.trim()),
+    };
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{at} {line}");
+    }
+}
+
 /// True when the window in front has the application's name in its title.
 #[cfg(windows)]
 fn in_front(app: &str) -> bool {
@@ -370,6 +560,110 @@ fn in_front(_: &str) -> bool {
 }
 
 impl Session {
+    /// Change the screen text of the sentence in progress.
+    fn retype(&mut self, (erase, add): (usize, String)) -> Result<(), String> {
+        for _ in 0..erase {
+            send(&press("backspace"))?;
+        }
+        if add.is_empty() {
+            return Ok(());
+        }
+        send(&Command::Type { text: add })
+    }
+
+    /// Show the words that two looks at the audio agree on.
+    fn hear_live(&mut self, text: &str) {
+        // Words for Blue Moon are not text.
+        let said = key(text);
+        if said.starts_with("blue") || said.starts_with("hey") || crate::edit::keys(text).is_some()
+        {
+            return;
+        }
+        let window = front_window();
+        if self.live.typed.is_empty() {
+            self.live_window = window;
+        } else if self.live_window != window {
+            return;
+        }
+        let change = self.live.hear(&polish(text));
+        if let Err(e) = self.retype(change) {
+            eprintln!("{e}");
+        }
+    }
+
+    /// End the sentence in progress. True when its text is now complete, so
+    /// the action is done. Else the live text is erased and the action runs.
+    fn end_live(&mut self, action: &Action) -> bool {
+        let mut live = std::mem::take(&mut self.live);
+        // Never press keys in a window that did not get the words.
+        if live.typed.is_empty() || self.live_window != front_window() {
+            return false;
+        }
+        let target = match action {
+            Action::Type(text) => format!("{text} "),
+            _ => String::new(),
+        };
+        let change = live.finish(&target);
+        if let Err(e) = self.retype(change) {
+            eprintln!("{e}");
+        }
+        self.last_typed = target.chars().count();
+        matches!(action, Action::Type(_))
+    }
+
+    /// Scroll in the window in front, or click at the pointer. No model.
+    #[cfg(windows)]
+    fn point(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
+        let words = key(task);
+        if !at_pointer(&words) {
+            return None;
+        }
+        let window = bluemoon_core::winlist::foreground()?;
+        let pointer = if words.contains("click") {
+            bluemoon_capture::display::cursor_position().map(|p| (p.x, p.y))
+        } else {
+            let middle = window.rect.center();
+            Some((middle.x, middle.y))
+        };
+        let ctx = bluemoon_core::instant::InstantCtx {
+            frame: Some((
+                window.rect.width.max(1) as u32,
+                window.rect.height.max(1) as u32,
+            )),
+            pointer,
+            platform: "windows",
+        };
+        let now = self.began.get_or_insert_with(Instant::now).elapsed();
+        let lines = bluemoon_core::instant::match_instant(
+            &words,
+            &ctx,
+            &mut self.instant,
+            now.as_millis() as u64,
+        )?;
+        Some(do_lines(desktop, &lines))
+    }
+
+    /// "close Notepad" waits for "confirm", because work can be lost.
+    fn close(&mut self, task: &str) -> Option<Result<(), String>> {
+        if key(task) == "confirm" {
+            let (app, asked) = self.closing.take()?;
+            if asked.elapsed() > Duration::from_secs(10) {
+                return Some(Err("Too late. Say the command again.".into()));
+            }
+            return Some(close_window(&app).map(|name| self.say(&format!("Closed {name}"))));
+        }
+        self.closing = None;
+        let app = close_target(task)?;
+        let name = if app.is_empty() {
+            "this window"
+        } else {
+            app.as_str()
+        };
+        self.say(&format!("Say confirm to close {name}"));
+        self.closing = Some((app, Instant::now()));
+        Some(Ok(()))
+    }
+
     /// Open the application, then type. Nothing is typed when the application
     /// does not come to the front, so text never goes to a wrong window.
     fn compose(
@@ -380,7 +674,7 @@ impl Session {
         let app = ask.app.as_deref();
         if let Some(app) = app {
             self.say(&format!("Opening {app}"));
-            desktop.act(&[format!("open {app:?}")])?;
+            do_lines(desktop, &[format!("open {app:?}")]).inspect_err(|e| self.say(e))?;
             if ask.text.is_some() || ask.dictate {
                 let started = Instant::now();
                 while !in_front(app) {
@@ -389,7 +683,8 @@ impl Session {
                         self.say(&text);
                         return Err(text);
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(250));
+                    bring_to_front(app);
                 }
                 std::thread::sleep(SETTLE);
                 if let Some((_, start)) = DOCUMENT_APPS.iter().find(|(a, _)| *a == app) {
@@ -465,6 +760,20 @@ impl Session {
             }
             Action::Command(task) => {
                 self.last_typed = 0;
+                if let Some(result) = self.close(&task) {
+                    return result;
+                }
+                if let Some(chords) = crate::edit::keys(&task) {
+                    return chords.iter().try_for_each(|c| send(&press(c)));
+                }
+                #[cfg(windows)]
+                if let Some(result) = self.point(&task, desktop) {
+                    return result;
+                }
+                if let Some(names) = open_many(&task) {
+                    let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();
+                    return do_lines(desktop, &lines);
+                }
                 if let Some(ask) = crate::compose::parse(&task) {
                     return self.compose(ask, desktop);
                 }
@@ -479,7 +788,21 @@ impl Session {
                 if desktop.steer(&task).is_ok() {
                     return Ok(());
                 }
-                desktop.run_task(&task, None, None).map(|_| ())
+                // "switch to" an application that is not open yet opens it.
+                #[cfg(windows)]
+                if let Some(app) = key(&task).strip_prefix("switch to ") {
+                    if bluemoon_core::winlist::find_window(app).is_none() {
+                        return do_lines(desktop, &[format!("open {app:?}")]);
+                    }
+                }
+                let id = desktop.run_task(&task, None, None)?;
+                // A quick command that failed must not look like a success.
+                let done = desktop.task_status(id).ok().filter(|t| t.status == "done");
+                if let Some(problem) = done.map(|t| t.summary).filter(|s| is_problem(s)) {
+                    self.say(&problem);
+                    return Err(problem);
+                }
+                Ok(())
             }
             Action::Stop => desktop.stop(),
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
@@ -531,6 +854,8 @@ pub fn listen(
             return Err(e);
         }
     };
+    // The first "open ..." must not wait for the Start menu list.
+    crate::apps::warm();
     ready(Ok(()));
     let rate = mic.rate();
     let show = move |ov: &Option<Arc<Overlay>>, state, text: &str| {
@@ -550,6 +875,10 @@ pub fn listen(
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
     let dry_run = opts.dry_run;
+    // A held key would turn live text and backspace into shortcuts.
+    let live_typing = !opts.hold && !opts.dry_run;
+    // A fast model reads the sentences that no rule knows.
+    let model = crate::intent::provider(cfg);
     // Set when dictation stops, so queued speech is not typed afterwards.
     let closed = Arc::new(AtomicBool::new(false));
     let worker_closed = closed.clone();
@@ -585,6 +914,9 @@ pub fn listen(
             if !last {
                 if session.awake {
                     show(&worker_overlay, CompanionState::Listening, text.trim());
+                    if live_typing && !session.control.load(Ordering::SeqCst) {
+                        session.hear_live(&text);
+                    }
                     let early =
                         early_open(&text).filter(|a| !over_audio && opened.as_ref() != Some(a));
                     if let Some(app) = early {
@@ -605,7 +937,28 @@ pub fn listen(
                 continue;
             }
             opened = None;
-            let action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
+            let mut action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
+            record(&text, &action);
+            if session.end_live(&action) {
+                continue;
+            }
+            // Free wording: the model says which command the sentence means.
+            let unknown = action == Action::Ignore
+                && session.awake
+                && !over_audio
+                && session.control.load(Ordering::SeqCst)
+                && key(&text).contains(' ');
+            if let Some(model) = model.as_deref().filter(|_| unknown) {
+                show(&worker_overlay, CompanionState::Thinking, text.trim());
+                if let Some(reply) = runtime.block_on(crate::intent::command_for(model, &text)) {
+                    action = if reply.eq_ignore_ascii_case("task") {
+                        Action::Command(text.trim().to_string())
+                    } else {
+                        route_in(&reply, true, true)
+                    };
+                    record(&text, &action);
+                }
+            }
             println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
             if over_audio && needs_a_person(&action) {
                 println!("        ignored: the PC plays sound");
@@ -762,6 +1115,79 @@ mod tests {
         assert!(is_new_document("Untitled - Notepad", "untitled"));
         assert!(is_new_document("*Untitled - Notepad", "untitled"));
         assert!(!is_new_document("*api keys.txt - Notepad", "untitled"));
+    }
+
+    #[test]
+    fn command_mode_takes_shortcuts_editing_and_free_wording() {
+        for said in [
+            "Copy.",
+            "New tab",
+            "Mute",
+            "volume up",
+            "refresh",
+            "Undo",
+            "select all",
+            "go left three times",
+            "Close Notepad",
+            "close window",
+        ] {
+            assert!(
+                matches!(route_in(said, true, true), Action::Command(_)),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            route_in("Can you please launch Notepad.", true, true),
+            Action::Command("open Notepad".into())
+        );
+        // In dictation, an editing sentence edits. Other words are text.
+        assert!(matches!(route("Delete word.", true), Action::Command(_)));
+        assert!(matches!(
+            route("Delete the file today", true),
+            Action::Type(_)
+        ));
+    }
+
+    /// Ordinary requests that must not wait for a model. The first five come
+    /// from the everyday set of Freefall (MIT).
+    #[test]
+    fn everyday_requests_need_no_model() {
+        for said in [
+            "press 7",
+            "scroll down",
+            "open safari and mail",
+            "next tab",
+            "type hello world",
+            "scroll up two pages",
+            "again",
+            "click",
+            "go back",
+            "open downloads",
+            "switch to Chrome",
+            "zoom in",
+        ] {
+            let action = route_in(said, true, true);
+            assert!(matches!(action, Action::Command(_)), "{said}");
+            let words = key(said);
+            let local = is_shortcut(&words)
+                || crate::edit::keys(&words).is_some()
+                || crate::compose::parse(&words).is_some()
+                || open_many(&words).is_some();
+            assert!(local, "{said} goes to a model");
+        }
+        assert_eq!(open_many("open calculator and add 2 and 2"), None);
+        assert_eq!(open_many("open youtube and play music"), None);
+    }
+
+    #[test]
+    fn close_names_a_window_but_never_a_tab() {
+        assert_eq!(
+            close_target("close the Notepad window"),
+            Some("notepad".into())
+        );
+        assert_eq!(close_target("close this"), Some(String::new()));
+        assert_eq!(close_target("close tab"), None);
+        assert_eq!(close_target("closing time"), None);
     }
 
     #[test]
@@ -987,14 +1413,68 @@ mod tests {
             ..Default::default()
         };
         session.control.store(true, Ordering::SeqCst);
-        let action = route_in(&spoken, true, true);
-        let started = Instant::now();
-        let result = session.apply(action.clone(), &desktop, false);
+        // Several sentences: put ";" between them.
+        for said in spoken.split(';') {
+            let action = route_in(said, true, true);
+            let started = Instant::now();
+            let result = session.apply(action.clone(), &desktop, false);
+            println!(
+                "{action:?} -> {result:?} in {} ms",
+                started.elapsed().as_millis()
+            );
+            result.unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+        }
         let front = bluemoon_core::winlist::foreground().map(|w| w.title);
+        println!("front {front:?}");
+    }
+
+    /// Type a recording at the cursor as it is spoken, in real time. Open the
+    /// target first, then set `BLUEMOON_TEST_WAV`:
+    /// `cargo test -p bluemoon-cli --lib live_typing_live -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn live_typing_live() {
+        let path = std::env::var("BLUEMOON_TEST_WAV").unwrap();
+        let (samples, rate) = bluemoon_voice::read_wav(std::path::Path::new(&path)).unwrap();
+        let mut cfg = BlueMoonConfig::default();
+        cfg.model.stt = std::env::var("BLUEMOON_TEST_STT").unwrap_or_default();
+        let stt = speech(&cfg).unwrap();
+        let desktop = crate::desktop::LocalDesktop::new(cfg);
+        desktop.set_mode("drive").unwrap();
+        let mut session = Session {
+            awake: true,
+            ..Default::default()
+        };
+        let open = Action::Command("Open Notepad and type".into());
+        session.apply(open, &desktop, false).unwrap();
+        let began = Instant::now();
+        let total = samples.len() as f64 / f64::from(rate);
+        loop {
+            std::thread::sleep(Duration::from_secs_f64(PARTIAL_EVERY_S).saturating_sub(
+                Duration::from_millis(began.elapsed().as_millis() as u64 % 450),
+            ));
+            let at = began.elapsed().as_secs_f64();
+            if at >= total {
+                break;
+            }
+            let end = (at * f64::from(rate)) as usize;
+            let text = stt.transcribe(&samples[..end], rate).await.unwrap();
+            session.hear_live(&text);
+            println!(
+                "{:>5.2} s spoken, on screen at {:>5.2} s: {:?}",
+                at,
+                began.elapsed().as_secs_f64(),
+                session.live.typed
+            );
+        }
+        let text = stt.transcribe(&samples, rate).await.unwrap();
+        let action = route_in(&text, true, false);
+        assert!(session.end_live(&action), "{action:?}");
         println!(
-            "{action:?} -> {result:?} in {} ms, front {front:?}",
-            started.elapsed().as_millis()
+            "speech {total:.2} s, done at {:.2} s: {text:?}",
+            began.elapsed().as_secs_f64()
         );
-        result.unwrap();
     }
 }

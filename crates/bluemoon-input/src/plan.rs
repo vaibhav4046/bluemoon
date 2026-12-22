@@ -22,7 +22,7 @@ pub enum InputOp {
     MouseUp {
         button: MouseButton,
     },
-    /// Scroll in notches; positive dy scrolls down, positive dx right.
+    /// Scroll in pixels, 120 for one wheel step; positive dy scrolls down, positive dx right.
     Wheel {
         dx: i32,
         dy: i32,

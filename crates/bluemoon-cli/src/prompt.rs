@@ -41,6 +41,7 @@ move X Y            click X Y [left|right|middle] [xN]     double X Y
 drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS (max 10000)
 hold mouse [left|right|middle] | release mouse
+scroll DX and DY are pixels: DY 360 scrolls down three wheel steps, DY -360 scrolls up.
 inspect X Y W H     say "short reply"                       done "summary"
 task add "..." | task activate ID | task done ID | note "..."
 timer 5m ["label"]  search "query"  record SECONDS ["file.avi"]

@@ -202,6 +202,17 @@ fn combo_matches(pressed: &[String], want: &[&str]) -> bool {
     want.iter().all(|w| pressed.iter().any(|k| k == w))
 }
 
+/// True when a name to open means a command shell.
+pub fn names_a_shell(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    ["cmd", "powershell", "terminal"]
+        .iter()
+        .any(|w| low.contains(w))
+        || low
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| ["prompt", "bash", "wsl", "ubuntu", "shell"].contains(&w))
+}
+
 /// Evaluate one command. `foreground` is the app in front (lowercase name ok);
 /// `mode` decides whether global combos are allowed.
 pub fn assess_tier1(
@@ -266,8 +277,7 @@ pub fn assess_tier1(
             }
         }
         Command::Open { target } => {
-            let t = target.to_ascii_lowercase();
-            if t.contains("cmd") || t.contains("powershell") || t.contains("terminal") {
+            if names_a_shell(target) {
                 out.push(Finding::Suspect {
                     reason: "opening a shell".into(),
                     rule: "open-shell",
@@ -393,6 +403,21 @@ mod tests {
         assert!(!assess_tier1(&press(&["win", "r"]), None, Mode::Drive)
             .iter()
             .any(|f| matches!(f, Finding::Block { .. })));
+    }
+
+    #[test]
+    fn a_shell_is_known_by_its_start_menu_name() {
+        for name in [
+            "Command Prompt",
+            "Anaconda Prompt",
+            "Git Bash",
+            "Windows PowerShell",
+        ] {
+            assert!(names_a_shell(name), "{name}");
+        }
+        for name in ["Notepad", "Obsidian", "Bashful"] {
+            assert!(!names_a_shell(name), "{name}");
+        }
     }
 
     #[test]

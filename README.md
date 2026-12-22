@@ -132,6 +132,14 @@ You do not need the mouse. These commands use no model.
 | "Go to ChatGPT and type hello" | Opens ChatGPT and types "hello" |
 | "Ask ChatGPT what is Rust" | Types the question and presses Enter |
 | "Open Notepad and type buy milk" | Types in a new document |
+| "Close Notepad", then "Confirm" | Closes the window. The application can still offer to save. |
+| "Open Android Studio" | Opens each application that is in your Start menu. Small speech errors are permitted. |
+| "Open Chrome and Notepad" | Opens both |
+| "Scroll down", "Again", "Go back" | Moves in the window in front |
+| "Go left three words", "Go to end" | Moves the text cursor |
+| "Select line", "Delete word", "Undo" | Edits the text |
+| "New tab", "Mute", "Volume up", "Copy" | Does the shortcut |
+| Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
 
 In dictation mode, say "Blue Moon" before these commands. To listen from the start, run `bluemoon start --voice`.
 
@@ -142,6 +150,10 @@ Blue Moon pastes the text, and then it puts your previous clipboard text back. I
 ## Safety from played sound
 
 A video or a call cannot give commands. While this PC plays sound, hands-free commands do nothing. Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
+
+## Record of commands
+
+Blue Moon writes what it heard and what it did to `%APPDATA%\bluemoon\heard.log` on this PC. Use it to find why a command was wrong. The record does not contain dictated text, only its length. You can delete the file.
 
 ## Speech models
 
@@ -205,6 +217,9 @@ These values come from one laptop with Windows 11. Your values will be different
 |---|---|
 | Speech to text, on device, after a pause | 135 ms to 290 ms |
 | Silence that ends a sentence | 400 ms |
+| First dictated word on the screen | 1.3 s |
+| Text behind your voice after that | 0.4 s to 1.0 s |
+| Your own words to a command, with a hosted model | 0.6 s to 1.2 s |
 | First word from Claude Haiku through Claude Code | approximately 3 s |
 
 Blue Moon answers simple commands, such as "scroll down", with no model call.
@@ -227,11 +242,11 @@ Claude Code runs with no tools. It returns text only, and the Blue Moon safety g
 | | OpenAI Skydive | Freefall | Blue Moon |
 |---|---|---|---|
 | Source code | Closed | Open, MIT | Open, MIT |
-| Main platform | macOS. Windows is planned. | macOS. Windows and Linux are previews. | Windows |
+| Main platform | macOS and Windows | macOS. Windows and Linux are previews. | Windows |
 | Models | OpenAI | Many | Many |
 | Price | A ChatGPT plan | Free, you pay for models | Free, you pay for models |
 
-The Skydive data comes from [TechCrunch, 14 December 2026](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
+The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
 
 ## Limits
 
@@ -239,7 +254,7 @@ The Skydive data comes from [TechCrunch, 14 December 2026](https://techcrunch.co
 - The default speech model understands English only. Install `sherpa:whisper-base` for other languages.
 - The island appears on the primary monitor only.
 - The program has no code signature, so Windows can show a warning.
-- There is no published release. You can build the installer with `scripts\build-release.ps1`.
+- Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.
 
 ## Why Rust
 

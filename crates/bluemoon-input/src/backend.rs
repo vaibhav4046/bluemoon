@@ -74,6 +74,20 @@ impl DriveBackend {
                     _ => None,
                 })
                 .collect();
+            // A whole shortcut goes in one call, so no other key comes between.
+            let keys: Vec<INPUT> = rest
+                .iter()
+                .map_while(|o| match o {
+                    InputOp::KeyDown { key } => key_event(key, false).ok(),
+                    InputOp::KeyUp { key } => key_event(key, true).ok(),
+                    _ => None,
+                })
+                .collect();
+            if keys.len() > 1 {
+                send(&keys)?;
+                rest = &rest[keys.len()..];
+                continue;
+            }
             let count = text.chars().count();
             // Keys arrive in order and leave the clipboard alone. Notepad is the
             // exception: see `needs_paste`.
@@ -95,10 +109,10 @@ impl DriveBackend {
             // Positive dy scrolls down; Windows wheel is positive up.
             InputOp::Wheel { dx, dy } => {
                 if *dy != 0 {
-                    send_mouse(MOUSEEVENTF_WHEEL, (-dy * 120i32) as u32)?;
+                    send_mouse(MOUSEEVENTF_WHEEL, wheel_units(-dy))?;
                 }
                 if *dx != 0 {
-                    send_mouse(MOUSEEVENTF_HWHEEL, (*dx * 120i32) as u32)?;
+                    send_mouse(MOUSEEVENTF_HWHEEL, wheel_units(*dx))?;
                 }
                 Ok(())
             }
@@ -214,6 +228,10 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 fn send_key(name: &str, up: bool) -> Result<(), String> {
+    send(&[key_event(name, up)?])
+}
+
+fn key_event(name: &str, up: bool) -> Result<INPUT, String> {
     let vk = crate::keys::vk(name).ok_or_else(|| format!("unknown key {name:?}"))?;
     // SAFETY: MapVirtualKeyW is a pure mapping call.
     let scan = unsafe { MapVirtualKeyW(u32::from(vk.code), MAPVK_VK_TO_VSC) } as u16;
@@ -224,13 +242,19 @@ fn send_key(name: &str, up: bool) -> Result<(), String> {
     if vk.extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    send(&[key_input(VIRTUAL_KEY(vk.code), scan, flags)])
+    Ok(key_input(VIRTUAL_KEY(vk.code), scan, flags))
 }
 
 fn send_unicode(unit: u16) -> Result<(), String> {
     let down = key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE);
     let up = key_input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
     send(&[down, up])
+}
+
+/// One wheel step is 120 units and moves about 120 pixels, so a pixel is a
+/// unit. The limit stops a wrong number from a model at 30 steps.
+fn wheel_units(pixels: i32) -> u32 {
+    pixels.clamp(-3600, 3600) as u32
 }
 
 /// Windows 11 Notepad corrupts fast synthetic characters, so it gets a paste.
@@ -257,11 +281,19 @@ fn paste(text: &str) -> Result<(), String> {
     let clipboard = SystemClipboard;
     let previous = clipboard.get_text().ok();
     clipboard.set_text(&text.replace("\r\n", "\n").replace('\n', "\r\n"))?;
-    send_key("control", false)?;
-    let pressed = send_key("v", false).and_then(|()| send_key("v", true));
-    // Release Ctrl also when V fails, so no key stays down.
-    send_key("control", true)?;
-    pressed?;
+    // One call: Windows puts no other key between these four, so V never
+    // arrives without Ctrl.
+    let chord = [
+        key_event("control", false)?,
+        key_event("v", false)?,
+        key_event("v", true)?,
+        key_event("control", true)?,
+    ];
+    if let Err(e) = send(&chord) {
+        // No key stays down after a part of the chord.
+        let _ = send_key("control", true);
+        return Err(e);
+    }
     std::thread::sleep(PASTE_SETTLE);
     match previous {
         Some(old) => clipboard.set_text(&old),
@@ -284,6 +316,13 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_of_360_pixels_is_three_wheel_steps() {
+        assert_eq!(wheel_units(360), 3 * 120);
+        assert_eq!(wheel_units(-360) as i32, -360);
+        assert_eq!(wheel_units(1_000_000), 3600);
+    }
 
     #[test]
     fn only_notepad_gets_a_paste() {
