@@ -23,6 +23,12 @@ pub fn devices() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The name of the current output device.
+pub fn output_name() -> Option<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host().default_output_device()?.name().ok()
+}
+
 /// A running microphone capture.
 pub struct MicCapture {
     stop: Arc<AtomicBool>,
@@ -34,13 +40,22 @@ pub struct MicCapture {
 impl MicCapture {
     /// Start capturing from the default input device in ~30 ms chunks.
     pub fn start() -> Result<Self, String> {
+        Self::open(false)
+    }
+
+    /// Capture what the PC itself plays (WASAPI loopback).
+    pub fn start_loopback() -> Result<Self, String> {
+        Self::open(true)
+    }
+
+    fn open(loopback: bool) -> Result<Self, String> {
         let (tx, rx) = bounded::<Vec<i16>>(64);
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         let stop_thread = stop.clone();
         let join = std::thread::Builder::new()
             .name("bluemoon-mic".into())
-            .spawn(move || mic_thread(tx, stop_thread, ready_tx))
+            .spawn(move || mic_thread(tx, stop_thread, ready_tx, loopback))
             .map_err(|e| e.to_string())?;
         let rate = ready_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -81,16 +96,28 @@ fn mic_thread(
     tx: crossbeam_channel::Sender<Vec<i16>>,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::Sender<Result<u32, String>>,
+    loopback: bool,
 ) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
 
     let host = cpal::default_host();
-    let Some(device) = host.default_input_device() else {
+    // On Windows an input stream on the output device records what it plays.
+    let found = if loopback {
+        host.default_output_device()
+    } else {
+        host.default_input_device()
+    };
+    let Some(device) = found else {
         let _ = ready.send(Err("no default input device".into()));
         return;
     };
-    let config = match device.default_input_config() {
+    let described = if loopback {
+        device.default_output_config()
+    } else {
+        device.default_input_config()
+    };
+    let config = match described {
         Ok(c) => c,
         Err(e) => {
             let _ = ready.send(Err(format!("input config: {e}")));

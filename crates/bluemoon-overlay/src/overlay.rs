@@ -29,6 +29,13 @@ pub struct Overlay {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The message for a step that shows no change for a long time.
+fn stall_text(state: CompanionState, silent_ms: u64) -> Option<String> {
+    let busy = matches!(state, CompanionState::Thinking | CompanionState::Working);
+    (busy && silent_ms >= 8_000)
+        .then(|| format!("Still working, {} s. Esc twice stops.", silent_ms / 1000))
+}
+
 /// How long new text stays open.
 const PEEK_MS: u64 = 2400;
 
@@ -44,6 +51,8 @@ struct Model {
     last_pos: Option<(f32, f32)>,
     /// The island stays open until this time after its text changes.
     peek_until: u64,
+    /// When the state or the text last changed.
+    changed_at: u64,
 }
 
 struct PendingModal {
@@ -76,6 +85,7 @@ impl OverlayShared {
                 stop_flag: None,
                 last_pos: None,
                 peek_until: 0,
+                changed_at: 0,
             }),
             next_modal_id: AtomicU64::new(0),
             epoch: Instant::now(),
@@ -149,6 +159,9 @@ impl Overlay {
             let detail = detail.into();
             m.orb = Some(state);
             let changed = m.pill.as_ref().map_or("", |p| p.detail.as_str()) != detail;
+            if changed || m.pill.as_ref().is_none_or(|p| p.state != state) {
+                m.changed_at = self.shared.elapsed_ms();
+            }
             if changed && !detail.trim().is_empty() {
                 m.peek_until = self.shared.elapsed_ms() + PEEK_MS;
             }
@@ -843,6 +856,11 @@ mod win {
                     m.orb,
                     m.pill.clone().map(|mut p| {
                         p.peek = now < m.peek_until;
+                        // A long silent step says so, and says how to stop.
+                        if let Some(text) = stall_text(p.state, now.saturating_sub(m.changed_at)) {
+                            p.detail = text;
+                            p.peek = true;
+                        }
                         p
                     }),
                     m.modal

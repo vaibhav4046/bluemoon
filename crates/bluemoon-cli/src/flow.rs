@@ -172,11 +172,21 @@ pub fn early_open(partial: &str) -> Option<String> {
     (words <= 3).then(|| name.to_string())
 }
 
-/// Audio for the worker: a sentence in progress, or a finished one.
+/// Audio for the worker: a sentence in progress, or a finished one. The flag
+/// says that the PC played sound at the same time.
 enum Heard {
-    Partial(Vec<i16>),
-    Final(Vec<i16>),
+    Partial(Vec<i16>, bool),
+    Final(Vec<i16>, bool),
 }
+
+/// Actions that do something on the PC. Played audio must not give them.
+/// Plain text and "stop" stay allowed.
+fn needs_a_person(action: &Action) -> bool {
+    matches!(action, Action::Command(_) | Action::Press(_) | Action::Undo)
+}
+
+/// Sound louder than this on the output is something that plays.
+const PLAYING_DBFS: f64 = -45.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct FlowOptions {
@@ -190,9 +200,10 @@ pub struct FlowOptions {
 /// The speech engine. Dictation uses the on-device model first: it is fast and
 /// no audio leaves the PC. Else the configured engine, else Windows speech.
 fn speech(cfg: &BlueMoonConfig) -> Result<Box<dyn SttProvider>, String> {
-    if LocalOnnxStt::available() {
+    let chosen = Some(cfg.model.stt.trim()).filter(|s| s.starts_with("sherpa:"));
+    if chosen.is_some() || LocalOnnxStt::available() {
         let lang = Some(cfg.voice.language.as_str()).filter(|s| !s.is_empty());
-        return Ok(Box::new(LocalOnnxStt::from_spec(None, lang)?));
+        return Ok(Box::new(LocalOnnxStt::from_spec(chosen, lang)?));
     }
     let spec = match cfg.model.stt.trim() {
         "" | "local" => "native",
@@ -250,6 +261,50 @@ pub(crate) fn send(_: &Command) -> Result<(), String> {
 fn press(chord: &str) -> Command {
     Command::Press {
         keys: chord.split('+').map(str::to_string).collect(),
+    }
+}
+
+/// Watches what the PC plays. It follows a change of the output device.
+struct OutputWatch {
+    capture: Option<MicCapture>,
+    device: Option<String>,
+    checked: Instant,
+}
+
+impl OutputWatch {
+    fn start() -> Self {
+        let capture = match MicCapture::start_loopback() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                // Unknown is treated as playing: the right Ctrl key still works.
+                eprintln!("cannot watch the PC's sound ({e}). Hold right Ctrl for commands.");
+                None
+            }
+        };
+        Self {
+            capture,
+            device: bluemoon_voice::mic::output_name(),
+            checked: Instant::now(),
+        }
+    }
+
+    /// True when sound plays now, or when that cannot be known.
+    fn playing(&mut self) -> bool {
+        if self.checked.elapsed() > Duration::from_secs(3) {
+            self.checked = Instant::now();
+            if bluemoon_voice::mic::output_name() != self.device {
+                *self = Self::start();
+            }
+        }
+        let Some(capture) = &self.capture else {
+            return true;
+        };
+        // Loopback sends nothing while nothing plays.
+        let mut heard = false;
+        while let Some(chunk) = capture.next_chunk(Duration::ZERO) {
+            heard |= bluemoon_voice::rms_dbfs(&chunk) > PLAYING_DBFS;
+        }
+        heard
     }
 }
 
@@ -412,9 +467,9 @@ pub fn listen(
         };
         let mut opened: Option<String> = None;
         for heard in rx {
-            let (utterance, last) = match heard {
-                Heard::Partial(u) => (u, false),
-                Heard::Final(u) => (u, true),
+            let (utterance, last, over_audio) = match heard {
+                Heard::Partial(u, played) => (u, false, played),
+                Heard::Final(u, played) => (u, true, played),
             };
             let started = Instant::now();
             let text = match runtime.block_on(stt.transcribe(&utterance, rate)) {
@@ -431,7 +486,9 @@ pub fn listen(
             if !last {
                 if session.awake {
                     show(&worker_overlay, CompanionState::Listening, text.trim());
-                    if let Some(app) = early_open(&text).filter(|a| opened.as_ref() != Some(a)) {
+                    let early =
+                        early_open(&text).filter(|a| !over_audio && opened.as_ref() != Some(a));
+                    if let Some(app) = early {
                         println!(
                             "{:>5} ms  early: open {app:?}",
                             started.elapsed().as_millis()
@@ -451,6 +508,11 @@ pub fn listen(
             opened = None;
             let action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
             println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
+            if over_audio && needs_a_person(&action) {
+                println!("        ignored: the PC plays sound");
+                session.say("Your PC plays sound. Hold right Ctrl for commands.");
+                continue;
+            }
             let session_action = action.clone();
             if let Err(e) = session.apply(action, desktop.as_ref(), dry_run) {
                 eprintln!("{e}");
@@ -478,10 +540,23 @@ pub fn listen(
     );
     show(&overlay, CompanionState::Listening, "");
 
-    let mut vad = EnergyVad::new(rate).with_hangover_ms(HANGOVER_MS);
+    let detector = bluemoon_voice::silero(rate);
+    if detector.is_some() {
+        println!("Silero voice detector: on.");
+    }
+    let mut vad = EnergyVad::new(rate)
+        .with_detector(detector)
+        .with_hangover_ms(HANGOVER_MS);
     let mut held: Vec<i16> = Vec::new();
     let keys = hold_keys(&cfg.voice.push_to_talk);
     let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
+    // A held key proves that a person speaks, so hold mode needs no guard.
+    let guard = !opts.hold && cfg.voice.guard_played_audio;
+    let mut speaker = guard.then(OutputWatch::start);
+    // The key was down during this sentence: a person gives the command.
+    let mut key_held = false;
+    // Chunks of this sentence with sound on the output, and without.
+    let (mut playing, mut quiet) = (0u32, 0u32);
     let partial_step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
     let mut seen = 0usize;
     while !stop.load(Ordering::SeqCst) {
@@ -492,6 +567,16 @@ pub fn listen(
         });
         let mut so_far: Option<Vec<i16>> = None;
         let chunk = mic.next_chunk(Duration::from_millis(100));
+        if let Some(watch) = &mut speaker {
+            if watch.playing() {
+                playing += 1;
+            } else {
+                quiet += 1;
+            }
+            key_held |= hold_key_down(&keys);
+        }
+        // Playing for a third of the time is enough to distrust a command.
+        let over_audio = playing * 2 > quiet && !key_held;
         let utterance = if opts.hold {
             if hold_key_down(&keys) {
                 held.extend(chunk.unwrap_or_default());
@@ -516,15 +601,20 @@ pub fn listen(
         };
         if let Some(u) = so_far {
             seen = u.len();
-            if !busy.swap(true, Ordering::SeqCst) && tx.send(Heard::Partial(u)).is_err() {
+            if !busy.swap(true, Ordering::SeqCst) && tx.send(Heard::Partial(u, over_audio)).is_err()
+            {
                 return Err("the speech worker stopped".into());
             }
         }
-        if utterance.as_ref().is_some_and(|u| !u.is_empty()) {
+        let finished = utterance.as_ref().is_some_and(|u| !u.is_empty());
+        if finished {
             seen = 0;
         }
+        if finished || (!opts.hold && vad.is_idle()) {
+            (playing, quiet, key_held) = (0, 0, false);
+        }
         if let Some(u) = utterance.filter(|u| long_enough(u)) {
-            if tx.send(Heard::Final(u)).is_err() {
+            if tx.send(Heard::Final(u, over_audio)).is_err() {
                 return Err("the speech worker stopped".into());
             }
         }
@@ -633,6 +723,90 @@ mod tests {
                 route_in(&text, true, true)
             );
         }
+    }
+
+    /// How often each detector starts a sentence on sound with no speech. Put
+    /// wav files in `BLUEMOON_NOISE_DIR`: `cargo test -- --ignored detector_live`.
+    #[test]
+    #[ignore]
+    fn detector_live() {
+        let dir = std::env::var("BLUEMOON_NOISE_DIR").unwrap();
+        for name in ["hiss", "music"] {
+            let path = std::path::Path::new(&dir).join(format!("{name}.wav"));
+            let (samples, rate) = bluemoon_voice::read_wav(&path).unwrap();
+            for (label, detector) in [("loudness", None), ("silero", bluemoon_voice::silero(rate))]
+            {
+                let mut vad = EnergyVad::new(rate).with_detector(detector);
+                let chunk = rate as usize * 30 / 1000;
+                // One second of quiet first, as in a real room.
+                let quiet = vec![0i16; rate as usize];
+                let starts = quiet
+                    .chunks(chunk)
+                    .chain(samples.chunks(chunk))
+                    .filter(|c| vad.push(c) == VadEvent::Start)
+                    .count();
+                println!("{name:>6} with {label:>8}: {starts} false start(s)");
+            }
+        }
+        // Real sentences: each recording must give exactly one.
+        let clips = std::path::PathBuf::from(std::env::var("BLUEMOON_TEST_DIR").unwrap());
+        let (mut one, mut all) = (0, 0);
+        for n in 0.. {
+            let Ok((samples, rate)) = bluemoon_voice::read_wav(&clips.join(format!("c{n}.wav")))
+            else {
+                break;
+            };
+            let mut vad = EnergyVad::new(rate)
+                .with_detector(bluemoon_voice::silero(rate))
+                .with_hangover_ms(HANGOVER_MS);
+            let quiet = vec![0i16; rate as usize];
+            let ends = quiet
+                .chunks(rate as usize * 30 / 1000)
+                .chain(samples.chunks(rate as usize * 30 / 1000))
+                .chain(quiet.chunks(rate as usize * 30 / 1000))
+                .filter(|c| matches!(vad.push(c), VadEvent::End(_)))
+                .count();
+            one += usize::from(ends == 1);
+            all += 1;
+        }
+        println!("silero cut {one} of {all} sentences as one");
+    }
+
+    #[test]
+    fn played_audio_cannot_act_but_text_and_stop_can_pass() {
+        assert!(needs_a_person(&Action::Command("click Send".into())));
+        assert!(needs_a_person(&Action::Press("enter")));
+        assert!(!needs_a_person(&Action::Type("hello".into())));
+        assert!(!needs_a_person(&Action::Stop));
+    }
+
+    /// Does the microphone hear the speakers? Prints the levels of both while a
+    /// sound plays: `cargo test -- --ignored levels_live --nocapture`.
+    #[test]
+    #[ignore]
+    fn levels_live() {
+        let mic = MicCapture::start().unwrap();
+        let out = MicCapture::start_loopback().unwrap();
+        std::thread::spawn(|| {
+            use std::process::Command;
+            let say = "Add-Type -AssemblyName System.Speech; \
+                (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('one two three four five')";
+            let _ = Command::new("powershell").args(["-NoProfile", "-Command", say]).status();
+        });
+        let (mut in_peak, mut out_peak) = (-100.0f64, -100.0f64);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(6) {
+            if let Some(c) = mic.next_chunk(Duration::from_millis(20)) {
+                in_peak = in_peak.max(bluemoon_voice::rms_dbfs(&c));
+            }
+            while let Some(c) = out.next_chunk(Duration::ZERO) {
+                out_peak = out_peak.max(bluemoon_voice::rms_dbfs(&c));
+            }
+        }
+        println!(
+            "microphone peak {in_peak:.0} dBFS, played peak {out_peak:.0} dBFS, device {:?}",
+            bluemoon_voice::mic::output_name()
+        );
     }
 
     #[test]

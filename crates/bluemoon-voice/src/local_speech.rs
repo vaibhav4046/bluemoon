@@ -1,7 +1,7 @@
 //! Pinned local ONNX speech model catalog + SHA-256 verified downloader.
 //!
-//! Every entry is a Whisper model in sherpa-onnx format (encoder, decoder and
-//! tokens), pinned to an exact Hugging Face revision with file sizes and
+//! Entries are Whisper models, the Parakeet transducer and the Silero voice
+//! detector in sherpa-onnx format, pinned to an exact Hugging Face revision with file sizes and
 //! SHA-256 digests, stored under `%LOCALAPPDATA%\bluemoon\models`. The built-in
 //! engine in `local_onnx` loads them; `whisper-local` remains a separate
 //! provider for whatever models a local server supports.
@@ -36,6 +36,52 @@ pub struct LocalSpeechModel {
 pub const DEFAULT_MODEL: &str = "sherpa:whisper-base.en";
 
 pub const CATALOG: &[LocalSpeechModel] = &[
+    LocalSpeechModel {
+        spec: "sherpa:parakeet-v3",
+        folder: "sherpa-parakeet-tdt-0.6b-v3",
+        repo: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+        revision: "47ae16ffe8296c615b38407145d645adf5f9e8c0",
+        kind: "sherpa-transducer",
+        files: &[
+            ModelFileSpec {
+                local_name: "encoder.int8.onnx",
+                remote_path: "encoder.int8.onnx",
+                bytes: 653312901,
+                sha256: "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
+            },
+            ModelFileSpec {
+                local_name: "decoder.int8.onnx",
+                remote_path: "decoder.int8.onnx",
+                bytes: 11845274,
+                sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+            },
+            ModelFileSpec {
+                local_name: "joiner.int8.onnx",
+                remote_path: "joiner.int8.onnx",
+                bytes: 6355277,
+                sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+            },
+            ModelFileSpec {
+                local_name: "tokens.txt",
+                remote_path: "tokens.txt",
+                bytes: 93939,
+                sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            },
+        ],
+    },
+    LocalSpeechModel {
+        spec: "sherpa:silero-vad",
+        folder: "silero-vad",
+        repo: "csukuangfj/vad",
+        revision: "fba88cd2e921609e7675c3aaf51e0b9b295da4bc",
+        kind: "sherpa-vad",
+        files: &[ModelFileSpec {
+            local_name: "silero_vad.onnx",
+            remote_path: "silero_vad.onnx",
+            bytes: 1807522,
+            sha256: "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28",
+        }],
+    },
     LocalSpeechModel {
         spec: "sherpa:whisper-tiny.en",
         folder: "sherpa-whisper-tiny.en",
@@ -229,7 +275,8 @@ pub fn list_models() -> Vec<SpeechModelStatus> {
         .iter()
         .map(|m| {
             let total_bytes: u64 = m.files.iter().map(|f| f.bytes).sum();
-            let engine = if crate::local_onnx::LOADABLE.contains(&m.spec) {
+            let engine = if m.kind == "sherpa-vad" || crate::local_onnx::LOADABLE.contains(&m.spec)
+            {
                 "in-process"
             } else {
                 "whisper-local"
@@ -373,7 +420,7 @@ mod tests {
 
     #[test]
     fn catalog_has_the_pinned_models() {
-        assert_eq!(CATALOG.len(), 5);
+        assert_eq!(CATALOG.len(), 7);
         assert!(is_local_spec("sherpa:whisper-tiny.en"));
         assert!(is_local_spec("sherpa:whisper-base.en"));
         assert!(is_local_spec("sherpa:whisper-tiny"));

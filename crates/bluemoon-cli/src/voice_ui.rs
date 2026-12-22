@@ -118,9 +118,11 @@ pub fn best_match<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a Ui
         .map(|(_, e)| e)
 }
 
-/// Buttons that send, delete or pay need a spoken "confirm".
+/// Buttons that send, delete or pay need a spoken "confirm". So does a button
+/// with no name, because an icon can also send or delete.
 pub fn needs_confirm(element: &UiaElement) -> bool {
-    HeuristicScorer::risk_of(&element.name).0 >= bluemoon_safety::gate::RISK_THRESHOLD
+    element.name.trim().is_empty()
+        || HeuristicScorer::risk_of(&element.name).0 >= bluemoon_safety::gate::RISK_THRESHOLD
 }
 
 #[cfg(windows)]
@@ -130,9 +132,16 @@ pub use win::VoiceUi;
 mod win {
     use super::*;
     use bluemoon_overlay::{InkItem, Overlay};
-    use bluemoon_uia::{UiaAction, UiaEngine};
+    use bluemoon_uia::{UiaAction, UiaEngine, UiaError};
+    use std::time::{Duration, Instant};
 
     const MAX_CONTROLS: usize = 300;
+    /// How long "confirm" is valid.
+    const CONFIRM_WINDOW: Duration = Duration::from_secs(10);
+
+    fn front_is(hwnd: isize) -> bool {
+        bluemoon_core::winlist::foreground().is_some_and(|w| w.hwnd == hwnd)
+    }
 
     /// Keeps the UI Automation engine and the last numbers between commands.
     #[derive(Default)]
@@ -141,7 +150,7 @@ mod win {
         /// The window and its controls while numbers are on screen.
         shown: Option<(isize, Vec<UiaElement>)>,
         /// A risky control that waits for "confirm".
-        waiting: Option<(isize, UiaElement, Kind)>,
+        waiting: Option<(isize, UiaElement, Kind, Instant)>,
     }
 
     impl VoiceUi {
@@ -157,12 +166,19 @@ mod win {
             Ok((window.hwnd, elements))
         }
 
-        /// Press with UI Automation. Use the mouse when that cannot work.
+        /// Press with UI Automation. The mouse is used only when the control
+        /// cannot be pressed that way, never after another failure.
         fn press(&mut self, hwnd: isize, element: &UiaElement, kind: Kind) -> Result<(), String> {
+            if !front_is(hwnd) {
+                return Err("The window changed. Say the command again.".into());
+            }
             if kind == Kind::Single {
                 if let Some(engine) = &self.engine {
-                    if engine.act(hwnd, element, UiaAction::Press, None).is_ok() {
-                        return Ok(());
+                    match engine.act(hwnd, element, UiaAction::Press, None) {
+                        Ok(()) => return Ok(()),
+                        Err(UiaError::Unsupported(_)) => {}
+                        // A stale target must never become a blind click.
+                        Err(e) => return Err(e.to_string()),
                     }
                 }
             }
@@ -185,7 +201,11 @@ mod win {
             let waiting = self.waiting.take();
             match command {
                 UiCommand::Confirm => {
-                    let (hwnd, element, kind) = waiting.ok_or("nothing waits for confirm")?;
+                    let (hwnd, element, kind, asked) =
+                        waiting.ok_or("nothing waits for confirm")?;
+                    if asked.elapsed() > CONFIRM_WINDOW {
+                        return Err("Too late. Say the command again.".into());
+                    }
                     self.press(hwnd, &element, kind)?;
                     Ok(format!("Clicked {}", element.name))
                 }
@@ -217,10 +237,14 @@ mod win {
                     Ok(format!("{count} numbers. Say click and a number."))
                 }
                 UiCommand::Click { target, kind } => {
-                    // A number means the numbers on screen, not a new read.
-                    let (hwnd, elements) = match self.shown.take() {
-                        Some(shown) if number(&target).is_some() => shown,
-                        _ => self.read()?,
+                    // A number means the numbers on screen, in the same window.
+                    let shown = self.shown.take();
+                    let (hwnd, elements) = if number(&target).is_some() {
+                        shown
+                            .filter(|(hwnd, _)| front_is(*hwnd))
+                            .ok_or("Say show numbers first")?
+                    } else {
+                        self.read()?
                     };
                     if let Some(ov) = overlay {
                         ov.clear();
@@ -230,7 +254,7 @@ mod win {
                         .clone();
                     if needs_confirm(&element) {
                         let text = format!("Say confirm to click {}", element.name);
-                        self.waiting = Some((hwnd, element, kind));
+                        self.waiting = Some((hwnd, element, kind, Instant::now()));
                         return Ok(text);
                     }
                     self.press(hwnd, &element, kind)?;
@@ -275,7 +299,6 @@ mod tests {
             "click next page",
             "click delete file",
             "confirm",
-            "show numbers",
         ] {
             let front = bluemoon_core::winlist::foreground().unwrap();
             assert_eq!(front.title, "bm-click-test", "another window has the focus");
@@ -338,5 +361,7 @@ mod tests {
         assert!(needs_confirm(&control(1, "Send")));
         assert!(needs_confirm(&control(2, "Delete file")));
         assert!(!needs_confirm(&control(3, "Next")));
+        // An icon button has no name, so it also asks.
+        assert!(needs_confirm(&control(4, " ")));
     }
 }

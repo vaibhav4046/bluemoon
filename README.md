@@ -130,7 +130,7 @@ You do not need the mouse. These commands use no model.
 | "Show numbers", then "Click 5" | Presses the control with that number |
 | "Double click report" or "Right click report" | Does that click |
 | "Scroll down", "Next tab", "Switch to Chrome" | Does that action |
-| "Confirm" | Presses a button that sends, deletes, or pays |
+| "Confirm" | Presses a button that sends, deletes, pays, or has no name. Say it within 10 seconds. |
 | "Dictation mode" | Types your words again |
 
 Say "Blue Moon" before these commands in dictation mode. To listen from the start, run `bluemoon start --voice`.
@@ -138,6 +138,35 @@ Say "Blue Moon" before these commands in dictation mode. To listen from the star
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 
 > **Caution:** Hands-free mode types all the speech that the microphone hears. This includes speech from a video or from another person. Use hold-to-talk mode in a noisy room.
+
+## Safety from played sound
+
+A video or a call cannot give commands. While this PC plays sound, hands-free commands do nothing. Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
+
+## Speech models
+
+| Model | Size | Use it | Setting |
+|---|---|---|---|
+| Whisper base (English) | 153 MB | The default | none |
+| Parakeet V3 | 640 MB | A quiet room, many languages | `stt = "sherpa:parakeet-v3"` |
+| Silero voice detector | 2 MB | Tells speech from noise | on when installed |
+
+```powershell
+.\bluemoon.exe speech-model install sherpa:silero-vad
+```
+
+On test recordings, Parakeet made 1 word error in 59, and Whisper made 9. With a second voice in the room, Whisper had 12 of 14 sentences exact, and Parakeet had 8. These were computer voices.
+
+## Memory between sessions
+
+Blue Moon can keep memory on a [Hindsight](https://github.com/vectorize-io/hindsight) server. It is off by default. Add this to `bluemoon.toml`:
+
+```toml
+[memory]
+url = "http://127.0.0.1:8888"
+```
+
+Blue Moon stores each request and its status. It does not store the reply or dictated text. It skips requests about passwords, cards, or deletion, but a word filter cannot find every secret.
 
 ## Connect your AI
 

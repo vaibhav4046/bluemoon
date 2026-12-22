@@ -20,5 +20,5 @@ pub use stt::{
     MockStt, OpenAiCompatStt, SttError, SttProvider,
 };
 pub use tts::{list_voices, Speaker, WindowsTts};
-pub use vad::{EnergyVad, VadEvent};
+pub use vad::{rms_dbfs, silero, Detector, EnergyVad, VadEvent};
 pub use wav::{read_wav, read_wav_bytes, write_wav, write_wav_bytes, WavError};
