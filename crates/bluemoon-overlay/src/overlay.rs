@@ -355,7 +355,7 @@ mod win {
     /// Canopy Deep for Confirm CTA so white text clears WCAG AA.
     const CONFIRM_FILL: &str = "#2563EB";
 
-    const ORB_RADIUS: f32 = 8.0;
+    const ORB_RADIUS: f32 = 9.0;
     const TIMER_ANIM: usize = 1;
 
     /// Twice the center of the primary monitor, in window pixels. The window
@@ -1054,24 +1054,46 @@ mod win {
                 rt.FillEllipse(&disc(cx, cy, r + grow), &b);
             }
         }
-        // The lit disc: white for a full moon, tinted by the state.
-        let face = match orb {
-            CompanionState::Error => "#FF9AAE",
-            CompanionState::Paused | CompanionState::Idle => "#B8C8EA",
-            _ => "#F6F9FF",
-        };
-        if let Some(b) = brush(rt, color(face, 1.0)) {
+        // The Moon, drawn in dots. The phase dims the dots in shadow.
+        if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
             rt.FillEllipse(&disc(cx, cy, r), &b);
-        }
-        // The shadow disc cuts the phase. No shadow means a full moon.
-        if let Some(shift) = moon_shadow(orb) {
-            if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
-                rt.FillEllipse(&disc(cx + r * shift, cy - r * 0.18, r), &b);
+            let shadow = moon_shadow(orb);
+            for &(x, y, v, d) in crate::moon_dots::DOTS {
+                b.SetColor(&dot_color(orb, v, in_shadow(x, y, shadow)));
+                rt.FillEllipse(&disc(cx + r * x, cy + r * y, r * d), &b);
             }
-        } else if let Some(b) = brush(rt, color("#A9C4F5", 0.55)) {
-            // Two small craters.
-            rt.FillEllipse(&disc(cx - r * 0.30, cy - r * 0.22, r * 0.20), &b);
-            rt.FillEllipse(&disc(cx + r * 0.28, cy + r * 0.30, r * 0.14), &b);
+        }
+        // A thin outline in the state color.
+        if let Some(b) = brush(rt, rgb_color(frame.color, 0.75)) {
+            rt.DrawEllipse(&disc(cx, cy, r + 0.8), &b, 1.0, None);
+        }
+    }
+
+    /// Is this dot behind the shadow disc? Coordinates are in moon radii.
+    fn in_shadow(x: f32, y: f32, shift: Option<f32>) -> bool {
+        shift.is_some_and(|s| (x - s).hypot(y + 0.18) < 1.0)
+    }
+
+    /// Sea dots are deep blue, highland dots near white. Error turns them rose.
+    fn dot_color(state: CompanionState, v: f32, shadowed: bool) -> D2D1_COLOR_F {
+        let (dark, mid, light) = match state {
+            CompanionState::Error => (0xA8_3A_58, 0xFF_7A_95, 0xFF_E4_EA),
+            _ => (0x2F_62_BE, 0x6F_A8_FF, 0xF6_F9_FF),
+        };
+        let (from, to, t) = if v < 0.55 {
+            (dark, mid, v / 0.55)
+        } else {
+            (mid, light, (v - 0.55) / 0.45)
+        };
+        let mix = |shift: u32| {
+            let (a, b) = ((from >> shift) & 0xFF, (to >> shift) & 0xFF);
+            (a as f32 + (b as f32 - a as f32) * t) / 255.0
+        };
+        D2D1_COLOR_F {
+            r: mix(16),
+            g: mix(8),
+            b: mix(0),
+            a: if shadowed { 0.16 } else { 1.0 },
         }
     }
 
@@ -1542,6 +1564,29 @@ mod win {
     const _: i32 = CW_USEDEFAULT;
     const _: Option<HBRUSH> = None;
     const _: Option<PlMutex<()>> = None;
+
+    #[cfg(test)]
+    mod moon_tests {
+        use super::*;
+
+        fn lit(state: CompanionState) -> usize {
+            let shift = moon_shadow(state);
+            crate::moon_dots::DOTS
+                .iter()
+                .filter(|(x, y, ..)| !in_shadow(*x, *y, shift))
+                .count()
+        }
+
+        #[test]
+        fn phases_light_a_different_part_of_the_dot_moon() {
+            let full = crate::moon_dots::DOTS.len();
+            assert_eq!(lit(CompanionState::Listening), full);
+            let rest = lit(CompanionState::Idle);
+            let thinking = lit(CompanionState::Thinking);
+            let working = lit(CompanionState::Working);
+            assert!(rest > 0 && rest < thinking && thinking < working && working < full);
+        }
+    }
 }
 
 #[cfg(windows)]

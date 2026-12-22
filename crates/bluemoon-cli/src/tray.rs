@@ -177,7 +177,8 @@ mod win {
     use bluemoon_mcp::DesktopControl;
     use bluemoon_overlay::{CompanionState, Overlay};
     use std::cell::RefCell;
-    use windows::core::{w, HSTRING};
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::HINSTANCE;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -188,11 +189,12 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HMENU, HWND_MESSAGE,
-        IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
-        WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu,
+        TranslateMessage, HICON, HMENU, HWND_MESSAGE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
+        MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CYSMICON,
+        TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+        WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
     };
 
     const WM_BLUEMOON_TRAY: u32 = WM_APP + 1;
@@ -464,6 +466,29 @@ mod win {
         dst[n] = 0;
     }
 
+    /// The Blue Moon icon built into this program (resource 1, see build.rs), at the
+    /// tray's own size, so Windows does not shrink a large icon and blur the dots.
+    // 1 is the resource number (MAKEINTRESOURCE), not an address: a "dangling" u16 pointer would be 2.
+    #[allow(clippy::manual_dangling_ptr)]
+    fn app_icon() -> HICON {
+        unsafe {
+            GetModuleHandleW(None)
+                .and_then(|module| {
+                    LoadImageW(
+                        HINSTANCE(module.0),
+                        PCWSTR(1 as *const u16),
+                        IMAGE_ICON,
+                        GetSystemMetrics(SM_CXSMICON),
+                        GetSystemMetrics(SM_CYSMICON),
+                        LR_DEFAULTCOLOR,
+                    )
+                })
+                .map(|handle| HICON(handle.0))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default()
+        }
+    }
+
     pub fn run_tray_win(opts: TrayOptions, cfg: BlueMoonConfig) -> i32 {
         let addr: std::net::SocketAddr = match opts.bind.parse() {
             Ok(a) => a,
@@ -592,7 +617,7 @@ mod win {
                 uID: TRAY_ICON_ID,
                 uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 uCallbackMessage: WM_BLUEMOON_TRAY,
-                hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+                hIcon: app_icon(),
                 ..Default::default()
             };
             write_tip(&mut nid.szTip, "Blue Moon - Voice & Screen Agent");
