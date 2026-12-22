@@ -74,6 +74,20 @@ impl DriveBackend {
                     _ => None,
                 })
                 .collect();
+            // A whole shortcut goes in one call, so no other key comes between.
+            let keys: Vec<INPUT> = rest
+                .iter()
+                .map_while(|o| match o {
+                    InputOp::KeyDown { key } => key_event(key, false).ok(),
+                    InputOp::KeyUp { key } => key_event(key, true).ok(),
+                    _ => None,
+                })
+                .collect();
+            if keys.len() > 1 {
+                send(&keys)?;
+                rest = &rest[keys.len()..];
+                continue;
+            }
             let count = text.chars().count();
             // Keys arrive in order and leave the clipboard alone. Notepad is the
             // exception: see `needs_paste`.
@@ -214,6 +228,10 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 fn send_key(name: &str, up: bool) -> Result<(), String> {
+    send(&[key_event(name, up)?])
+}
+
+fn key_event(name: &str, up: bool) -> Result<INPUT, String> {
     let vk = crate::keys::vk(name).ok_or_else(|| format!("unknown key {name:?}"))?;
     // SAFETY: MapVirtualKeyW is a pure mapping call.
     let scan = unsafe { MapVirtualKeyW(u32::from(vk.code), MAPVK_VK_TO_VSC) } as u16;
@@ -224,7 +242,7 @@ fn send_key(name: &str, up: bool) -> Result<(), String> {
     if vk.extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    send(&[key_input(VIRTUAL_KEY(vk.code), scan, flags)])
+    Ok(key_input(VIRTUAL_KEY(vk.code), scan, flags))
 }
 
 fn send_unicode(unit: u16) -> Result<(), String> {
@@ -257,11 +275,19 @@ fn paste(text: &str) -> Result<(), String> {
     let clipboard = SystemClipboard;
     let previous = clipboard.get_text().ok();
     clipboard.set_text(&text.replace("\r\n", "\n").replace('\n', "\r\n"))?;
-    send_key("control", false)?;
-    let pressed = send_key("v", false).and_then(|()| send_key("v", true));
-    // Release Ctrl also when V fails, so no key stays down.
-    send_key("control", true)?;
-    pressed?;
+    // One call: Windows puts no other key between these four, so V never
+    // arrives without Ctrl.
+    let chord = [
+        key_event("control", false)?,
+        key_event("v", false)?,
+        key_event("v", true)?,
+        key_event("control", true)?,
+    ];
+    if let Err(e) = send(&chord) {
+        // No key stays down after a part of the chord.
+        let _ = send_key("control", true);
+        return Err(e);
+    }
     std::thread::sleep(PASTE_SETTLE);
     match previous {
         Some(old) => clipboard.set_text(&old),

@@ -562,6 +562,13 @@ fn open_target(target: &str) -> ExecOutcome {
                         break;
                     }
                 }
+                // Windows can keep a new window behind the one in use.
+                let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
+                if now_hwnd == before_hwnd {
+                    if let Some(w) = bluemoon_core::winlist::find_window(target.trim()) {
+                        let _ = bluemoon_core::winlist::activate(w.hwnd);
+                    }
+                }
                 ExecOutcome::Ran {
                     detail: format!("opened {:?}", resolved.as_ref()),
                 }

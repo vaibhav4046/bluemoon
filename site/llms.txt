@@ -1,25 +1,29 @@
 # Blue Moon
 
-Blue Moon is an open-source (MIT) Windows application written in Rust. You speak to your PC. Blue Moon types your words and does your tasks.
+Blue Moon is an open-source (MIT) Windows application written in Rust. You run your PC by voice. It opens, closes, clicks, types and edits.
 
 Repository: https://github.com/vaibhav4046/bluemoon
 
 ## Functions
-- Voice dictation into the field that has the focus, hands-free or hold-to-talk (right Ctrl).
-- Voice commands that start with "Blue Moon".
-- A screen agent that sees the screen, clicks, types, and opens applications.
-- A floating island at the top of the screen with a moon that shows the state.
+- Hands-free control mode: common commands run on the PC with no AI model.
+- Free wording: a fast model selects the command for a sentence that no rule knows.
+- Open and type: "Go type in ChatGPT", "Open Notepad and type buy milk", "Ask ChatGPT ...".
+- Live dictation: words appear while you speak. The sentence is corrected when you stop.
+- Text cursor and editing: "go left three words", "select line", "undo that".
+- Click by name or by number.
+- A screen agent for long tasks.
 - Models: Claude Code sign-in (`claude-code:<model>`), local servers, or API keys.
 - An MCP server, so that other AI applications can control Blue Moon.
 
 ## Safety
-- A rule gate examines each agent command.
-- The safety gate does not examine dictation.
+- "Confirm" is necessary before it closes a window or clicks Send or Delete.
+- Sound that the PC plays cannot give hands-free commands.
+- A rule gate examines each agent command. It does not examine dictation.
 - Press Esc two times to stop all tasks.
 
 ## Limits
-- Windows 10 or 11, x64.
-- No installer release and no code signature.
+- Windows 10 or 11, x64. No code signature.
+- It cannot control administrator windows, the lock screen or permission prompts.
 
 ## Documents
 - README: https://github.com/vaibhav4046/bluemoon#readme

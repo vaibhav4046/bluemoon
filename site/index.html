@@ -3,106 +3,152 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Blue Moon: speak to your Windows PC</title>
-  <meta name="description" content="Blue Moon types your words and does your tasks on Windows. It is open source under the MIT license.">
+  <title>Blue Moon: run your Windows PC by voice</title>
+  <meta name="description" content="Blue Moon opens, clicks, types and edits on Windows while you speak. Open source, MIT license, your own AI models.">
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="dark">
   <link rel="alternate" type="text/plain" href="llms.txt" title="Blue Moon summary for LLMs">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Blue Moon: speak to your Windows PC">
-  <meta property="og:description" content="Blue Moon types your words and does your tasks on Windows.">
+  <meta property="og:title" content="Blue Moon: run your Windows PC by voice">
+  <meta property="og:description" content="It opens, clicks, types and edits while you speak. Open source.">
+  <meta property="og:image" content="https://windfall-nine.vercel.app/og.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip" href="#what">Go to the text</a>
   <header>
-    <img src="assets/logo-dark.svg" alt="Blue Moon" width="210" height="48">
-    <a href="https://github.com/vaibhav4046/bluemoon">GitHub</a>
+    <a class="brand" href="#top"><img src="assets/logo-dark.svg" alt="Blue Moon" width="158" height="36"></a>
+    <nav aria-label="Main">
+      <a href="#speed">Speed</a>
+      <a href="#safety">Safety</a>
+      <a href="https://github.com/vaibhav4046/bluemoon">GitHub</a>
+      <a class="button" href="#install">Install</a>
+    </nav>
   </header>
 
-  <main>
-    <section class="hero">
-      <h1>Speak to your Windows PC.</h1>
-      <p>Blue Moon types your words and does your tasks.</p>
-      <img src="assets/notch.gif" alt="The Blue Moon island grows, shows text, and becomes small again." width="640">
-    </section>
+  <main id="top">
+    <section class="hero" aria-labelledby="title">
+      <canvas id="moon" width="900" height="900" aria-hidden="true"></canvas>
+      <p class="date">Open source for Windows</p>
+      <h1 id="title">Say it.<br>Your PC does it.</h1>
+      <p class="lead">Blue Moon opens, clicks, types and edits while you speak.</p>
 
-    <section>
-      <h2>Video</h2>
-      <video controls preload="metadata" src="assets/bluemoon-demo.mp4">
-        <a href="assets/bluemoon-demo.mp4">Download the video.</a>
-      </video>
-    </section>
-
-    <section>
-      <h2>What it does</h2>
-      <ul>
-        <li><b>Dictation in all applications.</b> Speak, and the text goes into the field that has the focus.</li>
-        <li><b>Hands-free or hold-to-talk.</b> Click one icon to select the mode.</li>
-        <li><b>Commands by voice.</b> Say "Blue Moon," and then the task.</li>
-        <li><b>Screen agent.</b> Blue Moon sees the screen, clicks, types, and opens applications.</li>
-        <li><b>Your models.</b> Use your Claude Code sign-in, a local model, or an API key.</li>
-      </ul>
-    </section>
-
-    <section>
-      <h2>The popover and the controls</h2>
-      <div class="pair">
-        <img src="assets/popover.png" alt="The popover has a moon, three icons, and an input bar." width="300" loading="lazy">
-        <img src="assets/controls.png" alt="The controls have the mode, the model, privacy, and live conversation." width="300" loading="lazy">
+      <div class="stage" role="img" aria-label="Example: a spoken sentence appears in the Blue Moon island, and then the PC does the task.">
+        <div class="island" aria-hidden="true">
+          <span class="dot-moon"></span>
+          <span class="said" id="said"></span>
+          <span class="wave"><i></i><i></i><i></i><i></i></span>
+        </div>
+        <div class="window" aria-hidden="true">
+          <div class="bar"><b id="win-title">Notepad</b><span></span><span></span><span></span></div>
+          <div class="page" id="win-page"></div>
+        </div>
       </div>
+      <button class="quiet" type="button" id="pause" aria-pressed="false">Pause the example</button>
     </section>
 
-    <section>
-      <h2>The island</h2>
-      <p>A small capsule at the top of the screen has a moon. The moon shows what Blue Moon does.</p>
-      <img src="assets/notch-states.png" alt="Four island states: rest, listening, working, and new text." width="640" loading="lazy">
-    </section>
+    <div class="article">
+      <nav class="toc" aria-label="On this page">
+        <a href="#what">What it is</a>
+        <a href="#say">What you can say</a>
+        <a href="#speed">Speed</a>
+        <a href="#safety">Safety</a>
+        <a href="#compare">Compare</a>
+        <a href="#limits">Limits</a>
+        <a href="#install">Install</a>
+      </nav>
 
-    <section>
-      <h2>Dictation</h2>
-      <table>
-        <tr><th scope="col">Say this</th><th scope="col">Blue Moon does this</th></tr>
-        <tr><td>Any sentence</td><td>Types the sentence and removes "um" and "uh"</td></tr>
-        <tr><td>"New line"</td><td>Presses Shift+Enter</td></tr>
-        <tr><td>"Press enter"</td><td>Presses Enter</td></tr>
-        <tr><td>"Scratch that"</td><td>Erases the last sentence</td></tr>
-        <tr><td>"Stop listening"</td><td>Sleeps</td></tr>
-        <tr><td>"Start listening"</td><td>Wakes</td></tr>
-        <tr><td>"Blue Moon, open Notepad"</td><td>Does the task through the safety gate</td></tr>
-        <tr><td>"Blue Moon, stop"</td><td>Stops the task</td></tr>
-      </table>
-      <p class="caution"><b>Caution:</b> Hands-free mode types all the speech that the microphone hears. Use hold-to-talk mode in a noisy room.</p>
-    </section>
+      <article>
+        <section id="what">
+          <p class="big">Blue Moon turns speech into work on your Windows PC. You do not press a key first. You do not learn fixed phrases.</p>
+          <p>Common commands run on your PC with no AI model. Other wording goes to a fast model that selects the command. Long tasks go to an agent that sees the screen.</p>
+          <p>Your speech stays on this PC. The model that you select gets the text of a request, and the screen when a task needs it.</p>
+          <figure>
+            <video controls preload="metadata" src="assets/bluemoon-demo.mp4" aria-label="Blue Moon demo video"></video>
+            <figcaption>The island and its states.</figcaption>
+          </figure>
+        </section>
 
-    <section>
-      <h2>Safety</h2>
-      <ul>
-        <li>A rule gate examines each agent command before Blue Moon does it.</li>
-        <li>Blue Moon asks you before it sends, deletes, or pays.</li>
-        <li>Blue Moon does not read password fields.</li>
-        <li>Press Esc two times to stop all tasks.</li>
-        <li>The safety gate does not examine dictation.</li>
-      </ul>
-    </section>
+        <section id="say">
+          <h2>What you can say</h2>
+          <p>Hands-free mode starts in control mode. Speak normally.</p>
+          <dl class="says">
+            <div><dt>Open and close</dt><dd>"Launch Notepad"</dd><dd>"Go to YouTube"</dd><dd>"Close this window"</dd></div>
+            <div><dt>Type</dt><dd>"Go type in ChatGPT"</dd><dd>"Open Notepad and type buy milk"</dd><dd>"Dictation mode"</dd></div>
+            <div><dt>Move and edit</dt><dd>"Go left three words"</dd><dd>"Select line"</dd><dd>"Undo that"</dd></div>
+            <div><dt>Click</dt><dd>"Click Save"</dd><dd>"Show numbers", then "Click 5"</dd><dd>"Scroll down"</dd></div>
+            <div><dt>Your own words</dt><dd>"It is a bit too loud"</dd><dd>"Make the text bigger"</dd><dd>"I would like another tab"</dd></div>
+            <div><dt>Ask</dt><dd>"Ask ChatGPT what is Rust"</dd><dd>"Search for train times"</dd><dd>"Blue Moon, stop"</dd></div>
+          </dl>
+        </section>
 
-    <section>
-      <h2>Install</h2>
-      <p>You need Windows 10 or 11 (x64), the stable Rust MSVC toolchain, and LLVM.</p>
-      <div class="cmd"><pre>git clone https://github.com/vaibhav4046/bluemoon.git
-cd bluemoon
-cargo build --release --locked</pre><button type="button" data-copy>Copy</button></div>
-      <p>Download the speech model (153 MB):</p>
-      <div class="cmd"><pre>.\target\release\bluemoon.exe speech-model install sherpa:whisper-base.en</pre><button type="button" data-copy>Copy</button></div>
-      <p>Start Blue Moon:</p>
-      <div class="cmd"><pre>.\target\release\bluemoon.exe start</pre><button type="button" data-copy>Copy</button></div>
-    </section>
+        <section id="speed">
+          <h2>Words appear while you speak</h2>
+          <p>In dictation mode, Blue Moon types a word when two looks at the sound agree on it. When you stop, it corrects the sentence.</p>
+          <table>
+            <tr><th scope="row">First word on the screen</th><td>1.3 s</td></tr>
+            <tr><th scope="row">Text behind your voice after that</th><td>0.4 to 1.0 s</td></tr>
+            <tr><th scope="row">Your own words to a command</th><td>0.6 to 1.2 s</td></tr>
+            <tr><th scope="row">Speech to text after a short sentence</th><td>135 to 290 ms</td></tr>
+          </table>
+          <p class="note">We measured these values on one Windows 11 PC with a synthetic voice. The first two use the standard speech model in Notepad.</p>
+        </section>
+
+        <section id="safety">
+          <h2>You stay in control</h2>
+          <ul>
+            <li>Blue Moon asks for "confirm" before it closes a window or clicks Send or Delete.</li>
+            <li>A video or a call cannot give commands. Blue Moon knows when your PC plays sound.</li>
+            <li>When you name an application, it types only after that window is in front.</li>
+            <li>It does not read password fields.</li>
+            <li>Press Esc two times, or say "Blue Moon, stop", to stop all tasks.</li>
+          </ul>
+        </section>
+
+        <section id="compare">
+          <h2>Blue Moon and Skydive</h2>
+          <p>OpenAI Skydive sends live video and sound to one large model. That makes it strong at long visual tasks. Blue Moon does common work on your PC, and it is yours to change.</p>
+          <div class="scroll">
+            <table class="compare">
+              <thead><tr><td></td><th scope="col">Blue Moon</th><th scope="col">OpenAI Skydive</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Source code</th><td>Open, MIT</td><td>Closed</td></tr>
+                <tr><th scope="row">Price</th><td>Free. You pay for hosted models.</td><td>A paid ChatGPT plan</td></tr>
+                <tr><th scope="row">Models</th><td>Claude, Gemini, local, and more</td><td>OpenAI</td></tr>
+                <tr><th scope="row">Your voice</th><td>Becomes text on your PC</td><td>Goes to OpenAI as sound</td></tr>
+                <tr><th scope="row">Common commands offline</th><td>Yes</td><td>No. It uses a hosted model.</td></tr>
+                <tr><th scope="row">Live video to the model</th><td>No</td><td>Yes</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">Skydive data: <a href="https://openai.com/index/meet-skydive/">OpenAI, December 2026</a>. We did not measure the two programs against each other.</p>
+        </section>
+
+        <section id="limits">
+          <h2>Limits</h2>
+          <ul>
+            <li>Windows does not let normal programs control administrator windows, the lock screen or permission prompts.</li>
+            <li>Blue Moon does not sign in for you.</li>
+            <li>The standard speech model knows English only. Other models know more languages.</li>
+            <li>The program has no code signature, so Windows can show a warning.</li>
+          </ul>
+        </section>
+
+        <section id="install">
+          <h2>Install</h2>
+          <p>Use Windows 10 or 11 (x64). Open PowerShell and run this line:</p>
+          <div class="cmd"><pre tabindex="0">irm https://raw.githubusercontent.com/vaibhav4046/bluemoon/master/install.ps1 | iex</pre><button type="button" data-copy>Copy</button></div>
+          <p>Then open "Blue Moon" from the Start menu and say "open Notepad". The <a href="https://github.com/vaibhav4046/bluemoon/blob/master/install.ps1">installer</a> examines the SHA-256 value of the program. It needs no administrator rights.</p>
+        </section>
+      </article>
+    </div>
   </main>
 
   <footer>
-    <p>MIT license. The program has no code signature, so Windows can show a warning.</p>
-    <p>This project has no connection with OpenAI, Anthropic, or the Freefall maintainers.</p>
+    <p>MIT license. Blue Moon has no connection with OpenAI, Anthropic, or the Freefall maintainers.</p>
+    <p><a href="https://github.com/vaibhav4046/bluemoon">GitHub</a> <a href="https://github.com/vaibhav4046/bluemoon/releases">Releases</a> <a href="llms.txt">llms.txt</a></p>
   </footer>
-  <script src="main.js"></script>
+  <script src="main.js" defer></script>
 </body>
 </html>
