@@ -109,7 +109,7 @@ video { display: block; width: 100%; height: auto; border-radius: 14px; border: 
 
 .says { margin: 28px 0 0; }
 .says div { display: grid; grid-template-columns: 150px 1fr; column-gap: 20px; padding: 16px 0; border-top: 1px solid var(--line); }
-.says dt { grid-row: span 3; font-weight: 600; }
+.says dt { grid-row: 1 / span 3; font-weight: 600; }
 .says dd { margin: 0; grid-column: 2; color: var(--text-2); }
 
 table { width: 100%; border-collapse: collapse; margin: 24px 0; }

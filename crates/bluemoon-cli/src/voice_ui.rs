@@ -3,16 +3,24 @@
 //! No model call. The names come from Windows UI Automation, so a command
 //! takes only the time to read the window.
 
+use crate::words::key;
 use bluemoon_safety::scorer::HeuristicScorer;
 use bluemoon_uia::UiaElement;
 
 /// What the words ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiCommand {
-    Click { target: String, kind: Kind },
+    Click {
+        target: String,
+        kind: Kind,
+    },
     ShowNumbers,
     HideNumbers,
     Confirm,
+    /// Mark a control. Do not press it.
+    Show {
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,15 +28,6 @@ pub enum Kind {
     Single,
     Double,
     Right,
-}
-
-/// Lowercase words only.
-fn key(text: &str) -> String {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Read one spoken command. A bare "click" stays the click at the pointer.
@@ -39,6 +38,23 @@ pub fn parse(spoken: &str) -> Option<UiCommand> {
         "hide numbers" => return Some(UiCommand::HideNumbers),
         "confirm" => return Some(UiCommand::Confirm),
         _ => {}
+    }
+    let asked = [
+        "where is the ",
+        "where is ",
+        "wheres the ",
+        "wheres ",
+        "point to the ",
+        "point to ",
+    ]
+    .iter()
+    .find_map(|p| words.strip_prefix(p));
+    if let Some(rest) = asked {
+        let rest = rest.strip_suffix(" button").unwrap_or(rest);
+        // A long question is for the agent.
+        return (!rest.is_empty() && rest.split(' ').count() <= 4).then(|| UiCommand::Show {
+            target: rest.to_string(),
+        });
     }
     let (kind, rest) = [
         ("double click ", Kind::Double),
@@ -139,6 +155,10 @@ mod win {
     /// How long "confirm" is valid.
     const CONFIRM_WINDOW: Duration = Duration::from_secs(10);
 
+    fn not_here(target: &str) -> String {
+        format!("I do not see \"{target}\" in this window")
+    }
+
     fn front_is(hwnd: isize) -> bool {
         bluemoon_core::winlist::foreground().is_some_and(|w| w.hwnd == hwnd)
     }
@@ -189,7 +209,7 @@ mod win {
                 Kind::Right => format!("click {:.0} {:.0} right", at.x, at.y),
             };
             let command = bluemoon_core::dsl::parse_command(&line).map_err(|e| format!("{e}"))?;
-            crate::flow::send(&command)
+            crate::session::send(&command)
         }
 
         /// Do one command. The result is a short text for the island.
@@ -236,6 +256,24 @@ mod win {
                     self.shown = Some((hwnd, elements));
                     Ok(format!("{count} numbers. Say click and a number."))
                 }
+                UiCommand::Show { target } => {
+                    let (_, elements) = self.read()?;
+                    let element =
+                        best_match(&target, &elements).ok_or_else(|| not_here(&target))?;
+                    if let Some(ov) = overlay {
+                        let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
+                        let mut rect = element.rect;
+                        rect.x -= origin.x + 6;
+                        rect.y -= origin.y + 6;
+                        rect.width += 12;
+                        rect.height += 12;
+                        ov.set_ink(vec![InkItem::Highlight {
+                            rect,
+                            color: "#6FA8FF".into(),
+                        }]);
+                    }
+                    Ok(format!("{} is here", element.name))
+                }
                 UiCommand::Click { target, kind } => {
                     // A number means the numbers on screen, in the same window.
                     let shown = self.shown.take();
@@ -250,7 +288,7 @@ mod win {
                         ov.clear();
                     }
                     let element = best_match(&target, &elements)
-                        .ok_or_else(|| format!("No control named {target}"))?
+                        .ok_or_else(|| not_here(&target))?
                         .clone();
                     if needs_confirm(&element) {
                         let text = format!("Say confirm to click {}", element.name);
@@ -330,6 +368,17 @@ mod tests {
         assert_eq!(parse("Show numbers."), Some(UiCommand::ShowNumbers));
         assert_eq!(parse("click"), None);
         assert_eq!(parse("the click was loud"), None);
+    }
+
+    #[test]
+    fn where_is_marks_and_does_not_press() {
+        for said in ["Where is the Save button?", "Where's save", "point to Save"] {
+            let want = UiCommand::Show {
+                target: "save".into(),
+            };
+            assert_eq!(parse(said), Some(want), "{said}");
+        }
+        assert_eq!(parse("where is the best place to eat tonight"), None);
     }
 
     #[test]

@@ -2,15 +2,7 @@
 //!
 //! No model call: the words become key presses at once.
 
-/// Lowercase words only.
-fn key(text: &str) -> String {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
+use crate::words::key;
 /// "3", "three" and "3 times" all mean three. At most 50.
 fn count(words: &[&str]) -> Option<usize> {
     const NAMES: [&str; 10] = [

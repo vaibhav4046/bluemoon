@@ -1,0 +1,556 @@
+//! What one spoken sentence means. Words only: nothing here acts on the PC.
+
+use crate::words::key;
+
+/// Words that send an utterance to the agent.
+const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
+/// What to do with one transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Type(String),
+    Press(&'static str),
+    Command(String),
+    Undo,
+    Stop,
+    Sleep,
+    Wake,
+    /// Command mode on or off: every sentence is a command, or it is text.
+    Control(bool),
+    Ignore,
+}
+
+/// The text after the wake words, with its original spelling.
+pub fn after_wake(text: &str) -> Option<String> {
+    let k = key(text);
+    let wake = WAKE
+        .iter()
+        .find(|w| k == **w || k.starts_with(&format!("{w} ")))?;
+    // Skip the same number of words in the original text.
+    let skip = wake.split(' ').count();
+    let rest: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .skip(skip)
+        .collect();
+    Some(rest.join(" ").trim_end_matches(['.', '!', '?']).to_string())
+}
+
+/// Remove hesitation sounds.
+pub fn polish(text: &str) -> String {
+    const FILLERS: &[&str] = &["um", "uh", "uhm", "umm", "erm", "hmm"];
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| !FILLERS.contains(&key(w).as_str()))
+        .collect();
+    let mut out = words.join(" ");
+    if let Some(first) = out.chars().next() {
+        if text.starts_with(char::is_uppercase) {
+            out.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+        }
+    }
+    out
+}
+
+/// Words that start a command which needs no model.
+const INSTANT: &[&str] = &[
+    "scroll",
+    "open",
+    "switch to",
+    "close",
+    "next tab",
+    "previous tab",
+    "zoom",
+    "press",
+    "type",
+    "go back",
+    "pause",
+    "play",
+    "next track",
+    "previous track",
+    "maximize",
+    "minimize",
+    "set a timer",
+];
+
+/// True when command mode can run this without a model. Other speech is
+/// ignored there, so a video in the room cannot start a task.
+fn is_instant(words: &str) -> bool {
+    crate::voice_ui::parse(words).is_some()
+        || crate::compose::parse(words).is_some()
+        || crate::edit::keys(words).is_some()
+        || close_target(words).is_some()
+        || crate::captions::parse(words).is_some()
+        || file_ask(words).is_some()
+        || is_guide(words)
+        || is_shortcut(words)
+        || words == "click"
+        || INSTANT
+            .iter()
+            .any(|p| words == *p || words.starts_with(&format!("{p} ")))
+}
+
+/// A question about how to do something. The agent shows it and presses nothing.
+pub fn is_guide(words: &str) -> bool {
+    [
+        "show me how to ",
+        "teach me how to ",
+        "teach me to ",
+        "how do i ",
+        "guide me ",
+    ]
+    .iter()
+    .any(|p| words.starts_with(p))
+}
+
+/// Phrases that need no model and no frame: tabs, zoom, volume, media, windows.
+fn is_shortcut(words: &str) -> bool {
+    let ctx = bluemoon_core::instant::InstantCtx {
+        frame: None,
+        pointer: None,
+        platform: "windows",
+    };
+    let mut state = bluemoon_core::instant::InstantState::default();
+    bluemoon_core::instant::match_instant(words, &ctx, &mut state, 0).is_some() || at_pointer(words)
+}
+
+/// Commands that a video may give without harm: at worst it pauses itself. The
+/// user needs them exactly while something plays.
+pub fn is_safe_over_sound(words: &str) -> bool {
+    if words.starts_with("volume ") || crate::captions::parse(words).is_some() {
+        return true;
+    }
+    [
+        "pause",
+        "pause it",
+        "pause the video",
+        "pause the music",
+        "pause music",
+        "play",
+        "play it",
+        "play the video",
+        "play music",
+        "resume",
+        "unpause",
+        "stop the video",
+        "stop the music",
+        "mute",
+        "unmute",
+        "louder",
+        "quieter",
+        "next track",
+        "previous track",
+        "next song",
+    ]
+    .contains(&words)
+}
+
+/// The microphone also hears the video, so the user's words can come after
+/// other words: "... and then we add salt. Blue Moon, pause."
+pub fn last_words_for_us(text: &str) -> Option<String> {
+    let said = key(text);
+    let (at, wake) = WAKE
+        .iter()
+        .filter_map(|w| said.rfind(&format!("{w} ")).map(|at| (at, *w)))
+        .max()?;
+    let rest = said[at + wake.len()..].trim();
+    is_safe_over_sound(rest).then(|| rest.to_string())
+}
+
+/// "new folder called Invoices" and "rename this to Invoices", in Explorer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileAsk {
+    NewFolder(Option<String>),
+    Rename(String),
+}
+
+pub fn file_ask(task: &str) -> Option<FileAsk> {
+    let words: Vec<&str> = task.split_whitespace().collect();
+    let after = |phrase: &str| {
+        let n = phrase.split(' ').count();
+        (words.len() >= n && key(&words[..n].join(" ")) == phrase).then(|| {
+            // These characters are not permitted in a file name.
+            words[n..]
+                .join(" ")
+                .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "")
+                .trim_end_matches(['.', '!'])
+                .to_string()
+        })
+    };
+    for start in [
+        "new folder",
+        "make a new folder",
+        "make a folder",
+        "create a folder",
+        "create a new folder",
+    ] {
+        for named in [" called", " named", ""] {
+            if let Some(name) = after(&format!("{start}{named}")) {
+                let extra = named.is_empty() && !name.is_empty();
+                return (!extra).then(|| FileAsk::NewFolder(Some(name).filter(|n| !n.is_empty())));
+            }
+        }
+    }
+    [
+        "rename this to",
+        "rename it to",
+        "rename this file to",
+        "rename this folder to",
+    ]
+    .iter()
+    .find_map(|p| after(p))
+    .filter(|name| !name.is_empty())
+    .map(FileAsk::Rename)
+}
+
+/// Scrolls and clicks that need a place on the screen, but no model.
+pub fn at_pointer(words: &str) -> bool {
+    [
+        "scroll",
+        "again",
+        "keep going",
+        "keep scrolling",
+        "a little more",
+        "a bit more",
+        "click",
+        "click here",
+        "double click",
+        "right click",
+    ]
+    .iter()
+    .any(|p| words == *p || (*p == "scroll" && words.starts_with("scroll ")))
+}
+
+/// "open Chrome and Notepad": each application, if all of them are names.
+pub fn open_many(task: &str) -> Option<Vec<String>> {
+    const VERBS: &[&str] = &[
+        "add",
+        "ask",
+        "click",
+        "close",
+        "copy",
+        "find",
+        "go",
+        "make",
+        "play",
+        "press",
+        "read",
+        "say",
+        "search",
+        "select",
+        "send",
+        "show",
+        "start",
+        "tell",
+        "then",
+        "turn",
+        "type",
+        "write",
+        "calculate",
+        "create",
+        "delete",
+        "look",
+        "watch",
+        "check",
+        "put",
+        "set",
+    ];
+    let said = key(task);
+    let names: Vec<String> = said
+        .strip_prefix("open ")?
+        .split(" and ")
+        .map(|n| n.trim_start_matches("open ").trim().to_string())
+        .collect();
+    let all_names = names.iter().all(|n| {
+        let first = n.split(' ').next().unwrap_or("");
+        !n.is_empty() && n.split(' ').count() <= 2 && !VERBS.contains(&first)
+    });
+    ((2..=4).contains(&names.len()) && all_names).then_some(names)
+}
+
+/// The window that "close ..." names. Empty means the window in front.
+/// "close tab" is a key press, not a window.
+pub fn close_target(words: &str) -> Option<String> {
+    let said = key(words);
+    let rest = said.strip_prefix("close ")?;
+    if rest.ends_with("tab") {
+        return None;
+    }
+    let rest = rest.strip_prefix("the ").unwrap_or(rest);
+    let rest = rest.strip_suffix(" window").unwrap_or(rest);
+    let rest = rest.strip_suffix(" app").unwrap_or(rest);
+    if ["window", "this", "it", "this window", "that"].contains(&rest) {
+        return Some(String::new());
+    }
+    (rest.split(' ').count() <= 3).then(|| rest.to_string())
+}
+
+/// Decide what one transcript means. `awake` is false after "stop listening".
+pub fn route(text: &str, awake: bool) -> Action {
+    route_in(text, awake, false)
+}
+
+/// The same, with command mode when `control` is true.
+pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
+    let command = after_wake(text);
+    let k = command.as_deref().map(key).unwrap_or_else(|| key(text));
+    if !awake {
+        let wakes = k == "start listening" || (command.is_some() && k == "wake up");
+        return if wakes { Action::Wake } else { Action::Ignore };
+    }
+    match k.as_str() {
+        "stop listening" => return Action::Sleep,
+        "new line" => return Action::Press("shift+enter"),
+        "press enter" => return Action::Press("enter"),
+        "scratch that" => return Action::Undo,
+        "control mode" | "command mode" => return Action::Control(true),
+        "dictation mode" => return Action::Control(false),
+        _ => {}
+    }
+    if let Some(rest) = command {
+        return match k.as_str() {
+            "" => Action::Ignore,
+            "sleep" | "go to sleep" => Action::Sleep,
+            "stop" | "cancel" => Action::Stop,
+            _ => Action::Command(crate::edit::plain(&rest)),
+        };
+    }
+    let clean = polish(text);
+    if control {
+        let said = crate::edit::plain(clean.trim_end_matches(['.', '!', '?']));
+        return if is_instant(&key(&said)) {
+            Action::Command(said)
+        } else {
+            Action::Ignore
+        };
+    }
+    // A whole sentence that moves the cursor or edits is not text.
+    if crate::edit::keys(&clean).is_some() {
+        return Action::Command(clean.trim_end_matches(['.', '!', '?']).to_string());
+    }
+    if key(&clean).is_empty() {
+        return Action::Ignore;
+    }
+    Action::Type(clean)
+}
+
+/// The application to open while the command is still being spoken. The word
+/// after the name ("and", "then") shows that the name is complete. Only "open"
+/// runs early, because it is easy to undo. All other words wait for the pause.
+pub fn early_open(partial: &str) -> Option<String> {
+    let command = key(&after_wake(partial)?);
+    // The space lets a last word "and" or "then" count.
+    let rest = format!("{} ", command.strip_prefix("open ")?);
+    let name = [" and ", " then "]
+        .iter()
+        .filter_map(|word| rest.find(word))
+        .min()
+        .map(|end| &rest[..end])?;
+    let words = name.split(' ').count();
+    (words <= 3).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_speech_is_typed_without_fillers() {
+        assert_eq!(
+            route("Um, send the uh report today.", true),
+            Action::Type("Send the report today.".into())
+        );
+        assert_eq!(route("um", true), Action::Ignore);
+        assert_eq!(route("...", true), Action::Ignore);
+    }
+
+    #[test]
+    fn command_mode_performs_a_compound_sentence() {
+        assert_eq!(
+            route_in("Go type in ChatGPT.", true, true),
+            Action::Command("Go type in ChatGPT".into())
+        );
+        assert_eq!(
+            route_in("Ask ChatGPT what is Rust?", true, true),
+            Action::Command("Ask ChatGPT what is Rust".into())
+        );
+        assert_eq!(route_in("I like ChatGPT.", true, true), Action::Ignore);
+    }
+
+    #[test]
+    fn command_mode_takes_shortcuts_editing_and_free_wording() {
+        for said in [
+            "Copy.",
+            "New tab",
+            "Mute",
+            "volume up",
+            "refresh",
+            "Undo",
+            "select all",
+            "go left three times",
+            "Close Notepad",
+            "close window",
+        ] {
+            assert!(
+                matches!(route_in(said, true, true), Action::Command(_)),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            route_in("Can you please launch Notepad.", true, true),
+            Action::Command("open Notepad".into())
+        );
+        // In dictation, an editing sentence edits. Other words are text.
+        assert!(matches!(route("Delete word.", true), Action::Command(_)));
+        assert!(matches!(
+            route("Delete the file today", true),
+            Action::Type(_)
+        ));
+    }
+
+    /// Ordinary requests that must not wait for a model. The first five come
+    /// from the everyday set of Freefall (MIT).
+    #[test]
+    fn everyday_requests_need_no_model() {
+        for said in [
+            "press 7",
+            "scroll down",
+            "open safari and mail",
+            "next tab",
+            "type hello world",
+            "scroll up two pages",
+            "again",
+            "click",
+            "go back",
+            "open downloads",
+            "switch to Chrome",
+            "zoom in",
+        ] {
+            let action = route_in(said, true, true);
+            assert!(matches!(action, Action::Command(_)), "{said}");
+            let words = key(said);
+            let local = is_shortcut(&words)
+                || crate::edit::keys(&words).is_some()
+                || crate::compose::parse(&words).is_some()
+                || open_many(&words).is_some();
+            assert!(local, "{said} goes to a model");
+        }
+        assert_eq!(open_many("open calculator and add 2 and 2"), None);
+        assert_eq!(open_many("open youtube and play music"), None);
+    }
+
+    #[test]
+    fn a_playing_video_leaves_only_harmless_commands() {
+        for said in ["pause", "volume down", "stop captions", "mute"] {
+            assert!(is_safe_over_sound(said), "{said}");
+        }
+        for said in [
+            "press enter",
+            "close window",
+            "open notepad",
+            "confirm",
+            "click send",
+        ] {
+            assert!(!is_safe_over_sound(said), "{said}");
+        }
+        assert_eq!(
+            last_words_for_us("And then we add the salt. Blue Moon, pause."),
+            Some("pause".into())
+        );
+        assert_eq!(last_words_for_us("Blue Moon, open Notepad."), None);
+        assert_eq!(last_words_for_us("we pause here"), None);
+    }
+
+    #[test]
+    fn folder_phrases_keep_the_spelling() {
+        assert_eq!(
+            file_ask("Make a new folder called Tax 2026."),
+            Some(FileAsk::NewFolder(Some("Tax 2026".into())))
+        );
+        assert_eq!(file_ask("new folder"), Some(FileAsk::NewFolder(None)));
+        assert_eq!(
+            file_ask("rename this to Final Report"),
+            Some(FileAsk::Rename("Final Report".into()))
+        );
+        assert_eq!(file_ask("new folder is a good idea"), None);
+    }
+
+    #[test]
+    fn close_names_a_window_but_never_a_tab() {
+        assert_eq!(
+            close_target("close the Notepad window"),
+            Some("notepad".into())
+        );
+        assert_eq!(close_target("close this"), Some(String::new()));
+        assert_eq!(close_target("close tab"), None);
+        assert_eq!(close_target("closing time"), None);
+    }
+
+    #[test]
+    fn wake_words_make_a_command() {
+        assert_eq!(
+            route("Hey, Blue Moon, open Notepad.", true),
+            Action::Command("open Notepad".into())
+        );
+        assert_eq!(route("Bluemoon stop", true), Action::Stop);
+        assert_eq!(route("Blue moon.", true), Action::Ignore);
+        // The words in the middle of a sentence stay dictation.
+        assert!(matches!(route("We saw a blue moon", true), Action::Type(_)));
+    }
+
+    #[test]
+    fn editing_phrases_must_be_the_whole_utterance() {
+        assert_eq!(route("New line.", true), Action::Press("shift+enter"));
+        assert_eq!(route("Press enter", true), Action::Press("enter"));
+        assert_eq!(route("Scratch that.", true), Action::Undo);
+        assert!(matches!(
+            route("a new line of shoes", true),
+            Action::Type(_)
+        ));
+    }
+
+    #[test]
+    fn only_a_complete_app_name_opens_early() {
+        assert_eq!(
+            early_open("Blue moon, open Notepad and write"),
+            Some("notepad".into())
+        );
+        assert_eq!(
+            early_open("Blue Moon open Visual Studio Code then"),
+            Some("visual studio code".into())
+        );
+        // The name is possibly not complete yet.
+        assert_eq!(early_open("Blue moon, open Note"), None);
+        // Dictation never opens anything.
+        assert_eq!(early_open("open Notepad and write"), None);
+        assert_eq!(early_open("Blue moon, delete it and close"), None);
+    }
+
+    #[test]
+    fn command_mode_needs_no_wake_words_and_ignores_talk() {
+        assert_eq!(route("Control mode.", true), Action::Control(true));
+        assert_eq!(
+            route_in("Click Save.", true, true),
+            Action::Command("Click Save".into())
+        );
+        assert_eq!(
+            route_in("scroll down", true, true),
+            Action::Command("scroll down".into())
+        );
+        assert_eq!(route_in("and then he said no", true, true), Action::Ignore);
+        assert_eq!(
+            route_in("dictation mode", true, true),
+            Action::Control(false)
+        );
+        // In dictation mode the same words are text.
+        assert!(matches!(route("Click Save.", true), Action::Type(_)));
+    }
+
+    #[test]
+    fn asleep_ignores_all_but_the_wake_phrase() {
+        assert_eq!(route("Stop listening.", true), Action::Sleep);
+        assert_eq!(route("delete everything", false), Action::Ignore);
+        assert_eq!(route("Blue Moon, open cmd", false), Action::Ignore);
+        assert_eq!(route("Start listening", false), Action::Wake);
+        assert_eq!(route("Blue Moon, wake up", false), Action::Wake);
+    }
+}

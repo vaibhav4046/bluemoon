@@ -139,6 +139,12 @@ You do not need the mouse. These commands use no model.
 | "Go left three words", "Go to end" | Moves the text cursor |
 | "Select line", "Delete word", "Undo" | Edits the text |
 | "New tab", "Mute", "Volume up", "Copy" | Does the shortcut |
+| "Where is Save?" | Marks the control. It does not press it. |
+| "Show me how to sort files by date" | Explains and marks the place. It does not press it. |
+| "Start captions", "Stop captions" | Shows the words of the sound that the PC plays |
+| "Translate this to Hindi" | Shows the sound as text in that language |
+| "New folder called Taxes", "Rename this to Report" | Works in File Explorer |
+| "Forget that" | Removes the last learned wording |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
 
 In dictation mode, say "Blue Moon" before these commands. To listen from the start, run `bluemoon start --voice`.
@@ -149,7 +155,32 @@ Blue Moon pastes the text, and then it puts your previous clipboard text back. I
 
 ## Safety from played sound
 
-A video or a call cannot give commands. While this PC plays sound, hands-free commands do nothing. Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
+A video or a call cannot give commands. While this PC plays sound, only "pause", "play", "mute", "volume up", "volume down", the track commands and the caption commands work hands-free. If the video also speaks, say "Blue Moon, pause". Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
+
+## The same result with different models
+
+Blue Moon does most of the work, so a small model is enough for commands:
+
+1. Rules on your PC do the common commands. They use no model.
+2. For other wording, a model selects one command from a fixed list. It cannot send or confirm.
+3. A reply that is not in the list gets one more try.
+4. If the model needs more than 0.9 s, the first model in `fallback_models` also starts. The first good answer wins.
+5. A wording that worked is saved in `%APPDATA%\bluemoon\phrases.json`. The next time it needs no model.
+
+We gave 22 new sentences to 8 models on 22 December 2026:
+
+| Model | Correct | Median time |
+|---|---|---|
+| gemini-3.8-flash | 22 of 22 | 2.2 s |
+| glm-5.3-flash | 22 of 22 | 1.4 s |
+| gemini-3.5-flash-lite | 21 of 22 | 0.7 s |
+| gpt-6-luna | 21 of 22 | 0.7 s |
+| deepseek-v4.1-flash | 21 of 22 | 1.6 s |
+| gpt-5.4-nano | 20 of 22 | 0.5 s |
+| claude-haiku-5-5 | 19 of 22 | 0.6 s |
+| qwen3.8-flash | 18 of 22 | 3.3 s |
+
+This is a test of single commands. Long tasks in the screen agent still depend on the model.
 
 ## Record of commands
 
