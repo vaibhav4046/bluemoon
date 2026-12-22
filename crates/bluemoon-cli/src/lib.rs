@@ -1,0 +1,13 @@
+//! Blue Moon CLI library: the brain loop, prompt builder, executor, doctor and
+//! bench, exposed so integration tests and the binary share one implementation.
+
+pub mod bench;
+pub mod brain;
+pub mod desktop;
+pub mod doctor;
+pub mod executor;
+pub mod flow;
+pub mod prompt;
+pub mod resolve;
+pub mod start;
+pub mod tray;

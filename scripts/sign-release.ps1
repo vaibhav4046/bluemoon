@@ -1,9 +1,9 @@
 # Signs release artifacts with Authenticode when a certificate is configured.
 #
-#   $env:WINDFALL_SIGN_CERT = '<thumbprint>'          # certificate in the user store
+#   $env:BLUEMOON_SIGN_CERT = '<thumbprint>'          # certificate in the user store
 #   # or
-#   $env:WINDFALL_SIGN_PFX = 'C:\path\to\cert.pfx'
-#   $env:WINDFALL_SIGN_PASSWORD = '<password>'
+#   $env:BLUEMOON_SIGN_PFX = 'C:\path\to\cert.pfx'
+#   $env:BLUEMOON_SIGN_PASSWORD = '<password>'
 #
 # Uses signtool.exe from the Windows SDK when it is installed, and falls back
 # to PowerShell's Set-AuthenticodeSignature for a certificate in the store.
@@ -16,13 +16,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$cert = $env:WINDFALL_SIGN_CERT
-$pfx = $env:WINDFALL_SIGN_PFX
-$pfxPassword = $env:WINDFALL_SIGN_PASSWORD
+$cert = $env:BLUEMOON_SIGN_CERT
+$pfx = $env:BLUEMOON_SIGN_PFX
+$pfxPassword = $env:BLUEMOON_SIGN_PASSWORD
 
 if (-not $cert -and -not $pfx) {
     Write-Host '==> Not signing: no certificate configured.'
-    Write-Host '    Set WINDFALL_SIGN_CERT (thumbprint) or WINDFALL_SIGN_PFX (+ WINDFALL_SIGN_PASSWORD) to sign.'
+    Write-Host '    Set BLUEMOON_SIGN_CERT (thumbprint) or BLUEMOON_SIGN_PFX (+ BLUEMOON_SIGN_PASSWORD) to sign.'
     exit 0
 }
 

@@ -1,0 +1,85 @@
+# Blue Moon configuration - every model role is bring-your-own-model (100% Freefall parity + native Windows).
+# Docs: README.md. Check this file with `bluemoon doctor`.
+
+[model]
+# The vision model that plans. Any `provider:model`:
+#   openrouter:anthropic/claude-sonnet-4.6   openai:gpt-4o (Responses API)
+#   anthropic:claude-sonnet-4-6              gemini:gemini-2.5-flash
+#   gemini-computer-use:gemini-2.5-flash     chatgpt: (uses your signed-in Codex CLI)
+#   ollama:qwen2.5-vl                        lmstudio:qwen2.5-vl-7b
+#   llama-cpp:qwen2.5-vl-7b                  vllm:qwen2.5-vl
+planner = "ollama:qwen2.5-vl"
+# Bounded decision model (`local`, `openai:<model>`, `structured:<provider:model>`, or `<provider:model>`).
+decider = "local"
+# Speech to text: `native` (offline Windows SAPI), `whisper-local` (127.0.0.1 server),
+# `openai:gpt-4o-mini-transcribe`, `groq:whisper-large-v3`, `gemini:gemini-2.5-flash`, `deepseek:asr`, or empty.
+stt = "native"
+# Realtime multimodal model for Live mode: `gemini-live:gemini-2.5-flash`,
+# `openai-realtime:gpt-4o-realtime-preview`, or `qwen-live:qwen3.8-omni-flash-realtime`.
+live = ""
+# Visual element grounder for Live `@"target"` when Windows UIA misses (`gemini-computer-use:...` or any vision model).
+grounder = ""
+# Sub-frame Dexter pointer lane (`""` | `"dexter"` | `"dexter:ws://127.0.0.1:8766/ws"`).
+pointer = ""
+dexter_url = ""
+dexter_allow_cleartext = false
+# Codex CLI path for `chatgpt:` / `codex:` plan mode (empty = auto-discover trusted install).
+codex_bin = ""
+codex_effort = "low"
+# Pixel coordinates convention: `auto` | `pixels` | `norm1000`.
+coordinate_space = "auto"
+# Disable reasoning on Ollama VLMs by default so command lines stream fast (`true`, `false`, or ["model", ...]).
+ollama_think = false
+# Tried in order when the planner fails.
+fallback_models = []
+# dual (planner + decider), single (one model for everything - best on a
+# 6 GB VRAM laptop), hybrid-local (local first, cloud on escalation).
+routing = "dual"
+timeout_s = 120
+max_tokens = 1024
+
+# Provider endpoints. Built-ins exist for openai, anthropic, gemini,
+# openrouter, groq, deepseek, xai, azure-openai, ollama, lmstudio, vllm,
+# llama-cpp and custom; anything here overrides them.
+[providers.openrouter]
+kind = "openai-compatible"
+base_url = "https://openrouter.ai/api/v1"
+key_env = "OPENROUTER_API_KEY"
+
+[providers.ollama]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:11434/v1"
+key_env = ""
+
+# A 6 GB VRAM local preset: one model does everything.
+# [model]
+# planner = "llama-cpp:qwen2.5-vl-7b"
+# decider = "local"
+# routing = "single"
+# max_tokens = 512
+
+[safety]
+confirm_risky = true
+block_destructive = true
+risk_timeout_ms = 1200
+
+[capture]
+max_edge = 1280
+jpeg_quality = 75
+change_threshold = 0.02
+heartbeat_ms = 2000
+# Never capture these apps' windows (exe names).
+exclude_apps = ["keepassxc.exe", "1password.exe", "bitwarden.exe"]
+
+[voice]
+input = "push-to-talk"
+push_to_talk = "rightctrl"
+language = ""
+vad_threshold = 0.012
+
+[server]
+bind = "127.0.0.1:8765"
+token = ""
+
+[trace]
+dir = ""

@@ -1,0 +1,55 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Blue Moon"
+    Manufacturer="Blue Moon contributors"
+    Version="0.1.0.0"
+    Language="1033"
+    UpgradeCode="9f4a8a4b-6c2d-4c8f-9d93-2c9d7e0b6a11"
+    Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Blue Moon is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Blue Moon">
+        <Component Id="BlueMoonExe" Guid="b7e2f8a1-3e84-49d0-8c34-61e9d1e2b3c4">
+          <File Id="BlueMoonBinary" Source="target\release\bluemoon.exe" KeyPath="yes" />
+          <Environment
+            Id="PathEntry"
+            Name="PATH"
+            Value="[INSTALLFOLDER]"
+            Permanent="no"
+            Part="last"
+            Action="set"
+            System="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Blue Moon">
+        <Component Id="StartMenuShortcut" Guid="d3c8e7f2-5b12-4c9a-9a1e-88f4c1a2d901">
+          <Shortcut
+            Id="BlueMoonTrayShortcut"
+            Name="Blue Moon"
+            Description="Start the Blue Moon system tray daemon and local dashboard"
+            Target="[INSTALLFOLDER]bluemoon.exe"
+            Arguments="tray"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+          <RegistryValue
+            Root="HKLM"
+            Key="Software\Blue Moon\Installed"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Blue Moon" Level="1">
+      <ComponentRef Id="BlueMoonExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

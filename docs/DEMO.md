@@ -1,18 +1,15 @@
-# 20-second demo script
+# Demo
 
-Screen recording, 16:9, no talking head: the desktop and a terminal.
+The current video is [assets/bluemoon-demo.mp4](../assets/bluemoon-demo.mp4).
 
-| t | On screen | Do | Say (optional VO) |
-|---|---|---|---|
-| 0 s | Desktop with Notepad open | Type in the terminal: `windfall run "open notepad and type a haiku" --provider ollama:qwen2.5-vl` | "One binary. Your model. Your Windows desktop." |
-| 3 s | Windfall prints `bound to notepad.exe` and the plan lines stream in | Let the lines appear one by one: `click 400 300`, `type "..."` | "It plans in command lines - and each line runs the moment it's written." |
-| 8 s | Notepad receives the text while the cursor stays where it is | Wiggle the real mouse in another window to prove it never moved | "Background mode: it works inside the app while your pointer stays yours." |
-| 12 s | Terminal: `windfall mcp` | | "Every capability is also an MCP tool, so Claude, Codex or Cursor can drive it." |
-| 15 s | `windfall bench` table | | "Native Rust: capture, UIA trees and safety checks measured in milliseconds." |
-| 18 s | Logo over a dark frame | | "Windfall. Bring your own model. Own your desktop." |
+## Live demo
 
-Beats that must be visible: the streamed command lines, the pointer staying
-put while the app changes, and the bench table with real numbers.
+1. Start Blue Moon with `bluemoon.exe start`.
+2. Open Notepad.
+3. Click the key icon.
+4. Hold the right Ctrl key and say a sentence.
+5. Release the key. The text appears in Notepad.
+6. Hold the key and say "Blue Moon, open Calculator."
+7. Show the island while the task runs.
 
-Do not show: typed text in logs (it is redacted on purpose), any password
-field, or numbers from another machine.
+Do not show a password field or a key.

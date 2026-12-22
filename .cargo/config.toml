@@ -1,6 +1,6 @@
 # Project-wide build settings.
 #
-# sherpa-onnx is linked statically (see crates/windfall-voice/Cargo.toml), and
+# sherpa-onnx is linked statically (see crates/bluemoon-voice/Cargo.toml), and
 # its prebuilt ONNX Runtime / espeak-ng archives were compiled against the
 # static MSVC CRT. Rust uses the dynamic CRT, so the linker otherwise emits
 # LNK4098 and the process would carry two C runtimes. Excluding LIBCMT makes

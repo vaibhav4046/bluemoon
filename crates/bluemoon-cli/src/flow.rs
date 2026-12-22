@@ -1,0 +1,541 @@
+//! Voice flow: dictation into any app, hands-free or hold-to-talk.
+//!
+//! Plain speech goes into the focused field. Speech that starts with the wake
+//! words goes to the agent, through the same safety gate as typed tasks.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bluemoon_core::config::BlueMoonConfig;
+use bluemoon_core::dsl::Command;
+use bluemoon_mcp::DesktopControl;
+use bluemoon_overlay::{CompanionState, Overlay};
+use bluemoon_voice::{EnergyVad, LocalOnnxStt, MicCapture, SttProvider, VadEvent};
+
+/// Words that send an utterance to the agent.
+const WAKE: &[&str] = &["hey blue moon", "blue moon", "bluemoon"];
+/// Silence that ends an utterance. A short value makes text appear sooner.
+const HANGOVER_MS: f64 = 400.0;
+/// New audio needed before the next look at an unfinished sentence.
+const PARTIAL_EVERY_S: f64 = 0.6;
+/// Audio shorter than this is a click or a cough.
+const MIN_UTTERANCE_S: f64 = 0.35;
+
+/// What to do with one transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Type(String),
+    Press(&'static str),
+    Command(String),
+    Undo,
+    Stop,
+    Sleep,
+    Wake,
+    Ignore,
+}
+
+/// Lowercase words only, so punctuation from the recognizer does not matter.
+fn key(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The text after the wake words, with its original spelling.
+fn after_wake(text: &str) -> Option<String> {
+    let k = key(text);
+    let wake = WAKE
+        .iter()
+        .find(|w| k == **w || k.starts_with(&format!("{w} ")))?;
+    // Skip the same number of words in the original text.
+    let skip = wake.split(' ').count();
+    let rest: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .skip(skip)
+        .collect();
+    Some(rest.join(" ").trim_end_matches(['.', '!', '?']).to_string())
+}
+
+/// Remove hesitation sounds.
+pub fn polish(text: &str) -> String {
+    const FILLERS: &[&str] = &["um", "uh", "uhm", "umm", "erm", "hmm"];
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| !FILLERS.contains(&key(w).as_str()))
+        .collect();
+    let mut out = words.join(" ");
+    if let Some(first) = out.chars().next() {
+        if text.starts_with(char::is_uppercase) {
+            out.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+        }
+    }
+    out
+}
+
+/// Decide what one transcript means. `awake` is false after "stop listening".
+pub fn route(text: &str, awake: bool) -> Action {
+    let command = after_wake(text);
+    let k = command.as_deref().map(key).unwrap_or_else(|| key(text));
+    if !awake {
+        let wakes = k == "start listening" || (command.is_some() && k == "wake up");
+        return if wakes { Action::Wake } else { Action::Ignore };
+    }
+    match k.as_str() {
+        "stop listening" => return Action::Sleep,
+        "new line" => return Action::Press("shift+enter"),
+        "press enter" => return Action::Press("enter"),
+        "scratch that" => return Action::Undo,
+        _ => {}
+    }
+    if let Some(rest) = command {
+        return match k.as_str() {
+            "" => Action::Ignore,
+            "sleep" | "go to sleep" => Action::Sleep,
+            "stop" | "cancel" => Action::Stop,
+            _ => Action::Command(rest),
+        };
+    }
+    let clean = polish(text);
+    if key(&clean).is_empty() {
+        return Action::Ignore;
+    }
+    Action::Type(clean)
+}
+
+/// The application to open while the command is still being spoken. The word
+/// after the name ("and", "then") shows that the name is complete. Only "open"
+/// runs early, because it is easy to undo. All other words wait for the pause.
+pub fn early_open(partial: &str) -> Option<String> {
+    let command = key(&after_wake(partial)?);
+    // The space lets a last word "and" or "then" count.
+    let rest = format!("{} ", command.strip_prefix("open ")?);
+    let name = [" and ", " then "]
+        .iter()
+        .filter_map(|word| rest.find(word))
+        .min()
+        .map(|end| &rest[..end])?;
+    let words = name.split(' ').count();
+    (words <= 3).then(|| name.to_string())
+}
+
+/// Audio for the worker: a sentence in progress, or a finished one.
+enum Heard {
+    Partial(Vec<i16>),
+    Final(Vec<i16>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FlowOptions {
+    /// Record only while Right Ctrl is down.
+    pub hold: bool,
+    /// Print the text. Do not type it or run commands.
+    pub dry_run: bool,
+    pub overlay: bool,
+}
+
+/// The speech engine. Dictation uses the on-device model first: it is fast and
+/// no audio leaves the PC. Else the configured engine, else Windows speech.
+fn speech(cfg: &BlueMoonConfig) -> Result<Box<dyn SttProvider>, String> {
+    if LocalOnnxStt::available() {
+        let lang = Some(cfg.voice.language.as_str()).filter(|s| !s.is_empty());
+        return Ok(Box::new(LocalOnnxStt::from_spec(None, lang)?));
+    }
+    let spec = match cfg.model.stt.trim() {
+        "" | "local" => "native",
+        other => other,
+    };
+    bluemoon_voice::resolve_stt(spec, cfg).map_err(|e| e.to_string())
+}
+
+/// The keys to hold, from `voice.push_to_talk`. Right Ctrl if it names none.
+fn hold_keys(setting: &str) -> Vec<u16> {
+    const RIGHT_CTRL: u16 = 0xA3;
+    let setting = setting.trim().to_ascii_lowercase();
+    // "ctrl+space" was the old default and nothing read it.
+    if setting.is_empty() || setting == "ctrl+space" {
+        return vec![RIGHT_CTRL];
+    }
+    let keys: Option<Vec<u16>> = setting
+        .split('+')
+        .map(|name| match name.trim() {
+            "rightctrl" | "rctrl" => Some(RIGHT_CTRL),
+            "rightalt" | "ralt" => Some(0xA5),
+            "rightshift" | "rshift" => Some(0xA1),
+            other => bluemoon_input::keys::vk(other).map(|k| k.code),
+        })
+        .collect();
+    keys.unwrap_or_else(|| vec![RIGHT_CTRL])
+}
+
+#[cfg(windows)]
+fn hold_key_down(keys: &[u16]) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // SAFETY: reads the key state, no preconditions.
+    keys.iter()
+        .all(|k| unsafe { GetAsyncKeyState(i32::from(*k)) } < 0)
+}
+
+#[cfg(not(windows))]
+fn hold_key_down(_: &[u16]) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn send(command: &Command) -> Result<(), String> {
+    use bluemoon_input::backend::DriveBackend;
+    let backend = DriveBackend::new(bluemoon_input::bezier::CursorProfile::default());
+    let ops = backend.plan_command(command).map_err(|e| format!("{e}"))?;
+    backend.execute(&ops)
+}
+
+#[cfg(not(windows))]
+fn send(_: &Command) -> Result<(), String> {
+    Err("typing needs Windows".into())
+}
+
+fn press(chord: &str) -> Command {
+    Command::Press {
+        keys: chord.split('+').map(str::to_string).collect(),
+    }
+}
+
+/// State that the worker keeps between utterances.
+struct Session {
+    awake: bool,
+    last_typed: usize,
+}
+
+impl Session {
+    fn apply(
+        &mut self,
+        action: Action,
+        desktop: &dyn DesktopControl,
+        dry_run: bool,
+    ) -> Result<(), String> {
+        match &action {
+            Action::Sleep => self.awake = false,
+            Action::Wake => self.awake = true,
+            _ => {}
+        }
+        if dry_run {
+            return Ok(());
+        }
+        match action {
+            Action::Type(text) => {
+                let text = format!("{text} ");
+                self.last_typed = text.chars().count();
+                send(&Command::Type { text })
+            }
+            Action::Press(chord) => {
+                // "Scratch that" erases only the sentence just typed.
+                self.last_typed = 0;
+                send(&press(chord))
+            }
+            Action::Undo => {
+                for _ in 0..std::mem::take(&mut self.last_typed) {
+                    send(&press("backspace"))?;
+                }
+                Ok(())
+            }
+            Action::Command(task) => {
+                self.last_typed = 0;
+                // While a task runs, the words change that task.
+                if desktop.steer(&task).is_ok() {
+                    return Ok(());
+                }
+                desktop.run_task(&task, None, None).map(|_| ())
+            }
+            Action::Stop => desktop.stop(),
+            Action::Sleep | Action::Wake | Action::Ignore => Ok(()),
+        }
+    }
+}
+
+/// Run from the terminal until the process stops.
+pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
+    let desktop = Arc::new(crate::desktop::LocalDesktop::new(cfg.clone()));
+    if !opts.dry_run {
+        let _ = desktop.set_mode("drive");
+    }
+    let overlay = if opts.overlay {
+        Overlay::start().ok().map(Arc::new)
+    } else {
+        None
+    };
+    desktop.set_overlay(overlay.clone());
+    let never = AtomicBool::new(false);
+    let report = |ready: Result<(), String>| {
+        if let Err(e) = ready {
+            eprintln!("{e}");
+        }
+    };
+    match listen(opts, &cfg, desktop, overlay, &never, report) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
+/// Listen until `stop` is set. `ready` gets the result of the start one time.
+pub fn listen(
+    opts: FlowOptions,
+    cfg: &BlueMoonConfig,
+    desktop: Arc<dyn DesktopControl>,
+    overlay: Option<Arc<Overlay>>,
+    stop: &AtomicBool,
+    ready: impl FnOnce(Result<(), String>),
+) -> Result<(), String> {
+    let started = speech(cfg).and_then(|stt| {
+        let mic = MicCapture::start().map_err(|e| format!("microphone: {e}"))?;
+        Ok((stt, mic))
+    });
+    let (stt, mic) = match started {
+        Ok(pair) => pair,
+        Err(e) => {
+            ready(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    ready(Ok(()));
+    let rate = mic.rate();
+    let show = move |ov: &Option<Arc<Overlay>>, state, text: &str| {
+        if let Some(ov) = ov {
+            ov.set_pill(state, text);
+        }
+    };
+
+    // Transcription runs on its own thread so the microphone never waits.
+    let (tx, rx) = mpsc::channel::<Heard>();
+    // True while the worker looks at partial audio, so partials never queue up.
+    let busy = Arc::new(AtomicBool::new(false));
+    let worker_busy = busy.clone();
+    let worker_overlay = overlay.clone();
+    let engine = stt.name().to_string();
+    let dry_run = opts.dry_run;
+    // Set when dictation stops, so queued speech is not typed afterwards.
+    let closed = Arc::new(AtomicBool::new(false));
+    let worker_closed = closed.clone();
+    let worker = std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(r) => r,
+            Err(e) => return eprintln!("runtime: {e}"),
+        };
+        let mut session = Session {
+            awake: true,
+            last_typed: 0,
+        };
+        let mut opened: Option<String> = None;
+        for heard in rx {
+            let (utterance, last) = match heard {
+                Heard::Partial(u) => (u, false),
+                Heard::Final(u) => (u, true),
+            };
+            let started = Instant::now();
+            let text = match runtime.block_on(stt.transcribe(&utterance, rate)) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("speech-to-text: {e}");
+                    worker_busy.store(false, Ordering::SeqCst);
+                    continue;
+                }
+            };
+            if worker_closed.load(Ordering::SeqCst) {
+                break;
+            }
+            if !last {
+                if session.awake {
+                    show(&worker_overlay, CompanionState::Listening, text.trim());
+                    if let Some(app) = early_open(&text).filter(|a| opened.as_ref() != Some(a)) {
+                        println!(
+                            "{:>5} ms  early: open {app:?}",
+                            started.elapsed().as_millis()
+                        );
+                        if !dry_run {
+                            let line = format!("open {app:?}");
+                            if let Err(e) = desktop.act(&[line]) {
+                                eprintln!("{e}");
+                            }
+                        }
+                        opened = Some(app);
+                    }
+                }
+                worker_busy.store(false, Ordering::SeqCst);
+                continue;
+            }
+            opened = None;
+            let action = route(&text, session.awake);
+            println!("{:>5} ms  {action:?}", started.elapsed().as_millis());
+            if let Err(e) = session.apply(action, desktop.as_ref(), dry_run) {
+                eprintln!("{e}");
+            }
+            let (state, label) = if session.awake {
+                (CompanionState::Listening, "")
+            } else {
+                (CompanionState::Paused, "")
+            };
+            show(&worker_overlay, state, label);
+        }
+    });
+
+    println!(
+        "{} ({engine}). Say \"Blue Moon, ...\" for a command. Press Ctrl+C to stop.",
+        if opts.hold {
+            "Hold Right Ctrl and speak"
+        } else {
+            "Hands-free: speak"
+        }
+    );
+    show(&overlay, CompanionState::Listening, "");
+
+    let mut vad = EnergyVad::new(rate).with_hangover_ms(HANGOVER_MS);
+    let mut held: Vec<i16> = Vec::new();
+    let keys = hold_keys(&cfg.voice.push_to_talk);
+    let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
+    let partial_step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
+    let mut seen = 0usize;
+    while !stop.load(Ordering::SeqCst) {
+        let mut so_far: Option<Vec<i16>> = None;
+        let chunk = mic.next_chunk(Duration::from_millis(100));
+        let utterance = if opts.hold {
+            if hold_key_down(&keys) {
+                held.extend(chunk.unwrap_or_default());
+                if held.len() >= seen + partial_step {
+                    so_far = Some(held.clone());
+                }
+                None
+            } else {
+                Some(std::mem::take(&mut held))
+            }
+        } else {
+            match chunk.map(|c| vad.push(&c)) {
+                Some(VadEvent::End(u)) => Some(u),
+                Some(VadEvent::Speech(u)) => {
+                    if u.len() >= seen + partial_step {
+                        so_far = Some(u);
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(u) = so_far {
+            seen = u.len();
+            if !busy.swap(true, Ordering::SeqCst) && tx.send(Heard::Partial(u)).is_err() {
+                return Err("the speech worker stopped".into());
+            }
+        }
+        if utterance.as_ref().is_some_and(|u| !u.is_empty()) {
+            seen = 0;
+        }
+        if let Some(u) = utterance.filter(|u| long_enough(u)) {
+            if tx.send(Heard::Final(u)).is_err() {
+                return Err("the speech worker stopped".into());
+            }
+        }
+    }
+    closed.store(true, Ordering::SeqCst);
+    drop(tx);
+    let _ = worker.join();
+    show(&overlay, CompanionState::Idle, "");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_speech_is_typed_without_fillers() {
+        assert_eq!(
+            route("Um, send the uh report today.", true),
+            Action::Type("Send the report today.".into())
+        );
+        assert_eq!(route("um", true), Action::Ignore);
+        assert_eq!(route("...", true), Action::Ignore);
+    }
+
+    #[test]
+    fn wake_words_make_a_command() {
+        assert_eq!(
+            route("Hey, Blue Moon, open Notepad.", true),
+            Action::Command("open Notepad".into())
+        );
+        assert_eq!(route("Bluemoon stop", true), Action::Stop);
+        assert_eq!(route("Blue moon.", true), Action::Ignore);
+        // The words in the middle of a sentence stay dictation.
+        assert!(matches!(route("We saw a blue moon", true), Action::Type(_)));
+    }
+
+    #[test]
+    fn editing_phrases_must_be_the_whole_utterance() {
+        assert_eq!(route("New line.", true), Action::Press("shift+enter"));
+        assert_eq!(route("Press enter", true), Action::Press("enter"));
+        assert_eq!(route("Scratch that.", true), Action::Undo);
+        assert!(matches!(
+            route("a new line of shoes", true),
+            Action::Type(_)
+        ));
+    }
+
+    #[test]
+    fn only_a_complete_app_name_opens_early() {
+        assert_eq!(
+            early_open("Blue moon, open Notepad and write"),
+            Some("notepad".into())
+        );
+        assert_eq!(
+            early_open("Blue Moon open Visual Studio Code then"),
+            Some("visual studio code".into())
+        );
+        // The name is possibly not complete yet.
+        assert_eq!(early_open("Blue moon, open Note"), None);
+        // Dictation never opens anything.
+        assert_eq!(early_open("open Notepad and write"), None);
+        assert_eq!(early_open("Blue moon, delete it and close"), None);
+    }
+
+    /// A recording in growing pieces, as the listen loop sends it. Needs the
+    /// speech model and `BLUEMOON_TEST_WAV`: `cargo test -- --ignored early_live`.
+    #[tokio::test]
+    #[ignore]
+    async fn early_live() {
+        let path = std::env::var("BLUEMOON_TEST_WAV").unwrap();
+        let (samples, rate) = bluemoon_voice::read_wav(std::path::Path::new(&path)).unwrap();
+        let stt = speech(&BlueMoonConfig::default()).unwrap();
+        let step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
+        let total = samples.len() as f64 / f64::from(rate);
+        let mut end = step;
+        while end < samples.len() {
+            let text = stt.transcribe(&samples[..end], rate).await.unwrap();
+            if let Some(app) = early_open(&text) {
+                let at = end as f64 / f64::from(rate);
+                println!("open {app:?} after {at:.1} s of {total:.1} s: {text:?}");
+                return;
+            }
+            end += step;
+        }
+        panic!("no early open in {total:.1} s");
+    }
+
+    #[test]
+    fn hold_keys_come_from_the_setting() {
+        assert_eq!(hold_keys(""), vec![0xA3]);
+        assert_eq!(hold_keys("ctrl+space"), vec![0xA3]);
+        assert_eq!(hold_keys("rightalt"), vec![0xA5]);
+        assert_eq!(hold_keys("control+space").len(), 2);
+        assert_eq!(hold_keys("nonsense"), vec![0xA3]);
+    }
+
+    #[test]
+    fn asleep_ignores_all_but_the_wake_phrase() {
+        assert_eq!(route("Stop listening.", true), Action::Sleep);
+        assert_eq!(route("delete everything", false), Action::Ignore);
+        assert_eq!(route("Blue Moon, open cmd", false), Action::Ignore);
+        assert_eq!(route("Start listening", false), Action::Wake);
+        assert_eq!(route("Blue Moon, wake up", false), Action::Wake);
+    }
+}

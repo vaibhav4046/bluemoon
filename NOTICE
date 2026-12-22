@@ -1,16 +1,16 @@
-Windfall
-Copyright (c) 2026 Windfall contributors
+Blue Moon
+Copyright (c) 2026 Blue Moon contributors
 
 Clean-room inspiration and architectural concepts
 --------------------------------------------------
-Windfall is a clean-room, Windows-native Rust implementation inspired by
+Blue Moon is a clean-room, Windows-native Rust implementation inspired by
 Freefall, an open-source voice-and-screen computer-use agent:
 
   Freefall - https://github.com/walidboulanouar/freefall
   Copyright Freefall contributors
   Licensed under the MIT License.
 
-Windfall studies Freefall's documented architecture and public behavior
+Blue Moon studies Freefall's documented architecture and public behavior
 (protocol shapes, command grammar, safety rules, execution modes, prompt
 ergonomics) and reimplements them idiomatically for Windows in Rust. No
 Freefall source code is copied verbatim; where a concept or interface
