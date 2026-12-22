@@ -791,7 +791,9 @@ mod tests {
             use std::process::Command;
             let say = "Add-Type -AssemblyName System.Speech; \
                 (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('one two three four five')";
-            let _ = Command::new("powershell").args(["-NoProfile", "-Command", say]).status();
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-Command", say])
+                .status();
         });
         let (mut in_peak, mut out_peak) = (-100.0f64, -100.0f64);
         let started = Instant::now();
