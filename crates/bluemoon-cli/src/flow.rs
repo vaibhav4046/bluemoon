@@ -106,6 +106,7 @@ const INSTANT: &[&str] = &[
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
     crate::voice_ui::parse(words).is_some()
+        || crate::compose::parse(words).is_some()
         || words == "click"
         || INSTANT
             .iter()
@@ -320,7 +321,101 @@ struct Session {
     overlay: Option<Arc<Overlay>>,
 }
 
+/// How long a new window gets to show its name.
+const OPEN_WAIT: Duration = Duration::from_secs(8);
+/// ponytail: a fixed time for the page to give the text box the focus. Read the
+/// focused control from UI Automation if this is too short on a slow PC.
+const SETTLE: Duration = Duration::from_millis(1500);
+
+/// These applications open the last document again. Text must go to a new one.
+/// The second value is how the title of a new document starts.
+/// ponytail: English titles. Add the local words if Windows uses another language.
+const DOCUMENT_APPS: &[(&str, &str)] = &[("notepad", "untitled"), ("word", "document")];
+
+fn is_new_document(title: &str, start: &str) -> bool {
+    title
+        .trim_start_matches('*')
+        .to_lowercase()
+        .starts_with(start)
+}
+
+#[cfg(windows)]
+fn new_document(start: &str) -> Result<(), String> {
+    send(&press("control+n"))?;
+    let started = Instant::now();
+    while !bluemoon_core::winlist::foreground().is_some_and(|w| is_new_document(&w.title, start)) {
+        if started.elapsed() > OPEN_WAIT {
+            return Err("No new document opened. Nothing typed.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn new_document(_: &str) -> Result<(), String> {
+    Err("typing needs Windows".into())
+}
+
+/// True when the window in front has the application's name in its title.
+#[cfg(windows)]
+fn in_front(app: &str) -> bool {
+    let plain = |s: &str| s.to_lowercase().replace(' ', "");
+    bluemoon_core::winlist::foreground().is_some_and(|w| plain(&w.title).contains(&plain(app)))
+}
+
+#[cfg(not(windows))]
+fn in_front(_: &str) -> bool {
+    false
+}
+
 impl Session {
+    /// Open the application, then type. Nothing is typed when the application
+    /// does not come to the front, so text never goes to a wrong window.
+    fn compose(
+        &mut self,
+        ask: crate::compose::Compose,
+        desktop: &dyn DesktopControl,
+    ) -> Result<(), String> {
+        let app = ask.app.as_deref();
+        if let Some(app) = app {
+            self.say(&format!("Opening {app}"));
+            desktop.act(&[format!("open {app:?}")])?;
+            if ask.text.is_some() || ask.dictate {
+                let started = Instant::now();
+                while !in_front(app) {
+                    if started.elapsed() > OPEN_WAIT {
+                        let text = format!("{app} did not open. Nothing typed.");
+                        self.say(&text);
+                        return Err(text);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(SETTLE);
+                if let Some((_, start)) = DOCUMENT_APPS.iter().find(|(a, _)| *a == app) {
+                    new_document(start).inspect_err(|e| self.say(e))?;
+                }
+            }
+        }
+        if let Some(text) = ask.text {
+            self.last_typed = if ask.send { 0 } else { text.chars().count() };
+            send(&Command::Type { text })?;
+            if ask.send {
+                std::thread::sleep(Duration::from_millis(300));
+                if app.is_some_and(|a| !in_front(a)) {
+                    return Err("The window changed. Say press enter.".into());
+                }
+                send(&press("enter"))?;
+            }
+            self.say("Done");
+        }
+        if ask.dictate {
+            self.control.store(false, Ordering::SeqCst);
+            self.say("Dictation mode. Say control mode to stop.");
+        }
+        Ok(())
+    }
+
     /// Show a short text in the island.
     fn say(&self, text: &str) {
         println!("        {text}");
@@ -370,6 +465,9 @@ impl Session {
             }
             Action::Command(task) => {
                 self.last_typed = 0;
+                if let Some(ask) = crate::compose::parse(&task) {
+                    return self.compose(ask, desktop);
+                }
                 #[cfg(windows)]
                 if let Some(command) = crate::voice_ui::parse(&task) {
                     let result = self.ui.run(command, self.overlay.as_deref());
@@ -446,7 +544,8 @@ pub fn listen(
     // True while the worker looks at partial audio, so partials never queue up.
     let busy = Arc::new(AtomicBool::new(false));
     let worker_busy = busy.clone();
-    let control = Arc::new(AtomicBool::new(false));
+    // Hands-free starts in command mode, so no key or click is necessary.
+    let control = Arc::new(AtomicBool::new(!opts.hold));
     let worker_control = control.clone();
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
@@ -511,6 +610,11 @@ pub fn listen(
             if over_audio && needs_a_person(&action) {
                 println!("        ignored: the PC plays sound");
                 session.say("Your PC plays sound. Hold right Ctrl for commands.");
+                continue;
+            }
+            if action == Action::Ignore && session.control.load(Ordering::SeqCst) {
+                // Say why nothing occurred, or the user cannot know.
+                session.say(&format!("Not a command: {}", text.trim()));
                 continue;
             }
             let session_action = action.clone();
@@ -638,6 +742,26 @@ mod tests {
         );
         assert_eq!(route("um", true), Action::Ignore);
         assert_eq!(route("...", true), Action::Ignore);
+    }
+
+    #[test]
+    fn command_mode_performs_a_compound_sentence() {
+        assert_eq!(
+            route_in("Go type in ChatGPT.", true, true),
+            Action::Command("Go type in ChatGPT".into())
+        );
+        assert_eq!(
+            route_in("Ask ChatGPT what is Rust?", true, true),
+            Action::Command("Ask ChatGPT what is Rust".into())
+        );
+        assert_eq!(route_in("I like ChatGPT.", true, true), Action::Ignore);
+    }
+
+    #[test]
+    fn an_old_document_is_not_a_new_one() {
+        assert!(is_new_document("Untitled - Notepad", "untitled"));
+        assert!(is_new_document("*Untitled - Notepad", "untitled"));
+        assert!(!is_new_document("*api keys.txt - Notepad", "untitled"));
     }
 
     #[test]
@@ -847,5 +971,30 @@ mod tests {
         assert_eq!(route("Blue Moon, open cmd", false), Action::Ignore);
         assert_eq!(route("Start listening", false), Action::Wake);
         assert_eq!(route("Blue Moon, wake up", false), Action::Wake);
+    }
+
+    /// Do one spoken command on the real screen. Set `BLUEMOON_SAY`:
+    /// `cargo test -p bluemoon-cli --lib compose_live -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn compose_live() {
+        let spoken = std::env::var("BLUEMOON_SAY").unwrap();
+        let desktop = crate::desktop::LocalDesktop::new(BlueMoonConfig::default());
+        desktop.set_mode("drive").unwrap();
+        let mut session = Session {
+            awake: true,
+            ..Default::default()
+        };
+        session.control.store(true, Ordering::SeqCst);
+        let action = route_in(&spoken, true, true);
+        let started = Instant::now();
+        let result = session.apply(action.clone(), &desktop, false);
+        let front = bluemoon_core::winlist::foreground().map(|w| w.title);
+        println!(
+            "{action:?} -> {result:?} in {} ms, front {front:?}",
+            started.elapsed().as_millis()
+        );
+        result.unwrap();
     }
 }

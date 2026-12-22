@@ -28,7 +28,7 @@ Open PowerShell, and run this command:
 irm https://raw.githubusercontent.com/vaibhav4046/bluemoon/master/install.ps1 | iex
 ```
 
-The [installer](install.ps1) checks the SHA-256 value, gets the speech model, and adds "Blue Moon" to the Start menu. It needs no administrator rights. Then say **"control mode"**.
+The [installer](install.ps1) checks the SHA-256 value, gets the speech model, and adds "Blue Moon" to the Start menu. It needs no administrator rights. Then speak a command, for example **"open Notepad"**.
 
 ## What it does
 
@@ -90,7 +90,7 @@ Start Blue Moon:
 
 ## Dictation
 
-Click the wave icon for hands-free mode. Click the key icon for hold-to-talk mode. In hold-to-talk mode, hold the right Ctrl key while you speak.
+Click the wave icon for hands-free mode. Hands-free mode starts in control mode. Say **"dictation mode"** to type your words. Click the key icon for hold-to-talk mode. In hold-to-talk mode, hold the right Ctrl key while you speak.
 
 You can also start dictation from a terminal:
 
@@ -127,9 +127,13 @@ You do not need the mouse. These commands use no model.
 | "Double click report" or "Right click report" | Does that click |
 | "Scroll down", "Next tab", "Switch to Chrome" | Does that action |
 | "Confirm" | Presses a button that sends, deletes, pays, or has no name. Say it within 10 seconds. |
-| "Dictation mode" | Types your words again |
+| "Dictation mode" | Types your words |
+| "Go type in ChatGPT" | Opens ChatGPT, then types your next sentences |
+| "Go to ChatGPT and type hello" | Opens ChatGPT and types "hello" |
+| "Ask ChatGPT what is Rust" | Types the question and presses Enter |
+| "Open Notepad and type buy milk" | Types in a new document |
 
-Say "Blue Moon" before these commands in dictation mode. To listen from the start, run `bluemoon start --voice`.
+In dictation mode, say "Blue Moon" before these commands. To listen from the start, run `bluemoon start --voice`.
 
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 

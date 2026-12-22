@@ -3,6 +3,7 @@
 
 pub mod bench;
 pub mod brain;
+pub mod compose;
 pub mod desktop;
 pub mod doctor;
 pub mod executor;

@@ -20,6 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 
 use parking_lot::Mutex;
 
@@ -74,8 +75,9 @@ impl DriveBackend {
                 })
                 .collect();
             let count = text.chars().count();
-            // One character is a key press. More than one is pasted.
-            if count > 1 && paste(&text).is_ok() {
+            // Keys arrive in order and leave the clipboard alone. Notepad is the
+            // exception: see `needs_paste`.
+            if count > 1 && needs_paste(&front_class()) && paste(&text).is_ok() {
                 rest = &rest[count..];
             } else {
                 self.execute_one(op)?;
@@ -231,11 +233,25 @@ fn send_unicode(unit: u16) -> Result<(), String> {
     send(&[down, up])
 }
 
+/// Windows 11 Notepad corrupts fast synthetic characters, so it gets a paste.
+/// All other windows get keys. A paste in a busy browser can read the clipboard
+/// after the old text returns, and then the wrong text arrives.
+fn needs_paste(window_class: &str) -> bool {
+    window_class == "Notepad"
+}
+
+/// The class name of the window in front. Empty when there is none.
+fn front_class() -> String {
+    let mut name = [0u16; 64];
+    // SAFETY: the buffer is valid and the call writes at most its length.
+    let len = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) };
+    String::from_utf16_lossy(&name[..usize::try_from(len).unwrap_or(0)])
+}
+
 /// How long the target gets to read the clipboard before the old text returns.
 const PASTE_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Put text in the focused field through the clipboard. Windows 11 Notepad and
-/// some other editors corrupt fast synthetic characters, but paste correctly.
+/// Put text in the focused field through the clipboard.
 /// The previous clipboard text returns afterwards.
 fn paste(text: &str) -> Result<(), String> {
     let clipboard = SystemClipboard;
@@ -268,6 +284,13 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_notepad_gets_a_paste() {
+        assert!(needs_paste("Notepad"));
+        assert!(!needs_paste("Chrome_WidgetWin_1"));
+        assert!(!needs_paste(""));
+    }
 
     #[test]
     fn absolute_normalization_covers_the_span() {
