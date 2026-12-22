@@ -9,6 +9,9 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Blue Moon is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Icon Id="BlueMoonIcon.ico" SourceFile="assets\bluemoon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="BlueMoonIcon.ico" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Blue Moon">
         <Component Id="BlueMoonExe" Guid="b7e2f8a1-3e84-49d0-8c34-61e9d1e2b3c4">

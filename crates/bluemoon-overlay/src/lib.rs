@@ -3,6 +3,8 @@
 
 pub mod flight;
 pub mod ink;
+#[cfg(windows)]
+mod moon_dots;
 pub mod motion;
 pub mod widgets;
 
