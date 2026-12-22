@@ -12,7 +12,7 @@ You need these items:
 - Optional: WiX v4, to make an MSI.
 
 ```powershell
-git clone https://github.com/vaibhav4046/windfall.git bluemoon
+git clone https://github.com/vaibhav4046/bluemoon.git
 cd bluemoon
 cargo build --release --locked
 ```

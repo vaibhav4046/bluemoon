@@ -55,7 +55,7 @@ You need these items:
 Build the program:
 
 ```powershell
-git clone https://github.com/vaibhav4046/windfall.git bluemoon
+git clone https://github.com/vaibhav4046/bluemoon.git
 ```
 
 ```powershell
@@ -181,7 +181,6 @@ The Skydive data comes from [TechCrunch, 14 December 2026](https://techcrunch.co
 - The island appears on the primary monitor only.
 - The program has no code signature, so Windows can show a warning.
 - There is no published release. You can build the installer with `scripts\build-release.ps1`.
-- The program folder changed from `windfall` to `bluemoon`. Store your API keys again with `bluemoon vault set`.
 
 ## Why Rust
 

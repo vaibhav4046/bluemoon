@@ -16,7 +16,7 @@ pub const DDG_URL: &str = "https://html.duckduckgo.com/html/";
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-     Chrome/124.0 Safari/537.36 Blue Moon/0.1 (+https://github.com/vaibhav4046/windfall)";
+     Chrome/124.0 Safari/537.36 Blue Moon/0.1 (+https://github.com/vaibhav4046/bluemoon)";
 
 /// One web result.
 #[derive(Debug, Clone, PartialEq)]

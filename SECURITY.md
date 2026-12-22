@@ -10,7 +10,7 @@ Blue Moon is before version 1.0. Only the latest code on `master` gets security 
 
 Report in private.
 
-1. Open https://github.com/vaibhav4046/windfall/security/advisories/new.
+1. Open https://github.com/vaibhav4046/bluemoon/security/advisories/new.
 2. Give the commit, the Windows version, the steps, and the effect.
 3. Give us time to make a fix before you publish the details.
 

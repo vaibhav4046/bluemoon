@@ -2,7 +2,7 @@
 
 Blue Moon is an open-source (MIT) Windows application written in Rust. You speak to your PC. Blue Moon types your words and does your tasks.
 
-Repository: https://github.com/vaibhav4046/windfall
+Repository: https://github.com/vaibhav4046/bluemoon
 
 ## Functions
 - Voice dictation into the field that has the focus, hands-free or hold-to-talk (right Ctrl).
@@ -22,4 +22,4 @@ Repository: https://github.com/vaibhav4046/windfall
 - No installer release and no code signature.
 
 ## Documents
-- README: https://github.com/vaibhav4046/windfall#readme
+- README: https://github.com/vaibhav4046/bluemoon#readme

@@ -18,7 +18,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/vaibhav4046/windfall"
+repository = "https://github.com/vaibhav4046/bluemoon"
 authors = ["Blue Moon contributors"]
 
 # Development profile: no debuginfo, no incremental - keeps target\ small on
