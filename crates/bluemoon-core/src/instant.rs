@@ -227,7 +227,10 @@ pub fn match_instant(
     // ---- media transport ----
     match t.as_str() {
         "pause" | "pause music" | "pause the music" | "resume music" | "resume the music"
-        | "play music" | "play the music" => return Some(vec!["press playpause".to_string()]),
+        | "play music" | "play the music" | "play" | "resume" | "unpause" | "pause the video"
+        | "pause it" | "play the video" | "stop the video" | "stop the music" => {
+            return Some(vec!["press playpause".to_string()])
+        }
         "next song" | "next track" | "skip song" | "skip track" => {
             return Some(vec!["press nexttrack".to_string()])
         }

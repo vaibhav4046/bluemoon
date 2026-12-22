@@ -52,6 +52,7 @@
         <a href="#what">What it is</a>
         <a href="#say">What you can say</a>
         <a href="#speed">Speed</a>
+        <a href="#models">Models</a>
         <a href="#safety">Safety</a>
         <a href="#compare">Compare</a>
         <a href="#limits">Limits</a>
@@ -78,6 +79,8 @@
             <div><dt>Move and edit</dt><dd>"Go left three words"</dd><dd>"Select line"</dd><dd>"Undo that"</dd></div>
             <div><dt>Click</dt><dd>"Click Save"</dd><dd>"Show numbers", then "Click 5"</dd><dd>"Scroll down"</dd></div>
             <div><dt>Your own words</dt><dd>"It is a bit too loud"</dd><dd>"Make the text bigger"</dd><dd>"I would like another tab"</dd></div>
+            <div><dt>Learn</dt><dd>"Where is Save?"</dd><dd>"Show me how to sort files by date"</dd></div>
+            <div><dt>Watch</dt><dd>"Pause", while a video plays</dd><dd>"Start captions"</dd><dd>"Translate this to Hindi"</dd></div>
             <div><dt>Ask</dt><dd>"Ask ChatGPT what is Rust"</dd><dd>"Search for train times"</dd><dd>"Blue Moon, stop"</dd></div>
           </dl>
         </section>
@@ -94,11 +97,18 @@
           <p class="note">We measured these values on one Windows 11 PC with a synthetic voice. The first two use the standard speech model in Notepad.</p>
         </section>
 
+        <section id="models">
+          <h2>A small model is enough</h2>
+          <p>Blue Moon does the common commands with no model. For other wording, the model only selects from a fixed list. Blue Moon examines the answer, and asks again when it is wrong. A wording that worked needs no model the next time.</p>
+          <p>We gave 22 new sentences to 8 different models. Each model selected 18 to 22 correct commands.</p>
+          <p class="note">Single commands, 22 December 2026. The full table is in the <a href="https://github.com/vaibhav4046/bluemoon#the-same-result-with-different-models">README</a>. Long tasks still depend on the model.</p>
+        </section>
+
         <section id="safety">
           <h2>You stay in control</h2>
           <ul>
             <li>Blue Moon asks for "confirm" before it closes a window or clicks Send or Delete.</li>
-            <li>A video or a call cannot give commands. Blue Moon knows when your PC plays sound.</li>
+            <li>A video or a call can only pause itself or change the volume. Blue Moon knows when your PC plays sound.</li>
             <li>When you name an application, it types only after that window is in front.</li>
             <li>It does not read password fields.</li>
             <li>Press Esc two times, or say "Blue Moon, stop", to stop all tasks.</li>

@@ -48,6 +48,8 @@ struct Model {
     ripple: Option<ClickRipple>,
     bubble: Option<SpeechBubble>,
     stop_flag: Option<Arc<AtomicBool>>,
+    /// One or two lines at the bottom of the primary monitor.
+    caption: String,
     last_pos: Option<(f32, f32)>,
     /// The island stays open until this time after its text changes.
     peek_until: u64,
@@ -83,6 +85,7 @@ impl OverlayShared {
                 ripple: None,
                 bubble: None,
                 stop_flag: None,
+                caption: String::new(),
                 last_pos: None,
                 peek_until: 0,
                 changed_at: 0,
@@ -202,6 +205,17 @@ impl Overlay {
     pub fn clear(&self) {
         self.shared.model.lock().ink.clear();
         self.shared.wake();
+    }
+
+    /// Show a caption at the bottom of the primary monitor. Empty hides it.
+    pub fn set_caption(&self, text: &str) {
+        self.shared.model.lock().caption = text.to_string();
+        self.shared.wake();
+    }
+
+    /// The caption on the screen now.
+    pub fn caption(&self) -> String {
+        self.shared.model.lock().caption.clone()
     }
 
     /// Fly the Drop companion along a quadratic Bézier arc to desktop pixels
@@ -411,6 +425,7 @@ mod win {
         format: Option<IDWriteTextFormat>,
         title: Option<IDWriteTextFormat>,
         center: Option<IDWriteTextFormat>,
+        caption: Option<IDWriteTextFormat>,
     }
 
     thread_local! {
@@ -537,6 +552,11 @@ mod win {
             let format = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
             let title = make_format(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let center = make_format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            let caption = make_format(26.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            // Left, so the first words stay in place while new words arrive.
+            if let Some(c) = &caption {
+                let _ = c.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
             if let Some(c) = &center {
                 let _ = c.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = c.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -548,6 +568,7 @@ mod win {
                     format,
                     title,
                     center,
+                    caption,
                 });
             });
             SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
@@ -789,6 +810,56 @@ mod win {
         rt.CreateSolidColorBrush(&c, None).ok()
     }
 
+    /// A dark box with the caption, above the taskbar of the primary monitor.
+    unsafe fn draw_caption(rt: &ID2D1RenderTarget, state: &RenderState, text: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        const LINE_CHARS: f32 = 62.0;
+        const LINE_H: f32 = 36.0;
+        const MAX_LINES: usize = 3;
+        let left = -GetSystemMetrics(SM_XVIRTUALSCREEN) as f32;
+        let top = -GetSystemMetrics(SM_YVIRTUALSCREEN) as f32;
+        let screen_w = GetSystemMetrics(SM_CXSCREEN) as f32;
+        let screen_h = GetSystemMetrics(SM_CYSCREEN) as f32;
+        // The end of a long text is what the user hears now.
+        let chars: Vec<char> = text.chars().collect();
+        let most = LINE_CHARS as usize * MAX_LINES;
+        let shown: String = chars[chars.len().saturating_sub(most)..].iter().collect();
+        let count = shown.chars().count() as f32;
+        let lines = (count / LINE_CHARS).ceil().max(1.0);
+        let w = (LINE_CHARS * 15.0 + 64.0).min(screen_w - 40.0);
+        let h = lines * LINE_H + 24.0;
+        let x = left + (screen_w - w) * 0.5;
+        let y = top + screen_h - h - 90.0;
+        let rect = D2D1_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let round = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: 16.0,
+            radiusY: 16.0,
+        };
+        if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
+            rt.FillRoundedRectangle(&round, &b);
+        }
+        if let Some(b) = brush(rt, color("#F2F6FF", 1.0)) {
+            draw_text(
+                rt,
+                state.caption.as_ref(),
+                &shown,
+                x + 28.0,
+                y + 8.0,
+                x + w - 28.0,
+                y + h - 8.0,
+                &b,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_text(
         rt: &ID2D1RenderTarget,
@@ -829,49 +900,63 @@ mod win {
             };
             let now = now_ms();
             let animate = animations_enabled();
-            let (ink, orb, pill, modal, flight, ripple, bubble, has_stop) = SHARED.with(|sh| {
-                let shared = sh.borrow();
-                let Some(shared) = shared.as_ref() else {
-                    return (Vec::new(), None, None, None, None, None, None, false);
-                };
-                let mut m = shared.model.lock();
-                // Retire finished flight into a landing click ripple.
-                if let Some(f) = m.flight {
-                    if !animate || f.finished(now) {
-                        m.flight = None;
-                        m.last_pos = Some(f.end);
-                        if animate {
-                            m.ripple = Some(ClickRipple::new(f.end.0, f.end.1, now));
+            let (ink, orb, pill, modal, flight, ripple, bubble, has_stop, caption) =
+                SHARED.with(|sh| {
+                    let shared = sh.borrow();
+                    let Some(shared) = shared.as_ref() else {
+                        return (
+                            Vec::new(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            String::new(),
+                        );
+                    };
+                    let mut m = shared.model.lock();
+                    // Retire finished flight into a landing click ripple.
+                    if let Some(f) = m.flight {
+                        if !animate || f.finished(now) {
+                            m.flight = None;
+                            m.last_pos = Some(f.end);
+                            if animate {
+                                m.ripple = Some(ClickRipple::new(f.end.0, f.end.1, now));
+                            }
                         }
                     }
-                }
-                if m.ripple.is_some_and(|r| r.finished(now)) {
-                    m.ripple = None;
-                }
-                if m.bubble.as_ref().is_some_and(|b| b.expired(now)) {
-                    m.bubble = None;
-                }
-                (
-                    m.ink.clone(),
-                    m.orb,
-                    m.pill.clone().map(|mut p| {
-                        p.peek = now < m.peek_until;
-                        // A long silent step says so, and says how to stop.
-                        if let Some(text) = stall_text(p.state, now.saturating_sub(m.changed_at)) {
-                            p.detail = text;
-                            p.peek = true;
-                        }
-                        p
-                    }),
-                    m.modal
-                        .as_ref()
-                        .map(|p| (p.request.clone(), p.started, p.timeout)),
-                    m.flight,
-                    m.ripple,
-                    m.bubble.clone(),
-                    m.stop_flag.is_some(),
-                )
-            });
+                    if m.ripple.is_some_and(|r| r.finished(now)) {
+                        m.ripple = None;
+                    }
+                    if m.bubble.as_ref().is_some_and(|b| b.expired(now)) {
+                        m.bubble = None;
+                    }
+                    (
+                        m.ink.clone(),
+                        m.orb,
+                        m.pill.clone().map(|mut p| {
+                            p.peek = now < m.peek_until;
+                            // A long silent step says so, and says how to stop.
+                            if let Some(text) =
+                                stall_text(p.state, now.saturating_sub(m.changed_at))
+                            {
+                                p.detail = text;
+                                p.peek = true;
+                            }
+                            p
+                        }),
+                        m.modal
+                            .as_ref()
+                            .map(|p| (p.request.clone(), p.started, p.timeout)),
+                        m.flight,
+                        m.ripple,
+                        m.bubble.clone(),
+                        m.stop_flag.is_some(),
+                        m.caption.clone(),
+                    )
+                });
             // SAFETY: D2D calls on this thread with the target alive.
             use windows::core::Interface;
             let Ok(rt) = state.target.cast::<ID2D1RenderTarget>() else {
@@ -908,6 +993,9 @@ mod win {
                 }));
                 for item in &ink {
                     draw_item(&rt, state, item);
+                }
+                if !caption.is_empty() {
+                    draw_caption(&rt, state, &caption);
                 }
                 if let (Some(f), true) = (flight, animate) {
                     for dot in f.trail(now) {

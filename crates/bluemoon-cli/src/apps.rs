@@ -1,5 +1,6 @@
 //! The installed applications, from the Start menu, and the spoken name.
 
+use crate::words::key;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -44,14 +45,6 @@ fn read() -> Option<Vec<App>> {
 #[cfg(not(windows))]
 fn read() -> Option<Vec<App>> {
     None
-}
-
-fn key(text: &str) -> String {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// How many letters are different. Speech gives "antigravty" or "obsidien".
