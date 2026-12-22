@@ -13,6 +13,8 @@ use std::time::Duration;
 
 /// A slower answer is of no use in a voice loop.
 const LIMIT: Duration = Duration::from_secs(4);
+/// Room for a model that thinks before it answers.
+pub(crate) const ANSWER_TOKENS: u32 = 200;
 /// After this time a second model starts on the same sentence.
 const RIVAL_AFTER: Duration = Duration::from_millis(900);
 
@@ -101,12 +103,15 @@ pub fn read(reply: &str, known: &dyn Fn(&str) -> bool) -> Option<Meaning> {
     (!sends && line.len() <= 200 && known(line)).then(|| Meaning::Command(line.to_string()))
 }
 
-pub(crate) async fn complete(model: &dyn ModelProvider, messages: Vec<Message>) -> Option<String> {
+pub(crate) async fn complete(
+    model: &dyn ModelProvider,
+    messages: Vec<Message>,
+    max_tokens: u32,
+) -> Option<String> {
     let mut stream = model.stream(ChatRequest {
         messages,
         images: Vec::new(),
-        // Room for a model that thinks before it answers.
-        max_tokens: 200,
+        max_tokens,
     });
     let mut text = String::new();
     while let Some(part) = stream.next().await {
@@ -132,7 +137,7 @@ async fn ask(
         message(Role::System, INSTRUCTIONS.into()),
         message(Role::User, sentence.into()),
     ];
-    let first = complete(model, messages.clone()).await?;
+    let first = complete(model, messages.clone(), ANSWER_TOKENS).await?;
     if let Some(meaning) = read(&first, known) {
         return Some(meaning);
     }
@@ -141,7 +146,7 @@ async fn ask(
         Role::User,
         "That is not in the list. Reply with one command from the list, or TASK, or NONE.".into(),
     ));
-    read(&complete(model, messages).await?, known)
+    read(&complete(model, messages, ANSWER_TOKENS).await?, known)
 }
 
 /// Ask the models. `None` on a timeout or when no reply is usable.

@@ -186,6 +186,13 @@ impl Memory {
         }
     }
 
+    /// True for a sentence, routine or lesson that the user taught.
+    pub fn knows(&self, sentence: &str) -> bool {
+        self.data.phrases.contains_key(sentence)
+            || self.routine(sentence).is_some()
+            || teach(sentence).is_some()
+    }
+
     /// The learned command for a sentence.
     pub fn command_for(&mut self, sentence: &str) -> Option<String> {
         let command = self.data.phrases.get(sentence)?.clone();

@@ -56,6 +56,31 @@ pub fn is_open_ended(partial: &str) -> bool {
     (teaches && !has_text) || unfinished
 }
 
+/// True when a sentence can end here: every rule knows it, and the name that it
+/// opens exists. Else the user probably only takes a breath.
+pub fn is_complete(text: &str) -> bool {
+    let last = crate::stream::split(text).last;
+    let known_name = |part: &str| {
+        crate::stream::opens(part).is_none_or(|name| {
+            let (name, _) = crate::apps::want(&name);
+            crate::apps::is_known(name, crate::apps::installed())
+        })
+    };
+    crate::repair::repair(&last).is_some()
+        || is_yes(&key(&last))
+        || (crate::stream::is_command(&last) && known_name(&last))
+}
+
+/// Other writing than Latin. Commands are in English, so this is noise that
+/// the recognizer took for another language.
+pub fn is_other_writing(text: &str) -> bool {
+    let letters = text.chars().filter(|c| c.is_alphabetic());
+    let (all, other) = letters.fold((0, 0), |(all, other), c| {
+        (all + 1, other + usize::from(u32::from(c) > 0x24f))
+    });
+    other * 2 > all
+}
+
 /// Words that start a task that Blue Moon offered.
 pub fn is_yes(words: &str) -> bool {
     [
@@ -85,27 +110,6 @@ pub fn polish(text: &str) -> String {
     out
 }
 
-/// Words that start a command which needs no model.
-const INSTANT: &[&str] = &[
-    "scroll",
-    "open",
-    "switch to",
-    "close",
-    "next tab",
-    "previous tab",
-    "zoom",
-    "press",
-    "type",
-    "go back",
-    "pause",
-    "play",
-    "next track",
-    "previous track",
-    "maximize",
-    "minimize",
-    "set a timer",
-];
-
 /// True when command mode can run this without a model. Other speech is
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
@@ -117,10 +121,11 @@ fn is_instant(words: &str) -> bool {
         || file_ask(words).is_some()
         || is_guide(words)
         || is_shortcut(words)
-        || words == "click"
-        || INSTANT
-            .iter()
-            .any(|p| words == *p || words.starts_with(&format!("{p} ")))
+        || crate::edit::tabs(words).is_some()
+        || open_many(words).is_some()
+        || words
+            .strip_prefix("switch to ")
+            .is_some_and(|app| app.split(' ').count() <= 3)
 }
 
 /// A question about how to do something. The agent shows it and presses nothing.
@@ -247,6 +252,13 @@ pub fn at_pointer(words: &str) -> bool {
         "a bit more",
         "click",
         "click here",
+        "click it",
+        "click that",
+        "press",
+        "press it",
+        "press that",
+        "press here",
+        "press there",
         "double click",
         "right click",
     ]
@@ -306,7 +318,7 @@ pub fn open_many(task: &str) -> Option<Vec<String>> {
 pub fn close_target(words: &str) -> Option<String> {
     let said = key(words);
     let rest = said.strip_prefix("close ")?;
-    if rest.ends_with("tab") {
+    if rest.ends_with("tab") || rest.ends_with("tabs") {
         return None;
     }
     let rest = rest.strip_prefix("the ").unwrap_or(rest);
@@ -367,20 +379,9 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
     Action::Type(clean)
 }
 
-/// The application to open while the command is still being spoken. The word
-/// after the name ("and", "then") shows that the name is complete. Only "open"
-/// runs early, because it is easy to undo. All other words wait for the pause.
-pub fn early_open(partial: &str) -> Option<String> {
-    let command = key(&after_wake(partial)?);
-    // The space lets a last word "and" or "then" count.
-    let rest = format!("{} ", command.strip_prefix("open ")?);
-    let name = [" and ", " then "]
-        .iter()
-        .filter_map(|word| rest.find(word))
-        .min()
-        .map(|end| &rest[..end])?;
-    let words = name.split(' ').count();
-    (words <= 3).then(|| name.to_string())
+/// The words that are for Blue Moon: all in control mode, else after its name.
+pub fn words_for_us(text: &str, control: bool) -> Option<String> {
+    after_wake(text).or_else(|| control.then(|| text.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -520,7 +521,31 @@ mod tests {
         );
         assert_eq!(close_target("close this"), Some(String::new()));
         assert_eq!(close_target("close tab"), None);
+        assert_eq!(close_target("close two tabs"), None);
         assert_eq!(close_target("closing time"), None);
+    }
+
+    /// These are the words of a real user.
+    #[test]
+    fn a_breath_does_not_end_the_sentence() {
+        for said in [
+            "Take my cursor",
+            "To where the plus sign is there, and um",
+            "Go to the chat",
+        ] {
+            assert!(!is_complete(said), "{said}");
+        }
+        for said in [
+            "Open Claude app",
+            "Close three of the tabs",
+            "Take my cursor to where the plus sign is",
+            "Press",
+            "Scroll down",
+        ] {
+            assert!(is_complete(said), "{said}");
+        }
+        assert!(is_other_writing("Я вот трохи урвали."));
+        assert!(!is_other_writing("Open the café menu"));
     }
 
     #[test]
@@ -565,23 +590,6 @@ mod tests {
             route("a new line of shoes", true),
             Action::Type(_)
         ));
-    }
-
-    #[test]
-    fn only_a_complete_app_name_opens_early() {
-        assert_eq!(
-            early_open("Blue moon, open Notepad and write"),
-            Some("notepad".into())
-        );
-        assert_eq!(
-            early_open("Blue Moon open Visual Studio Code then"),
-            Some("visual studio code".into())
-        );
-        // The name is possibly not complete yet.
-        assert_eq!(early_open("Blue moon, open Note"), None);
-        // Dictation never opens anything.
-        assert_eq!(early_open("open Notepad and write"), None);
-        assert_eq!(early_open("Blue moon, delete it and close"), None);
     }
 
     #[test]

@@ -20,6 +20,14 @@ pub fn get_key(provider: &str) -> Result<Option<String>, String> {
     vault_read(provider)
 }
 
+/// Read a key from the vault only: the key that the user pasted.
+pub fn stored_key(provider: &str) -> Option<String> {
+    vault_read(provider)
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty())
+}
+
 /// The environment variable configured to override this provider, if any.
 pub fn key_env_override(provider: &str) -> Option<String> {
     let var = format!(

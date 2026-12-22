@@ -34,9 +34,11 @@ use crate::DesktopControl;
 #[folder = "ui/"]
 struct Ui;
 
-/// The total embedded payload, checked against the size budget by a test.
-pub fn bundle_bytes() -> usize {
+/// The size of the files that match, checked against a budget by a test.
+#[cfg(test)]
+fn bundle_bytes(is_counted: impl Fn(&str) -> bool) -> usize {
     Ui::iter()
+        .filter(|f| is_counted(f))
         .map(|f| Ui::get(&f).map(|c| c.data.len()).unwrap_or(0))
         .sum()
 }
@@ -47,6 +49,31 @@ pub struct DashboardState {
     pub token: String,
     pub runs_dir: PathBuf,
     pub cfg: BlueMoonConfig,
+}
+
+/// Is the address in the browser an address of this PC?
+fn is_local_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The page contains the session token. A website can point its own name at
+/// 127.0.0.1 and read the page, so only the names of this PC get an answer.
+async fn only_this_pc(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .map(|h| h.to_str().unwrap_or_default());
+    if host.is_some_and(|h| !is_local_host(h)) {
+        return (StatusCode::FORBIDDEN, "Open this page from this PC.").into_response();
+    }
+    next.run(request).await
 }
 
 /// Build the dashboard router.
@@ -63,6 +90,13 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/windows", get(api_windows))
         .route("/api/frame", get(api_frame))
         .route("/api/connect", post(api_connect))
+        .route("/connect", get(connect_page))
+        .route("/api/accounts", get(api_accounts))
+        .route("/api/accounts/signin", post(api_account_signin))
+        .route("/api/accounts/key", post(api_account_key))
+        .route("/api/accounts/remove", post(api_account_remove))
+        .route("/api/accounts/models", post(api_account_models))
+        .route("/api/accounts/use", post(api_account_use))
         .route("/api/runs", get(api_runs))
         .route("/api/replay/{id}", get(api_replay))
         .route("/api/metrics", get(api_metrics))
@@ -81,6 +115,7 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/mode", post(api_mode))
         .route("/api/dictation", post(api_dictation))
         .route("/ws", get(ws))
+        .layer(axum::middleware::from_fn(only_this_pc))
         .with_state(state)
 }
 
@@ -89,7 +124,15 @@ pub fn router(state: Arc<DashboardState>) -> Router {
 // ---------------------------------------------------------------------------
 
 async fn index(State(s): State<Arc<DashboardState>>) -> Response {
-    match Ui::get("index.html") {
+    page(&s, "index.html")
+}
+
+async fn connect_page(State(s): State<Arc<DashboardState>>) -> Response {
+    page(&s, "connect.html")
+}
+
+fn page(s: &DashboardState, file: &str) -> Response {
+    match Ui::get(file) {
         Some(f) => {
             let html = String::from_utf8_lossy(&f.data).into_owned();
             // Inject same-origin session token on loopback HTML so reloads and
@@ -101,11 +144,19 @@ async fn index(State(s): State<Arc<DashboardState>>) -> Response {
             } else {
                 html
             };
-            ([(header::CACHE_CONTROL, "no-store")], Html(body)).into_response()
+            (
+                [
+                    (header::CACHE_CONTROL, "no-store"),
+                    // No other website can show this page in a frame.
+                    (header::X_FRAME_OPTIONS, "DENY"),
+                ],
+                Html(body),
+            )
+                .into_response()
         }
         None => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "index.html missing from the bundle",
+            "the page is missing from the bundle",
         )
             .into_response(),
     }
@@ -428,6 +479,176 @@ async fn api_connect(
     match bluemoon_core::connect::connect_client(client, &exe, dry_run) {
         Ok(o) => Json(json!({"ok": true, "outcome": o})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// accounts: sign in, keys, own servers
+// ---------------------------------------------------------------------------
+
+/// The settings with the saved services, so a change counts at once.
+fn present_config(s: &DashboardState) -> BlueMoonConfig {
+    s.cfg.with_saved_services()
+}
+
+fn account_error(e: impl std::fmt::Display) -> Response {
+    let text = bluemoon_core::secrets::scrub_secrets(&e.to_string(), &[]);
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": text }))).into_response()
+}
+
+fn word<'a>(body: &'a Value, name: &str) -> &'a str {
+    body.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+async fn api_accounts(State(s): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let cfg = present_config(&s);
+    let looks = tokio::task::spawn_blocking(move || {
+        let (sign_ins, keys) = crate::accounts::list(&cfg);
+        (
+            sign_ins,
+            keys,
+            bluemoon_core::connect::list_local_models(),
+            bluemoon_core::connect::detect_clients(),
+        )
+    });
+    let Ok((sign_ins, keys, local, clients)) = looks.await else {
+        return account_error("The list is not available.");
+    };
+    let planner = s
+        .desktop
+        .current_planner()
+        .unwrap_or_else(|| s.cfg.model.planner.clone());
+    Json(json!({
+        "planner": planner, "sign_ins": sign_ins, "keys": keys, "local": local, "clients": clients,
+    }))
+    .into_response()
+}
+
+async fn api_account_signin(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match crate::accounts::sign_in(word(&body, "id"), &present_config(&s)) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+/// Keep a key only when the service accepts it. The key never comes back.
+async fn api_account_key(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let id = word(&body, "id");
+    let key = match crate::accounts::clean_key(id, word(&body, "key")) {
+        Ok(key) => key,
+        Err(e) => return account_error(e),
+    };
+    let models = match crate::accounts::models(&present_config(&s), id, Some(key)).await {
+        Ok(models) => models,
+        Err(e) => return account_error(e),
+    };
+    match bluemoon_core::secrets::set_key(id, key) {
+        Ok(()) => Json(json!({"ok": true, "models": models})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn api_account_remove(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match crate::accounts::remove_key(word(&body, "id")) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+async fn api_account_models(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match crate::accounts::models(&present_config(&s), word(&body, "id"), None).await {
+        Ok(models) => Json(json!({"ok": true, "models": models})).into_response(),
+        Err(e) => account_error(e),
+    }
+}
+
+/// Test a model, then use it now and after the next start.
+async fn api_account_use(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let mut cfg = present_config(&s);
+    let mut spec = word(&body, "spec").trim().to_string();
+    let url = word(&body, "url");
+    let mut server = None;
+    let mut trial = None;
+    if !url.is_empty() {
+        let (name, address) = match crate::accounts::custom_server(url) {
+            Ok(found) => found,
+            Err(e) => return account_error(e),
+        };
+        let key = word(&body, "key");
+        if !key.is_empty() {
+            match crate::accounts::KeyOnTrial::start(&name, key) {
+                Ok(new) => trial = Some(new),
+                Err(e) => return account_error(e),
+            }
+        }
+        spec = format!("{name}:{spec}");
+        server = Some((name, address));
+    }
+    let server = server
+        .as_ref()
+        .map(|(n, a): &(String, String)| (n.as_str(), a.as_str()));
+    // Read the new settings back through the same way as a start does.
+    match crate::accounts::with_model("", &spec, server).map(|t| BlueMoonConfig::parse(&t)) {
+        Ok(Ok(new)) => {
+            cfg.model.planner = spec.clone();
+            cfg.providers.extend(new.providers);
+        }
+        Ok(Err(e)) => return account_error(e),
+        Err(e) => return account_error(e),
+    }
+    let took = match crate::accounts::test(&cfg, &spec).await {
+        Ok(ms) => ms as u64,
+        Err(e) => return account_error(e),
+    };
+    if let Err(e) = crate::accounts::save_model(&spec, server) {
+        return account_error(e);
+    }
+    match s.desktop.set_planner(&spec) {
+        Ok(_) => {
+            if let Some(trial) = trial {
+                trial.keep();
+            }
+            Json(json!({"ok": true, "planner": spec, "ms": took})).into_response()
+        }
+        Err(e) => account_error(e),
     }
 }
 
@@ -1459,12 +1680,14 @@ mod tests {
     }
 
     #[test]
-    fn bundle_stays_under_150kb() {
-        let bytes = bundle_bytes();
-        assert!(bytes > 0);
+    fn each_page_stays_inside_its_budget() {
+        let is_connect = |f: &str| f.starts_with("connect.") || f.starts_with("logos/");
+        let studio = bundle_bytes(|f| !is_connect(f));
+        let connect = bundle_bytes(is_connect);
+        assert!((1..150 * 1024).contains(&studio), "studio: {studio} bytes");
         assert!(
-            bytes < 150 * 1024,
-            "bundle is {bytes} bytes, budget is 153600"
+            (1..56 * 1024).contains(&connect),
+            "connect: {connect} bytes"
         );
     }
 
@@ -1606,6 +1829,27 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn other_host_names_get_nothing() {
+        use tower::ServiceExt;
+        for (host, status) in [
+            ("127.0.0.1:8765", StatusCode::OK),
+            ("localhost:8765", StatusCode::OK),
+            ("[::1]:8765", StatusCode::OK),
+            ("evil.example:8765", StatusCode::FORBIDDEN),
+            ("127.0.0.1.evil.example", StatusCode::FORBIDDEN),
+        ] {
+            let dir = fixture_runs();
+            let request = axum::http::Request::builder()
+                .uri("/connect")
+                .header("host", host)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let answer = router(state(dir.path())).oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), status, "{host}");
+        }
     }
 
     #[tokio::test]

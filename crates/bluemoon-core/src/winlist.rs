@@ -264,6 +264,19 @@ mod imp {
             if SetForegroundWindow(h).as_bool() {
                 return Ok(());
             }
+            // Windows lets the program with the last input change the front
+            // window. A mouse event that moves nothing makes this program that one.
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
+                let nothing = INPUT {
+                    r#type: INPUT_MOUSE,
+                    ..Default::default()
+                };
+                SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+            }
+            if SetForegroundWindow(h).as_bool() {
+                return Ok(());
+            }
             // The foreground lock refuses cross-process activation; attach to
             // the foreground thread's input queue and retry.
             let fg = GetForegroundWindow();

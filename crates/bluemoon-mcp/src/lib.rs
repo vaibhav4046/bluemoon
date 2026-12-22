@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use thiserror::Error;
 
+pub mod accounts;
 pub mod dashboard;
 pub mod http;
 pub mod stdio;

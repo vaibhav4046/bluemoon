@@ -290,6 +290,10 @@ pub struct VoiceConfig {
     pub input: String,
     #[serde(default = "default_ptt")]
     pub push_to_talk: String,
+    /// A part of the microphone name, for example "headset". Empty takes the
+    /// standard microphone of Windows.
+    #[serde(default)]
+    pub microphone: String,
     /// ISO 639-1 language hint for STT; empty means auto.
     #[serde(default)]
     pub language: String,
@@ -321,6 +325,7 @@ impl Default for VoiceConfig {
         Self {
             input: default_voice_input(),
             push_to_talk: default_ptt(),
+            microphone: String::new(),
             language: String::new(),
             vad_threshold: default_vad_threshold(),
             guard_played_audio: true,
@@ -391,6 +396,17 @@ impl BlueMoonConfig {
 
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// These settings with the services that the settings file has now. All
+    /// other settings, above all the safety settings, stay as they are.
+    pub fn with_saved_services(&self) -> Self {
+        let (saved, file) = Self::load();
+        let mut cfg = self.clone();
+        if file.is_some() {
+            cfg.providers.extend(saved.providers);
+        }
+        cfg
     }
 
     /// Load `BLUEMOON_CONFIG` (full trust), else user config

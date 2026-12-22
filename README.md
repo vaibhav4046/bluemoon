@@ -36,7 +36,7 @@ The [installer](install.ps1) checks the SHA-256 value, gets the speech model, an
 - **Hands-free or hold-to-talk.** Click one icon to select the mode.
 - **Live words.** The island shows your words while you speak.
 - **Commands by voice.** Say "Blue Moon," and then the task.
-- **Screen agent.** Blue Moon sees the screen, clicks, types, and opens applications.
+- **Screen agent.** Blue Moon reads the real buttons and fields of a window. It fills them in and then examines each change. It uses a picture only when a window has no readable controls.
 - **Your models.** Use your Claude Code sign-in, a local model, or an API key.
 - **The island.** A small capsule with a moon shows what Blue Moon does.
 
@@ -76,10 +76,10 @@ cd bluemoon
 cargo build --release --locked
 ```
 
-Download the speech model (153 MB):
+Download the speech model (640 MB):
 
 ```powershell
-.\target\release\bluemoon.exe speech-model install sherpa:whisper-base.en
+.\target\release\bluemoon.exe speech-model install sherpa:parakeet-v3
 ```
 
 Start Blue Moon:
@@ -132,7 +132,11 @@ You do not need the mouse. These commands use no model.
 | "Go to ChatGPT and type hello" | Opens ChatGPT and types "hello" |
 | "Ask ChatGPT what is Rust" | Types the question and presses Enter |
 | "Open Notepad and type buy milk" | Types in a new document |
+| "Take my cursor to the plus sign", then "Press" | Moves the pointer to a control, then clicks it |
+| "Open Claude app", "Open Claude website" | Selects the application or the website. The application is first. |
+| "Close three of the tabs" | Closes them at once |
 | "Close Notepad", then "Confirm" | Closes the window. The application can still offer to save. |
+| "Open Chrome, go to YouTube and search for lofi" | Does each part while you still speak |
 | "Open Android Studio" | Opens each application that is in your Start menu. Small speech errors are permitted. |
 | "Open Chrome and Notepad" | Opens both |
 | "Scroll down", "Again", "Go back" | Moves in the window in front |
@@ -157,6 +161,10 @@ In dictation mode, say "Blue Moon" before these commands. To listen from the sta
 Blue Moon pastes the text, and then it puts your previous clipboard text back. It cannot restore a copied image or file.
 
 > **Caution:** Hands-free mode types all the speech that the microphone hears. This includes speech from a video or from another person. Use hold-to-talk mode in a noisy room.
+
+## Talk in the room
+
+Blue Moon listens for commands. When you did not give a command for 45 seconds, only known commands and "Blue Moon, ..." work. Other talk stays on this PC. It goes to no model, and the record does not contain its words.
 
 ## Safety from played sound
 
@@ -191,19 +199,36 @@ This is a test of single commands. Long tasks in the screen agent still depend o
 
 Blue Moon writes what it heard and what it did to `%APPDATA%\bluemoon\heard.log` on this PC. Use it to find why a command was wrong. The record does not contain dictated text, only its length. You can delete the file.
 
+## The microphone
+
+A quiet microphone is the most usual reason for wrong words. When the volume in Windows is below 60 %, Blue Moon asks to make it louder. Blue Moon uses the standard microphone of Windows. To use another one, write a part of its name in `bluemoon.toml`:
+
+```toml
+[voice]
+microphone = "headset"
+```
+
 ## Speech models
 
 | Model | Size | Use it | Setting |
 |---|---|---|---|
-| Whisper base (English) | 153 MB | The default | none |
-| Parakeet V3 | 640 MB | A quiet room, many languages | `stt = "sherpa:parakeet-v3"` |
+| Parakeet V3 | 640 MB | The default | none |
+| Whisper base (English) | 153 MB | A small PC. Set `$env:BLUEMOON_SMALL_SPEECH = 1` before the install line. | `stt = "sherpa:whisper-base.en"` |
 | Silero voice detector | 2 MB | Tells speech from noise | on when installed |
 
 ```powershell
 .\bluemoon.exe speech-model install sherpa:silero-vad
 ```
 
-On test recordings, Parakeet made 1 word error in 59, and Whisper made 9. With a second voice in the room, Whisper had 12 of 14 sentences exact, and Parakeet had 8. These were computer voices.
+Speech is not always clear. Blue Moon knows its commands, so it takes the command that sounds most like the words: "crawl down" becomes "scroll down", and "open cloud" becomes "open Claude". It never guesses a command that closes, deletes, sends or confirms.
+
+We gave 40 commands with two Indian-English computer voices to both models, on 22 December 2026:
+
+| | Clear sound | Poor microphone and noise | Time |
+|---|---|---|---|
+| Whisper base | 36 of 40 | 13 of 40 | 180 ms |
+| Parakeet V3 | 37 of 40 | 23 of 40 | 90 ms |
+| Parakeet V3 with the correction | 40 of 40 | 31 of 40 | 90 ms |
 
 ## Memory between sessions
 
@@ -218,7 +243,14 @@ Blue Moon stores each request and its status. It does not store the reply or dic
 
 ## Connect your AI
 
-Open the controls, and then select a model in the list. You can also set the model in `bluemoon.toml`:
+Right-click the moon in the taskbar, and then click **Connect your AI**. On this page you can do these things:
+
+- **Sign in** to ChatGPT, Claude or Hermes. The sign-in opens in the program of that company. Blue Moon never sees your password.
+- **Use a key.** Click "Get a key", copy the key, and paste it. Blue Moon examines the key first. Windows keeps it encrypted on this PC.
+- **Use your own server.** Type its address and the name of a model. A key goes to its own address only.
+- **Connect other AI apps**, so that they can control this PC through Blue Moon.
+
+Blue Moon asks each new model one short question before it uses the model. Your selection stays after a restart. You can also set the model in `bluemoon.toml`:
 
 ```toml
 [model]
@@ -231,7 +263,9 @@ stt = "local"                   # speech on this PC
 |---|---|---|
 | Claude Code | `claude-code:haiku` or `claude-code:sonnet` | Tested with a live call |
 | Ollama or LM Studio | `ollama:<model>` or `lmstudio:<model>` | Tested with Ollama before the rename |
-| Codex CLI | `chatgpt:` | Not tested in this version |
+| ChatGPT plan (Codex) | `chatgpt` | Sign-in not tested in this version |
+| Nous account (Hermes) | `hermes:default` | Sign-in not tested in this version |
+| Your own server | Use the page | Tested with a test server |
 | OpenCode Zen key | `opencode-zen:<model>` | Tested with a live call |
 | Gemini key (Google models) | `gemini:<model>` | Tested with a live call |
 | OpenAI or OpenRouter key | `<provider>:<model>` | Not tested in this version |
@@ -264,6 +298,7 @@ These values come from one laptop with Windows 11. Your values will be different
 |---|---|
 | Speech to text, on device, after a pause | 135 ms to 290 ms |
 | Last word to the action, for a known command | 270 ms |
+| Last word to the end of "Open Notepad and type buy milk and eggs" | 0.85 s |
 | Silence that ends a sentence | 400 ms |
 | First dictated word on the screen | 1.3 s |
 | Text behind your voice after that | 0.4 s to 1.0 s |
@@ -278,6 +313,9 @@ Blue Moon answers simple commands, such as "scroll down", with no model call.
 - Blue Moon asks you before it sends, deletes, or pays.
 - Blue Moon does not read password fields.
 - Press Esc two times to stop all tasks.
+- Move the mouse or press a key, and a task on your screen stops. The PC is yours again.
+- A task stays in the window where it started. When another window comes to the front, the task stops.
+- Versions 0.14.0 and older did not react to Esc or to the mouse during a task. Install a newer version.
 - Preview mode shows the plan of a task and changes nothing.
 - The local server accepts connections from this PC only.
 
@@ -299,7 +337,7 @@ The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/mee
 ## Limits
 
 - The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
-- The default speech model understands English only. Install `sherpa:whisper-base` for other languages.
+- Voice commands are in English. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
 - The island appears on the primary monitor only.
 - The program has no code signature, so Windows can show a warning.
 - Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.

@@ -187,8 +187,10 @@ pub struct OverlayConfirmer(pub Arc<bluemoon_overlay::Overlay>);
 impl Confirmer for OverlayConfirmer {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
         let req = bluemoon_overlay::ModalRequest::new(command, reason);
-        self.0
-            .ask_modal(req, std::time::Duration::from_secs(countdown_s.max(1)))
+        crate::guard::while_asking(|| {
+            self.0
+                .ask_modal(req, std::time::Duration::from_secs(countdown_s.max(1)))
+        })
     }
 }
 

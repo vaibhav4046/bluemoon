@@ -138,7 +138,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 if is_down {
                     if kb.vkCode == 0x1B {
                         state.on_escape(now_ms());
-                    } else {
+                    } else if !matches!(kb.vkCode, 0x10..=0x12 | 0xA0..=0xA5) {
+                        // Shift, Ctrl or Alt alone does nothing, and the right
+                        // Ctrl key is the hold-to-talk key.
                         state.on_user_key();
                     }
                 }
@@ -162,6 +164,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     0x0201 | 0x0204 | 0x0207 | 0x020A | 0x020B | 0x020E => state.on_user_click(),
                     _ => {}
                 }
+            }
+        } else if wparam.0 as u32 == 0x0200 {
+            if let Some(state) = HOOK_STATE.get() {
+                state.on_own_move(ms.pt.x, ms.pt.y);
             }
         }
     }

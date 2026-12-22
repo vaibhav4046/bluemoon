@@ -73,9 +73,10 @@ pub struct Session {
 
 /// How long a new window gets to show its name.
 const OPEN_WAIT: Duration = Duration::from_secs(8);
-/// ponytail: a fixed time for the page to give the text box the focus. Read the
-/// focused control from UI Automation if this is too short on a slow PC.
-const SETTLE: Duration = Duration::from_millis(1500);
+/// A page with no text field that says so gets this time, then the words.
+const SETTLE: Duration = Duration::from_millis(2500);
+/// Time between two looks at a window that opens.
+const LOOK: Duration = Duration::from_millis(30);
 
 /// These applications open the last document again. Text must go to a new one.
 /// The second value is how the title of a new document starts.
@@ -97,7 +98,7 @@ fn new_document(start: &str) -> Result<(), String> {
         if started.elapsed() > OPEN_WAIT {
             return Err("No new document opened. Nothing typed.".into());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(LOOK);
     }
     Ok(())
 }
@@ -144,7 +145,16 @@ fn close_window(_: &str) -> Result<String, String> {
 
 /// What was heard and what it meant, so a wrong command can be found later.
 /// Dictated text is not stored, only its length.
-pub fn record(heard: &str, action: &Action) {
+/// `level` is how loud the voice was, in dBFS.
+pub fn record(heard: &str, action: &Action, level: f64) {
+    record_line(&match action {
+        Action::Type(text) => format!("{level:.0} dB  typed {} characters", text.chars().count()),
+        other => format!("{level:.0} dB  {other:?} from {:?}", heard.trim()),
+    });
+}
+
+/// Add one line with the time to the record on this PC.
+pub fn record_line(line: &str) {
     use std::io::Write;
     let Some(path) = crate::memory::folder().map(|d| d.join("heard.log")) else {
         return;
@@ -152,10 +162,6 @@ pub fn record(heard: &str, action: &Action) {
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
         let _ = std::fs::remove_file(&path);
     }
-    let line = match action {
-        Action::Type(text) => format!("typed {} characters", text.chars().count()),
-        other => format!("{other:?} from {:?}", heard.trim()),
-    };
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -171,6 +177,7 @@ pub fn record(heard: &str, action: &Action) {
 /// True when the window in front has the application's name in its title.
 #[cfg(windows)]
 fn in_front(app: &str) -> bool {
+    let (app, _) = crate::apps::want(app);
     let plain = |s: &str| s.to_lowercase().replace(' ', "");
     bluemoon_core::winlist::foreground().is_some_and(|w| plain(&w.title).contains(&plain(app)))
 }
@@ -293,6 +300,10 @@ impl Session {
         if !at_pointer(&words) {
             return None;
         }
+        // "press it" means a click where the pointer is.
+        let is_press =
+            words.starts_with("press") || ["click it", "click that"].contains(&words.as_str());
+        let words = if is_press { "click".to_string() } else { words };
         let window = bluemoon_core::winlist::foreground()?;
         let pointer = if words.contains("click") {
             bluemoon_capture::display::cursor_position().map(|p| (p.x, p.y))
@@ -344,24 +355,32 @@ impl Session {
     fn compose(
         &mut self,
         ask: crate::compose::Compose,
+        is_open: bool,
         desktop: &dyn DesktopControl,
     ) -> Result<(), String> {
         let app = ask.app.as_deref();
         if let Some(app) = app {
-            self.say(&format!("Opening {app}"));
-            do_lines(desktop, &[format!("open {app:?}")])?;
+            if !is_open {
+                self.say(&format!("Opening {app}"));
+                do_lines(desktop, &[format!("open {app:?}")])?;
+            }
             if ask.text.is_some() || ask.dictate {
                 let started = Instant::now();
                 while !in_front(app) {
                     if started.elapsed() > OPEN_WAIT {
                         return Err(format!("{app} did not open. Nothing typed."));
                     }
-                    std::thread::sleep(Duration::from_millis(250));
-                    bring_to_front(app);
+                    // A new window gets some time to come to the front itself.
+                    if started.elapsed() > Duration::from_millis(400) {
+                        bring_to_front(app);
+                    }
+                    std::thread::sleep(LOOK);
                 }
-                std::thread::sleep(SETTLE);
-                if let Some((_, start)) = DOCUMENT_APPS.iter().find(|(a, _)| *a == app) {
+                let editor = DOCUMENT_APPS.iter().find(|(a, _)| *a == app);
+                self.wait_for_text_field(editor.is_some());
+                if let Some((_, start)) = editor {
                     new_document(start)?;
+                    self.wait_for_text_field(true);
                 }
             }
         }
@@ -382,6 +401,36 @@ impl Session {
             self.say("Dictation mode. Say control mode to stop.");
         }
         Ok(())
+    }
+
+    /// Wait until typed words have a place to go.
+    fn wait_for_text_field(&mut self, is_editor: bool) {
+        #[cfg(windows)]
+        {
+            let started = Instant::now();
+            while started.elapsed() < SETTLE && !self.ui.can_type(is_editor) {
+                std::thread::sleep(LOOK);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = is_editor;
+    }
+
+    /// Do one part of a longer sentence. `opened` is the application that an
+    /// earlier part opened, so "type ..." goes there.
+    pub fn step(
+        &mut self,
+        part: &str,
+        opened: Option<&str>,
+        desktop: &dyn DesktopControl,
+    ) -> Result<(), String> {
+        let ask = crate::compose::parse(part)
+            .filter(|c| c.app.is_none() && c.text.is_some() && opened.is_some());
+        if let Some(mut ask) = ask {
+            ask.app = opened.map(str::to_string);
+            return self.compose(ask, true, desktop);
+        }
+        self.apply(route_in(part, true, true), desktop, false)
     }
 
     /// The agent can change much, so a task that a model guessed needs a "yes".
@@ -481,6 +530,14 @@ impl Session {
                 if let Some(chords) = crate::edit::keys(&task) {
                     return chords.iter().try_for_each(|c| send(&press(c)));
                 }
+                if let Some(chords) = crate::edit::tabs(&task) {
+                    // A browser needs time to close one tab before the next key.
+                    return chords.iter().try_for_each(|c| {
+                        send(&press(c))?;
+                        std::thread::sleep(Duration::from_millis(120));
+                        Ok(())
+                    });
+                }
                 #[cfg(windows)]
                 if let Some(result) = self.assist(&task, desktop) {
                     return result;
@@ -493,12 +550,42 @@ impl Session {
                     let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();
                     return do_lines(desktop, &lines);
                 }
+                // "go to the chat": no application has that name, so it is
+                // something on the screen.
+                #[cfg(windows)]
+                if let Some(place) = key(&task).strip_prefix("go to ") {
+                    let place = place.strip_prefix("the ").unwrap_or(place).to_string();
+                    let (name, _) = crate::apps::want(&place);
+                    if crate::edit::keys(&task).is_none()
+                        && !crate::apps::is_known(name, crate::apps::installed())
+                        && crate::compose::parse(&task).is_some_and(|c| c.text.is_none())
+                    {
+                        let click = crate::voice_ui::UiCommand::Click {
+                            target: place,
+                            kind: crate::voice_ui::Kind::Single,
+                        };
+                        let result = self.ui.run(click, self.overlay.as_deref());
+                        return result.map(|text| self.say(&text));
+                    }
+                }
                 if let Some(ask) = crate::compose::parse(&task) {
-                    return self.compose(ask, desktop);
+                    return self.compose(ask, false, desktop);
                 }
                 #[cfg(windows)]
                 if let Some(command) = crate::voice_ui::parse(&task) {
+                    let target = match &command {
+                        crate::voice_ui::UiCommand::Point { target } => Some(target.clone()),
+                        _ => None,
+                    };
                     let result = self.ui.run(command, self.overlay.as_deref());
+                    // No control has that name, so a model looks at the screen.
+                    if let (Err(_), Some(target)) = (&result, target) {
+                        self.say(&format!("Looking for {target}"));
+                        let task = format!(
+                            "Move the mouse pointer to the centre of: {target}. Do not click."
+                        );
+                        return desktop.run_task(&task, None, None).map(|_| ());
+                    }
                     return result.map(|text| self.say(&text));
                 }
                 // While a task runs, the words change that task.
@@ -581,6 +668,48 @@ mod tests {
         }
         let front = bluemoon_core::winlist::foreground().map(|w| w.title);
         println!("front {front:?}");
+    }
+
+    /// One long task for the screen agent in the window in front. Set
+    /// `BLUEMOON_WINDOW` and `BLUEMOON_TASK`. It prints the time and the title.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn agent_live() {
+        let window = std::env::var("BLUEMOON_WINDOW").unwrap();
+        let task = std::env::var("BLUEMOON_TASK").unwrap();
+        let mut cfg = BlueMoonConfig::load().0;
+        if let Ok(model) = std::env::var("BLUEMOON_PLANNER") {
+            // One model alone, so its own result is measured.
+            cfg.model.planner = model;
+            cfg.model.fallback_models.clear();
+        }
+        let desktop = crate::desktop::LocalDesktop::new(cfg);
+        desktop.set_mode("drive").unwrap();
+        for _ in 0..20 {
+            bring_to_front(&window);
+            std::thread::sleep(Duration::from_millis(200));
+            if in_front(&window) {
+                break;
+            }
+        }
+        let front = bluemoon_core::winlist::foreground().map(|w| w.title);
+        assert!(in_front(&window), "{window} is not in front, but {front:?}");
+        let began = Instant::now();
+        let id = desktop.run_task(&task, None, None).unwrap();
+        while began.elapsed() < Duration::from_secs(60)
+            && desktop.task_status(id).unwrap().status == "running"
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let took = began.elapsed().as_secs_f64();
+        let end = desktop.task_status(id).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let title = bluemoon_core::winlist::foreground().map(|w| w.title);
+        println!(
+            "RESULT {took:.1} s {} [{}] title {title:?}",
+            end.status, end.summary
+        );
     }
 
     /// Type a recording at the cursor as it is spoken, in real time. Open the

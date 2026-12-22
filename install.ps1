@@ -38,8 +38,13 @@ Get-Process bluemoon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe 
 Move-Item -LiteralPath $new -Destination $exe -Force
 
 if (-not $env:BLUEMOON_NO_EXTRAS) {
-    Write-Host 'Getting the speech model (153 MB). Speech stays on this PC.'
-    & $exe speech-model install sherpa:whisper-base.en
+    if ($env:BLUEMOON_SMALL_SPEECH) {
+        Write-Host 'Getting the small speech model (153 MB). Speech stays on this PC.'
+        & $exe speech-model install sherpa:whisper-base.en
+    } else {
+        Write-Host 'Getting the speech model (640 MB). Speech stays on this PC.'
+        & $exe speech-model install sherpa:parakeet-v3
+    }
     if ($LASTEXITCODE -ne 0) { throw 'The speech model did not install.' }
     & $exe speech-model install sherpa:silero-vad
     if ($LASTEXITCODE -ne 0) { throw 'The voice detector did not install.' }

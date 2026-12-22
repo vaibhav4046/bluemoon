@@ -56,6 +56,25 @@ pub fn generate_body(req: &ChatRequest) -> Value {
     body
 }
 
+/// The setting that makes a quick model answer at once. Gemini 2.5 takes a
+/// budget, newer models take a level. "minimal" is not in all new models, but
+/// "low" is.
+fn least_thinking(model: &str) -> Option<Value> {
+    let name = model.to_ascii_lowercase();
+    if !name.contains("flash") {
+        return None;
+    }
+    if name.contains("-2.5-") {
+        return Some(json!({"thinkingBudget": 0}));
+    }
+    let level = if name.contains("flash-lite") {
+        "minimal"
+    } else {
+        "low"
+    };
+    Some(json!({ "thinkingLevel": level }))
+}
+
 /// Extract text from one SSE payload, skipping "thought" parts.
 pub fn delta(data: &str) -> Option<String> {
     let v: Value = serde_json::from_str(data).ok()?;
@@ -118,9 +137,8 @@ impl ModelProvider for Gemini {
         let client = self.client.clone();
         let timeout_s = self.timeout_s;
         let mut body = generate_body(&request);
-        let m_lc = model.to_ascii_lowercase();
-        if m_lc.contains("flash") || m_lc.contains("lite") {
-            body["generationConfig"]["thinkingConfig"] = json!({"thinkingBudget": 0});
+        if let Some(least) = least_thinking(&model) {
+            body["generationConfig"]["thinkingConfig"] = least;
         }
         tokio::spawn(async move {
             let mut req = client
@@ -142,6 +160,23 @@ impl ModelProvider for Gemini {
 mod tests {
     use super::*;
     use crate::provider::{ImageAttachment, Message};
+
+    #[test]
+    fn each_generation_gets_its_own_thinking_setting() {
+        assert_eq!(
+            least_thinking("gemini-2.5-flash").unwrap()["thinkingBudget"],
+            0
+        );
+        assert_eq!(
+            least_thinking("gemini-3.5-flash-lite").unwrap()["thinkingLevel"],
+            "minimal"
+        );
+        assert_eq!(
+            least_thinking("gemini-3.8-flash").unwrap()["thinkingLevel"],
+            "low"
+        );
+        assert!(least_thinking("gemini-3.1-pro-preview").is_none());
+    }
 
     #[test]
     fn body_maps_roles_and_system() {

@@ -45,6 +45,21 @@ enum UiaRequest {
         value: Option<String>,
         reply: Reply<()>,
     },
+    Focus {
+        reply: Reply<Focus>,
+    },
+}
+
+/// What has the keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// A field for text.
+    TextBox,
+    /// The address bar of a browser. Words for a page must not go there.
+    AddressBar,
+    /// A document: an editor, or a page with no field in use.
+    Document,
+    Other,
 }
 
 impl UiaEngine {
@@ -70,6 +85,16 @@ impl UiaEngine {
             .send(UiaRequest::Tree { hwnd, max, reply })
             .map_err(|_| UiaError::NoAnswer)?;
         rx.recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| UiaError::NoAnswer)?
+    }
+
+    /// What has the keyboard focus now, on the whole PC.
+    pub fn focus(&self) -> Result<Focus, UiaError> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(UiaRequest::Focus { reply })
+            .map_err(|_| UiaError::NoAnswer)?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| UiaError::NoAnswer)?
     }
 
@@ -118,6 +143,9 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
                     UiaRequest::Tree { hwnd, max, reply } => {
                         let _ = reply.send(automation.tree(hwnd, max));
                     }
+                    UiaRequest::Focus { reply } => {
+                        let _ = reply.send(automation.focus());
+                    }
                     UiaRequest::Act {
                         hwnd,
                         target,
@@ -159,12 +187,12 @@ mod win {
         AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
         IUIAutomationElement, IUIAutomationElementArray, IUIAutomationExpandCollapsePattern,
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-        IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-        UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-        UIA_IsPasswordPropertyId, UIA_NamePropertyId, UIA_RuntimeIdPropertyId,
-        UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-        UIA_ValueValuePropertyId,
+        IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
+        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        UIA_RuntimeIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+        UIA_ValuePatternId, UIA_ValueValuePropertyId,
     };
 
     pub struct Automation {
@@ -188,7 +216,9 @@ mod win {
                 cache
                     .SetAutomationElementMode(AutomationElementMode_Full)
                     .map_err(com_err)?;
-                cache.SetTreeScope(TreeScope_Subtree).map_err(com_err)?;
+                // The search below finds each element by itself. With the subtree of
+                // each element too, the answer grows so much that Windows refuses it.
+                cache.SetTreeScope(TreeScope_Element).map_err(com_err)?;
                 for p in [
                     UIA_NamePropertyId,
                     UIA_AutomationIdPropertyId,
@@ -367,6 +397,50 @@ mod win {
             patterns
         }
 
+        /// The state of a check box or a radio button.
+        fn is_on(el: &IUIAutomationElement) -> Option<bool> {
+            // SAFETY: pattern reads on the COM thread; each result is checked.
+            unsafe {
+                if let Ok(p) =
+                    el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                {
+                    return p.CurrentToggleState().ok().map(|s| s.0 == 1);
+                }
+                el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+                .ok()?
+                .CurrentIsSelected()
+                .ok()
+                .map(|b| b.as_bool())
+            }
+        }
+
+        pub fn focus(&self) -> Result<super::Focus, UiaError> {
+            use windows::Win32::UI::Accessibility::{
+                UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+            };
+            // SAFETY: COM calls on the COM thread; each result is checked.
+            let (kind, name) = unsafe {
+                let el = self.uia.GetFocusedElement().map_err(com_err)?;
+                (
+                    el.CurrentControlType().map_err(com_err)?,
+                    el.CurrentName().unwrap_or_default().to_string(),
+                )
+            };
+            Ok(if kind == UIA_EditControlTypeId {
+                if name.to_lowercase().contains("address") {
+                    super::Focus::AddressBar
+                } else {
+                    super::Focus::TextBox
+                }
+            } else if kind == UIA_DocumentControlTypeId {
+                super::Focus::Document
+            } else {
+                super::Focus::Other
+            })
+        }
+
         pub fn tree(&mut self, hwnd: isize, max: usize) -> Result<Vec<UiaElement>, UiaError> {
             let root = self.root(hwnd)?;
             let els = self.walk(&root)?;
@@ -392,6 +466,9 @@ mod win {
                     )
                 {
                     raw.value = self.value_of(el);
+                }
+                if matches!(raw.role.as_str(), "CheckBox" | "RadioButton") {
+                    raw.value = Self::is_on(el).map(|on| if on { "on" } else { "off" }.into());
                 }
                 raw.runtime_id = self.cached_runtime_id(el);
                 raws.push(raw);

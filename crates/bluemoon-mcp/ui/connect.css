@@ -1,0 +1,54 @@
+/* "Connect your AI". Colors and fonts come from tokens.css. */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg-canvas); color: var(--text-primary); font: 15px/1.5 var(--font-ui); }
+main { max-width: 760px; margin: 0 auto; padding: 40px 20px 80px; }
+.top { display: flex; gap: 18px; align-items: center; margin-bottom: 40px; }
+.moon {
+  flex: none; width: 56px; height: 56px; border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 32%, transparent 42%, rgb(0 0 0 / .82) 80%),
+    radial-gradient(circle, #9cc4ff 34%, transparent 38%) 0 0 / 6px 6px, #0a1c42;
+  box-shadow: 0 0 44px rgb(111 168 255 / .35);
+}
+h1 { margin: 0; font: 600 clamp(1.7rem, 1.4rem + 1.4vw, 2.3rem)/1.1 var(--font-display); letter-spacing: -.02em; }
+#now { margin: 6px 0 0; color: var(--text-secondary); }
+section { margin-top: 38px; }
+h2 { margin: 0; font: 600 1.15rem/1.3 var(--font-display); }
+.hint { margin: 4px 0 14px; color: var(--text-muted); max-width: 62ch; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 16px; align-items: center;
+  padding: 14px 0; border-top: 1px solid var(--border-subtle);
+}
+.rows li.active .state::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--accent-primary); }
+.logo { width: 26px; height: 26px; background: currentColor; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
+.who strong { display: block; font-weight: 600; }
+.state { color: var(--text-muted); font-size: 14px; }
+.do { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; }
+.more { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.more[hidden] { display: none; }
+.more input, .more select { flex: 1 1 220px; }
+.said { grid-column: 2 / -1; margin: 0; color: var(--text-secondary); font-size: 14px; }
+.said:not(:empty) { margin-top: 8px; }
+.said.bad { color: var(--state-danger); }
+button, a.button {
+  display: inline-block; min-height: 38px; padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 999px;
+  background: transparent; color: var(--text-primary); font: 600 14px/20px var(--font-ui); text-decoration: none; cursor: pointer;
+}
+button:hover, a.button:hover { border-color: var(--accent-primary); }
+button.main, .own button { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--accent-ink); }
+button.main:hover, .own button:hover { filter: brightness(1.1); }
+button:disabled { opacity: .55; cursor: progress; }
+button.plain { border-color: transparent; color: var(--text-muted); padding-inline: 8px; }
+:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+input, select { min-height: 38px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface); color: var(--text-primary); font: inherit; }
+.own { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.own label { display: grid; gap: 4px; font-size: 14px; }
+.own button { align-self: end; }
+.own .said { grid-column: 1 / -1; }
+.soft { color: var(--text-muted); }
+@media (max-width: 560px) {
+  .rows li { grid-template-columns: 28px minmax(0, 1fr); }
+  .do { grid-column: 2 / -1; justify-content: flex-start; margin-top: 10px; }
+  .own { grid-template-columns: 1fr; }
+}

@@ -185,7 +185,7 @@ pub async fn translate(model: &dyn ModelProvider, text: &str, language: &str) ->
     ];
     let reply = tokio::time::timeout(
         Duration::from_secs(6),
-        crate::intent::complete(model, messages),
+        crate::intent::complete(model, messages, crate::intent::ANSWER_TOKENS),
     )
     .await
     .ok()??;

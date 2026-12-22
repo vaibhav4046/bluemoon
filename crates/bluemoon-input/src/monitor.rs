@@ -63,11 +63,19 @@ impl HookState {
             let dy = i64::from(y - last.1);
             dx * dx + dy * dy > i64::from(self.deadzone_px) * i64::from(self.deadzone_px)
         };
-        *last = (x, y);
+        // The start point stays, so a slow move also adds up.
+        if moved || last.0 == i32::MIN {
+            *last = (x, y);
+        }
         if moved {
             self.takeover.store(true, Ordering::SeqCst);
         }
         moved
+    }
+
+    /// The agent moved the pointer. The next move of the user starts here.
+    pub fn on_own_move(&self, x: i32, y: i32) {
+        *self.last_mouse.lock() = (x, y);
     }
 
     pub fn on_user_key(&self) {
@@ -165,6 +173,20 @@ mod tests {
         assert!(!s.is_takeover());
         assert!(s.on_mouse_move(130, 100));
         assert!(s.is_takeover());
+    }
+
+    #[test]
+    fn a_slow_move_adds_up_and_the_agent_does_not_count() {
+        let s = HookState::new(10);
+        s.on_mouse_move(0, 0);
+        for x in 1..=9 {
+            assert!(!s.on_mouse_move(x, 0));
+        }
+        assert!(s.on_mouse_move(12, 0));
+        s.clear_takeover();
+        s.on_own_move(500, 500);
+        assert!(!s.on_mouse_move(503, 500));
+        assert!(!s.is_takeover());
     }
 
     #[test]

@@ -17,14 +17,14 @@ use crate::stt::{clean_transcript, normalize_language, SttError, SttFuture, SttP
 
 /// Catalog specs the local engine can load, best default first.
 pub const LOADABLE: &[&str] = &[
+    // First: with an Indian-English voice, noise and a poor microphone it heard
+    // 23 of 40 commands, and whisper-base.en 13 of 40. It is also quicker.
+    "sherpa:parakeet-v3",
     "sherpa:whisper-base.en",
     "sherpa:whisper-small",
     "sherpa:whisper-base",
     "sherpa:whisper-tiny.en",
     "sherpa:whisper-tiny",
-    // Last: more exact in a quiet room, worse with other voices. Choose it
-    // with `stt = "sherpa:parakeet-v3"`.
-    "sherpa:parakeet-v3",
 ];
 
 /// The two model families that the engine runs.

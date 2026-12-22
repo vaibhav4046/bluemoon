@@ -42,6 +42,7 @@ pub struct LocalDesktop {
 impl LocalDesktop {
     pub fn new(cfg: BlueMoonConfig) -> Self {
         let mode = Mode::DryRun;
+        bluemoon_mcp::accounts::prepare(&cfg);
         let planner = cfg.model.planner.clone();
         let (events, _) = tokio::sync::broadcast::channel(128);
         Self {
@@ -130,6 +131,36 @@ impl LocalDesktop {
     }
 }
 
+/// Write the end of a task for the chat, the dashboard and the voice loop.
+fn finish_task(
+    tasks: &Mutex<HashMap<u64, TaskState>>,
+    chat: &Mutex<Vec<serde_json::Value>>,
+    events: &tokio::sync::broadcast::Sender<serde_json::Value>,
+    id: u64,
+    status: &str,
+    message: String,
+) {
+    const KEEP: usize = 24;
+    let entry = serde_json::json!({
+        "role": "assistant",
+        "text": message,
+        "ts_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+    });
+    {
+        let mut log = chat.lock();
+        log.push(entry.clone());
+        let extra = log.len().saturating_sub(KEEP);
+        log.drain(..extra);
+    }
+    let _ = events.send(serde_json::json!({ "kind": "chat", "data": entry }));
+    if let Some(task) = tasks.lock().get_mut(&id) {
+        task.status = status.into();
+        task.summary = message;
+    }
+}
+
 /// Keep passwords and risky requests out of long-term memory. The reply is
 /// never stored, because it can quote what was on the screen.
 pub(crate) fn safe_to_remember(request: &str) -> bool {
@@ -143,6 +174,16 @@ pub(crate) fn safe_to_remember(request: &str) -> bool {
             .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| SECRETS.contains(&w))
+}
+
+impl LocalDesktop {
+    /// The settings with the saved services and the model in use, so a new account on the
+    /// "Connect your AI" page counts at once.
+    pub fn live_config(&self) -> BlueMoonConfig {
+        let mut cfg = self.cfg.with_saved_services();
+        cfg.model.planner = self.planner.lock().clone();
+        cfg
+    }
 }
 
 impl DesktopControl for LocalDesktop {
@@ -238,6 +279,8 @@ impl DesktopControl for LocalDesktop {
         mode: Option<String>,
         provider: Option<String>,
     ) -> Result<u64, String> {
+        #[cfg(windows)]
+        let has_provider = provider.is_some();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let prior_history = self.history_lines();
         self.push_chat("user", text);
@@ -321,17 +364,17 @@ impl DesktopControl for LocalDesktop {
             }
         }
 
+        let cfg = self.live_config();
         let spec = provider.unwrap_or_else(|| self.planner.lock().clone());
-        let escalation: Option<Arc<dyn bluemoon_llm::ModelProvider>> = self
-            .cfg
+        let escalation: Option<Arc<dyn bluemoon_llm::ModelProvider>> = cfg
             .model
             .fallback_models
             .iter()
             .find(|m| m.trim() != spec.trim())
-            .and_then(|m| bluemoon_llm::resolve(m, &self.cfg).ok())
+            .and_then(|m| bluemoon_llm::resolve(m, &cfg).ok())
             .map(Arc::from);
         let provider =
-            bluemoon_llm::resolve_with_fallbacks(&spec, &self.cfg).map_err(|e| e.to_string())?;
+            bluemoon_llm::resolve_with_fallbacks(&spec, &cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.lock().insert(id, stop.clone());
         self.tasks.lock().insert(
@@ -343,18 +386,56 @@ impl DesktopControl for LocalDesktop {
             },
         );
 
-        let cfg = self.cfg.clone();
         let tasks = self.tasks.clone();
         let events = self.events.clone();
         let chat = self.chat.clone();
         let text = text.to_string();
         let only_app = self.private_app.lock().clone();
         #[cfg(windows)]
+        let use_hands = mode == Mode::Drive && !has_provider && only_app.is_none();
+        #[cfg(windows)]
         let overlay = self.overlay.lock().clone();
         let (stx, srx) = std::sync::mpsc::channel::<String>();
         *self.steer_tx.lock() = Some(stx);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("task runtime");
+            // Esc two times, or the user's own mouse and keyboard, stop the task.
+            let acts = matches!(mode, Mode::Drive | Mode::Background);
+            let guard = acts.then(|| crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive));
+            // First through the real controls: quick, and each step is checked.
+            #[cfg(windows)]
+            if use_hands {
+                let models = crate::intent::providers(&cfg);
+                let ov = overlay.clone();
+                let facts = crate::memory::Memory::load().notes().join("; ");
+                let ask = if facts.is_empty() {
+                    text.clone()
+                } else {
+                    format!("{text} (facts about the user: {facts})")
+                };
+                let outcome = crate::hands::RealWindow::new(ov).map(|mut window| {
+                    rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
+                });
+                let (status, message) = match outcome {
+                    Ok(crate::hands::Outcome::Done(said)) => ("done", said),
+                    Ok(crate::hands::Outcome::Stopped(said)) => ("stopped", said),
+                    Ok(crate::hands::Outcome::NeedsEyes(why)) => ("", why),
+                    Err(e) => ("", e),
+                };
+                let by_user = guard.as_ref().and_then(crate::guard::Guard::why);
+                let (status, message) = match by_user {
+                    Some(why) => ("stopped", why.to_string()),
+                    None => (status, message),
+                };
+                if !status.is_empty() {
+                    if let Some(ov) = &overlay {
+                        ov.set_pill(bluemoon_overlay::CompanionState::Done, message.as_str());
+                    }
+                    finish_task(&tasks, &chat, &events, id, status, message);
+                    return;
+                }
+                tracing::info!("the screen agent goes on with pictures: {message}");
+            }
             let mut executor = Executor::new(mode);
             #[cfg(windows)]
             let target_win = only_app
@@ -477,32 +558,12 @@ impl DesktopControl for LocalDesktop {
                         format!("The user asked: {text}. Status: {:?}", result.status),
                     )
                 });
-            let reply_entry = serde_json::json!({
-                "role": "assistant",
-                "text": final_msg,
-                "ts_ms": std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0),
-            });
-            {
-                let mut log = chat.lock();
-                log.push(reply_entry.clone());
-                if log.len() > 24 {
-                    let excess = log.len() - 24;
-                    log.drain(0..excess);
-                }
+            let mut status = format!("{:?}", result.status).to_ascii_lowercase();
+            if let Some(why) = guard.as_ref().and_then(crate::guard::Guard::why) {
+                status = "stopped".into();
+                final_msg = why.into();
             }
-            let _ = events.send(serde_json::json!({
-                "kind": "chat",
-                "data": reply_entry,
-            }));
-            let mut tasks = tasks.lock();
-            if let Some(t) = tasks.get_mut(&id) {
-                t.status = format!("{:?}", result.status).to_ascii_lowercase();
-                t.summary = final_msg;
-            }
-            drop(tasks);
+            finish_task(&tasks, &chat, &events, id, &status, final_msg);
             // The task is over, so the next voice command starts a new one.
             drop(brain);
             // Last, so a slow memory server delays nothing the user sees.
@@ -600,7 +661,7 @@ impl DesktopControl for LocalDesktop {
         // so Live Voice works with ANY BYOM model out of the box.
         if spec.is_empty() {
             let planner_spec = self.planner.lock().clone();
-            let provider = bluemoon_llm::resolve_with_fallbacks(&planner_spec, &self.cfg)
+            let provider = bluemoon_llm::resolve_with_fallbacks(&planner_spec, &self.live_config())
                 .map_err(|e| e.to_string())?;
             let stt_spec = if self.cfg.model.stt.trim().is_empty() {
                 "native".to_string()
@@ -970,7 +1031,8 @@ impl DesktopControl for LocalDesktop {
             return Err("empty model spec".into());
         }
         // Validate provider + credentials before switching.
-        bluemoon_llm::resolve_with_fallbacks(trimmed, &self.cfg).map_err(|e| e.to_string())?;
+        bluemoon_llm::resolve_with_fallbacks(trimmed, &self.live_config())
+            .map_err(|e| e.to_string())?;
         *self.planner.lock() = trimmed.to_string();
         Ok(trimmed.to_string())
     }
