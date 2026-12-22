@@ -41,6 +41,8 @@ if (-not $env:BLUEMOON_NO_EXTRAS) {
     Write-Host 'Getting the speech model (153 MB). Speech stays on this PC.'
     & $exe speech-model install sherpa:whisper-base.en
     if ($LASTEXITCODE -ne 0) { throw 'The speech model did not install.' }
+    & $exe speech-model install sherpa:silero-vad
+    if ($LASTEXITCODE -ne 0) { throw 'The voice detector did not install.' }
     $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Blue Moon.lnk'
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
     $shortcut.TargetPath = $exe

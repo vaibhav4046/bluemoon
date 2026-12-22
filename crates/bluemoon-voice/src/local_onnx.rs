@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use sherpa_rs::transducer::{TransducerConfig, TransducerRecognizer};
 use sherpa_rs::whisper::{WhisperConfig, WhisperRecognizer};
 
 use crate::local_speech;
@@ -21,11 +22,30 @@ pub const LOADABLE: &[&str] = &[
     "sherpa:whisper-base",
     "sherpa:whisper-tiny.en",
     "sherpa:whisper-tiny",
+    // Last: more exact in a quiet room, worse with other voices. Choose it
+    // with `stt = "sherpa:parakeet-v3"`.
+    "sherpa:parakeet-v3",
 ];
 
-/// Offline Whisper inference on the CPU.
+/// The two model families that the engine runs.
+enum Engine {
+    Whisper(WhisperRecognizer),
+    /// Parakeet: encoder, decoder and joiner.
+    Transducer(TransducerRecognizer),
+}
+
+impl Engine {
+    fn transcribe(&mut self, audio: &[f32]) -> String {
+        match self {
+            Engine::Whisper(r) => r.transcribe(16_000, audio).text,
+            Engine::Transducer(r) => r.transcribe(16_000, audio),
+        }
+    }
+}
+
+/// Offline speech recognition on the CPU.
 pub struct LocalOnnxStt {
-    inner: Arc<Mutex<WhisperRecognizer>>,
+    inner: Arc<Mutex<Engine>>,
     dir: PathBuf,
 }
 
@@ -94,6 +114,24 @@ impl LocalOnnxStt {
     /// Load one model directory. `language` is an ISO 639-1 hint ("" = English).
     pub fn load(dir: &Path, language: Option<&str>) -> Result<Self, String> {
         let (encoder, decoder, tokens) = Self::model_files(dir)?;
+        if let Some(joiner) = joiner_file(dir) {
+            let recognizer = TransducerRecognizer::new(TransducerConfig {
+                encoder: encoder.to_string_lossy().into_owned(),
+                decoder: decoder.to_string_lossy().into_owned(),
+                joiner: joiner.to_string_lossy().into_owned(),
+                tokens: tokens.to_string_lossy().into_owned(),
+                model_type: "nemo_transducer".into(),
+                num_threads: 4,
+                sample_rate: 16_000,
+                feature_dim: 80,
+                ..Default::default()
+            })
+            .map_err(|e| format!("cannot load the local speech model: {e}"))?;
+            return Ok(Self {
+                inner: Arc::new(Mutex::new(Engine::Transducer(recognizer))),
+                dir: dir.to_path_buf(),
+            });
+        }
         let language = normalize_language(language).unwrap_or_default();
         let language = if language.is_empty() {
             "en".to_string()
@@ -110,7 +148,7 @@ impl LocalOnnxStt {
         })
         .map_err(|e| format!("cannot load the local speech model: {e}"))?;
         Ok(Self {
-            inner: Arc::new(Mutex::new(recognizer)),
+            inner: Arc::new(Mutex::new(Engine::Whisper(recognizer))),
             dir: dir.to_path_buf(),
         })
     }
@@ -154,13 +192,21 @@ impl SttProvider for LocalOnnxStt {
             let inner = self.inner.clone();
             let text = tokio::task::spawn_blocking(move || {
                 let mut recognizer = inner.lock();
-                recognizer.transcribe(16_000, &audio).text
+                recognizer.transcribe(&audio)
             })
             .await
             .map_err(|e| SttError::Transport(format!("local speech task failed: {e}")))?;
             Ok(clean_transcript(&text))
         })
     }
+}
+
+/// The third file that only a transducer model has.
+fn joiner_file(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        (name.starts_with("joiner") && name.ends_with(".onnx")).then(|| entry.path())
+    })
 }
 
 #[cfg(test)]

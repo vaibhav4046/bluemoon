@@ -296,6 +296,14 @@ pub struct VoiceConfig {
     /// RMS energy threshold for the offline VAD fallback.
     #[serde(default = "default_vad_threshold")]
     pub vad_threshold: f64,
+    /// Refuse hands-free commands while this PC plays sound, so a video or a
+    /// call cannot give them. Set false if you always use headphones.
+    #[serde(default = "default_true_voice")]
+    pub guard_played_audio: bool,
+}
+
+fn default_true_voice() -> bool {
+    true
 }
 
 fn default_voice_input() -> String {
@@ -315,6 +323,7 @@ impl Default for VoiceConfig {
             push_to_talk: default_ptt(),
             language: String::new(),
             vad_threshold: default_vad_threshold(),
+            guard_played_audio: true,
         }
     }
 }
@@ -350,6 +359,17 @@ pub struct TraceConfig {
     pub dir: String,
 }
 
+/// Long-term memory on a Hindsight server. Off while `url` is empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MemoryConfig {
+    /// For example `http://127.0.0.1:8888`.
+    #[serde(default)]
+    pub url: String,
+    /// The memory bank name; empty means `bluemoon`.
+    #[serde(default)]
+    pub bank: String,
+}
+
 /// The whole `bluemoon.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -361,6 +381,7 @@ pub struct BlueMoonConfig {
     pub voice: VoiceConfig,
     pub server: ServerConfig,
     pub trace: TraceConfig,
+    pub memory: MemoryConfig,
 }
 
 impl BlueMoonConfig {
@@ -481,7 +502,10 @@ pub fn merge_untrusted_cwd(mut trusted: BlueMoonConfig, cwd: BlueMoonConfig) -> 
         }
     }
     if cwd.voice != def.voice {
+        // A project folder must not switch off the played-sound guard.
+        let guard = trusted.voice.guard_played_audio;
         trusted.voice = cwd.voice;
+        trusted.voice.guard_played_audio = guard;
     }
     if cwd.model.timeout_s != def.model.timeout_s {
         trusted.model.timeout_s = cwd.model.timeout_s;

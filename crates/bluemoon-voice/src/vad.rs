@@ -31,9 +31,44 @@ pub enum VadEvent {
     End(Vec<i16>),
 }
 
-/// The energy VAD.
-#[derive(Debug)]
+/// Answers "is this chunk speech?" for chunks of the capture rate.
+pub type Detector = Box<dyn FnMut(&[i16]) -> bool>;
+
+/// The Silero model as a detector. It tells speech from fans, keys and music.
+/// `None` when the model is not installed.
+pub fn silero(rate: u32) -> Option<Detector> {
+    let spec = "sherpa:silero-vad";
+    if !crate::local_speech::installed(spec) {
+        return None;
+    }
+    let model = crate::local_speech::model_dir(spec)?.join("silero_vad.onnx");
+    let mut vad = sherpa_rs::silero_vad::SileroVad::new(
+        sherpa_rs::silero_vad::SileroVadConfig {
+            model: model.to_string_lossy().into_owned(),
+            min_silence_duration: 0.1,
+            min_speech_duration: 0.1,
+            max_speech_duration: 30.0,
+            ..Default::default()
+        },
+        60.0,
+    )
+    .ok()?;
+    Some(Box::new(move |chunk: &[i16]| {
+        let audio: Vec<f32> = crate::mic::resample(chunk, rate, 16_000)
+            .iter()
+            .map(|s| f32::from(*s) / 32768.0)
+            .collect();
+        vad.accept_waveform(audio);
+        let speech = vad.is_speech();
+        // Only the live answer is used, so finished segments are dropped.
+        vad.clear();
+        speech
+    }))
+}
+
+/// Sentence boundaries. Speech is decided by loudness, or by a [`Detector`].
 pub struct EnergyVad {
+    detector: Option<Detector>,
     rate: u32,
     margin_db: f64,
     min_db: f64,
@@ -52,6 +87,7 @@ pub struct EnergyVad {
 impl EnergyVad {
     pub fn new(rate: u32) -> Self {
         Self {
+            detector: None,
             rate,
             margin_db: 12.0,
             min_db: -45.0,
@@ -74,6 +110,17 @@ impl EnergyVad {
         self
     }
 
+    /// Use a model to decide what is speech.
+    pub fn with_detector(mut self, detector: Option<Detector>) -> Self {
+        self.detector = detector;
+        self
+    }
+
+    /// True between sentences.
+    pub fn is_idle(&self) -> bool {
+        !self.in_speech && self.voiced_ms == 0.0
+    }
+
     pub fn set_hangover_ms(&mut self, ms: f64) {
         self.hangover_ms = ms;
     }
@@ -83,7 +130,10 @@ impl EnergyVad {
         let chunk_ms = chunk.len() as f64 * 1000.0 / f64::from(self.rate);
         let db = rms_dbfs(chunk);
         let threshold = self.min_db.max(self.noise_db + self.margin_db);
-        let voiced = db > threshold;
+        let voiced = match &mut self.detector {
+            Some(is_speech) => is_speech(chunk),
+            None => db > threshold,
+        };
         if !self.in_speech {
             // Learn the room while nobody talks.
             self.noise_db = 0.95 * self.noise_db + 0.05 * db;

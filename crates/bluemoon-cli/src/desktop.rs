@@ -130,6 +130,21 @@ impl LocalDesktop {
     }
 }
 
+/// Keep passwords and risky requests out of long-term memory. The reply is
+/// never stored, because it can quote what was on the screen.
+fn safe_to_remember(request: &str) -> bool {
+    const SECRETS: &[&str] = &[
+        "password", "passcode", "pin", "otp", "secret", "token", "key", "cvv", "card",
+    ];
+    let risky = bluemoon_safety::scorer::HeuristicScorer::risk_of(request).0
+        >= bluemoon_safety::gate::RISK_THRESHOLD;
+    !risky
+        && !request
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| SECRETS.contains(&w))
+}
+
 impl DesktopControl for LocalDesktop {
     fn dictation(&self) -> String {
         match self.dictation.lock().0.as_str() {
@@ -427,6 +442,16 @@ impl DesktopControl for LocalDesktop {
             if let Some(d) = decider {
                 brain = brain.with_decider(d);
             }
+            // What earlier sessions learned, when memory is on.
+            let memory = bluemoon_llm::memory::Memory::new(&cfg.memory.url, &cfg.memory.bank)
+                .unwrap_or_else(|e| {
+                    tracing::warn!("memory: {e}");
+                    None
+                });
+            if let Some(m) = &memory {
+                let facts = rt.block_on(m.recall(&text));
+                brain = brain.with_memories(facts);
+            }
             let result = rt.block_on(brain.run(&text));
             let mut final_msg = if !result.spoken.is_empty() {
                 result.spoken.join(" ")
@@ -439,6 +464,16 @@ impl DesktopControl for LocalDesktop {
             if mode == Mode::DryRun {
                 final_msg = format!("Preview only. Nothing changed. Plan: {final_msg}");
             }
+            // Store it in the background. A preview changed nothing.
+            let remember = memory
+                .filter(|_| mode != Mode::DryRun)
+                .filter(|_| safe_to_remember(&text))
+                .map(|m| {
+                    (
+                        m,
+                        format!("The user asked: {text}. Status: {:?}", result.status),
+                    )
+                });
             let reply_entry = serde_json::json!({
                 "role": "assistant",
                 "text": final_msg,
@@ -463,6 +498,13 @@ impl DesktopControl for LocalDesktop {
             if let Some(t) = tasks.get_mut(&id) {
                 t.status = format!("{:?}", result.status).to_ascii_lowercase();
                 t.summary = final_msg;
+            }
+            drop(tasks);
+            // The task is over, so the next voice command starts a new one.
+            drop(brain);
+            // Last, so a slow memory server delays nothing the user sees.
+            if let Some((m, content)) = remember {
+                rt.block_on(m.retain(&content));
             }
         });
         Ok(id)
@@ -991,6 +1033,14 @@ impl DesktopControl for LocalDesktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_not_remembered() {
+        assert!(safe_to_remember("open my notes"));
+        assert!(!safe_to_remember("sign in with password hunter2"));
+        assert!(!safe_to_remember("type the OTP 4411"));
+        assert!(!safe_to_remember("delete the report"));
+    }
 
     #[test]
     fn set_mode_roundtrips() {
