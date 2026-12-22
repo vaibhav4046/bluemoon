@@ -48,37 +48,33 @@ mod imp {
         IsIconic, IsWindowVisible,
     };
 
-    /// The exe name of a process, lowercase, or "" if it cannot be read.
-    pub fn exe_name(pid: u32) -> String {
+    /// The full path of the program of a process.
+    pub fn exe_path(pid: u32) -> Option<String> {
         if pid == 0 {
-            return String::new();
+            return None;
         }
         // SAFETY: OpenProcess with query rights; handle closed below.
         unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return String::new();
-            };
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
             let mut len = buf.len() as u32;
-            let mut name = String::new();
-            if QueryFullProcessImageNameW(
+            let read = QueryFullProcessImageNameW(
                 handle,
                 windows::Win32::System::Threading::PROCESS_NAME_WIN32,
                 windows::core::PWSTR(buf.as_mut_ptr()),
                 &mut len,
-            )
-            .is_ok()
-            {
-                let full = String::from_utf16_lossy(&buf[..len as usize]);
-                name = full
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or(&full)
-                    .to_ascii_lowercase();
-            }
+            );
             let _ = CloseHandle(handle);
-            name
+            read.ok()?;
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
+    }
+
+    /// The exe name of a process, lowercase, or "" if it cannot be read.
+    pub fn exe_name(pid: u32) -> String {
+        exe_path(pid)
+            .and_then(|full| full.rsplit(['\\', '/']).next().map(str::to_ascii_lowercase))
+            .unwrap_or_default()
     }
 
     /// (pid, creation time) for one process.
@@ -388,6 +384,9 @@ mod imp {
 mod imp {
     use super::*;
 
+    pub fn exe_path(_pid: u32) -> Option<String> {
+        None
+    }
     pub fn exe_name(_pid: u32) -> String {
         String::new()
     }

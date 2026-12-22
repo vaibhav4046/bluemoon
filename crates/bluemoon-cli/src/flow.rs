@@ -367,6 +367,68 @@ pub fn listen(
             if is_noise && session.control.load(Ordering::SeqCst) {
                 continue;
             }
+            // "yes" or "no" to a question on the screen. A video cannot answer.
+            let answer = crate::phrases::yes_or_no(&key(
+                &crate::phrases::after_wake(&text).unwrap_or(text.clone())
+            ))
+            .filter(|_| session.awake && !over_audio);
+            let asks = worker_overlay.as_ref().filter(|o| o.modal_visible());
+            if let (Some(answer), Some(overlay)) = (answer, asks) {
+                if overlay.answer_modal(answer) {
+                    println!("        answer: {}", if answer { "yes" } else { "no" });
+                    spoken_to = Instant::now();
+                    continue;
+                }
+            }
+            // The same answer to "Say confirm to close ...".
+            match answer.and_then(|yes| session.answered(yes)) {
+                Some("") => {
+                    session.say("Nothing changed.");
+                    continue;
+                }
+                Some(command) => text = format!("Blue Moon, {command}"),
+                None => {}
+            }
+            // A calculation needs no model, and a model can be wrong.
+            let control_now = session.control.load(Ordering::SeqCst);
+            let ours = words_for_us(&text, control_now).filter(|_| session.awake && !over_audio);
+            if let Some(answer) = ours.as_deref().and_then(crate::math::answer) {
+                println!("        = {answer}");
+                session.say(&format!("= {answer}"));
+                crate::speaker::say(&answer);
+                session.answer = Some(answer);
+                spoken_to = Instant::now();
+                continue;
+            }
+            // The words after "type ..." and a breath belong to the same text.
+            let length = Duration::from_secs_f64(utterance.len() as f64 / f64::from(rate));
+            let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
+            let is_plain = control_now
+                && ours.is_some()
+                && words_for_us(&text, false).is_none()
+                && repair(&text).is_none()
+                && progress.ran.is_empty()
+                && route_in(&text, true, true) == Action::Ignore;
+            if is_plain && !dry_run {
+                if let Some(result) = session.goes_on(&text, began) {
+                    println!("        goes on: {}", text.trim());
+                    if let Err(e) = result {
+                        session.say(&message(&e));
+                    }
+                    continue;
+                }
+            }
+            if let (true, Some(answer)) = (
+                ours.is_some_and(|t| crate::math::wants_answer(&key(&t))),
+                session.answer.clone(),
+            ) {
+                if let Err(e) =
+                    crate::session::send(&bluemoon_core::dsl::Command::Type { text: answer })
+                {
+                    session.say(&message(&e));
+                }
+                continue;
+            }
             if level < QUIET_MIC_DBFS && !told_quiet {
                 told_quiet = true;
                 session.say("Your microphone is quiet. Move closer, or turn it up in Windows.");

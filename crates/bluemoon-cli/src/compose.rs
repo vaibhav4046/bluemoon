@@ -104,6 +104,34 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
 }
 
 /// Read one sentence. `None` when it is some other command.
+/// "a mail to Sam", "a short reply": something to make, not words to type.
+fn is_a_job(rest: &[Word]) -> bool {
+    const KINDS: &[&str] = &[
+        "mail",
+        "email",
+        "message",
+        "reply",
+        "letter",
+        "answer",
+        "summary",
+        "report",
+        "comment",
+        "tweet",
+        "invitation",
+        "essay",
+        "review",
+        "poem",
+        "story",
+    ];
+    let starts = is_one_of(rest.first(), &["a", "an", "the", "my"]);
+    starts
+        && rest
+            .iter()
+            .skip(1)
+            .take(3)
+            .any(|w| KINDS.contains(&w.1.as_str()))
+}
+
 pub fn parse(spoken: &str) -> Option<Compose> {
     let all = words(spoken);
     let mut w = all.as_slice();
@@ -166,6 +194,8 @@ pub fn parse(spoken: &str) -> Option<Compose> {
         "ask" if is_one_of(rest.first(), KNOWN) => {
             Some(finish(Some(rest[0].1.clone()), verb, &rest[1..]))
         }
+        // "write a mail to Sam" is work. The words are not the text.
+        "write" if is_a_job(rest) => None,
         "type" | "write" => {
             if is_one_of(rest.first(), &["in", "into", "on"]) && is_one_of(rest.get(1), KNOWN) {
                 return Some(finish(Some(rest[1].1.clone()), verb, &rest[2..]));
@@ -196,6 +226,26 @@ mod tests {
                 dictate,
             }),
             "{spoken:?}"
+        );
+    }
+
+    #[test]
+    fn work_is_not_text_to_type() {
+        assert_eq!(parse("write a mail to Sam about Friday"), None);
+        assert_eq!(parse("write a short reply that says yes"), None);
+        is(
+            "write a dog is here",
+            None,
+            Some("a dog is here"),
+            false,
+            false,
+        );
+        is(
+            "type a mail to Sam",
+            None,
+            Some("a mail to Sam"),
+            false,
+            false,
         );
     }
 

@@ -44,6 +44,7 @@ const GUESSABLE: &[&str] = &[
     "show desktop",
     "take a screenshot",
     "full screen",
+    "exit full screen",
     "maximize",
     "minimize",
     "snap left",
@@ -75,6 +76,16 @@ fn app_name(name: &str, installed: &[App]) -> Option<String> {
         .filter(|n| !bluemoon_safety::rules::names_a_shell(n))
 }
 
+/// The last word must sound like the name itself. "Pin it" is near to "open
+/// twitter" as a whole, but "it" is not "twitter".
+fn ends_like(said: &str, site: &str) -> bool {
+    let word = said.rsplit(' ').next().unwrap_or_default();
+    let (last, name) = (sound(word), sound(site));
+    let far = distance(&last, &name);
+    let is_spelled_near = distance(word, site) * 2 <= word.len().max(site.len());
+    is_spelled_near && (far == 0 || (far == 1 && last.len().min(name.len()) >= FEWEST_SOUNDS))
+}
+
 /// The one command that sounds like the words. `None` when no command is near,
 /// or when two are equally near.
 fn closest(words: &str) -> Option<String> {
@@ -86,7 +97,12 @@ fn closest(words: &str) -> Option<String> {
     let mut scores: Vec<(usize, String)> = GUESSABLE
         .iter()
         .map(|c| (*c).to_string())
-        .chain(SITES.iter().map(|s| format!("open {s}")))
+        .chain(
+            SITES
+                .iter()
+                .filter(|s| ends_like(&said, s))
+                .map(|s| format!("open {s}")),
+        )
         .filter_map(|command| {
             let sounds = sound(&command);
             let far = distance(&sounds, &heard);
@@ -114,6 +130,10 @@ pub fn repair(part: &str) -> Option<String> {
     }
     // "go to the dead" is a place in the text, not an application.
     if said.starts_with("go to ") {
+        // "Go to YouTube" sounds like "go to the top", but it is right.
+        if opens(part).is_some_and(|name| apps::is_known(&name, apps::installed())) {
+            return None;
+        }
         let place = closest(part).filter(|c| sound(c) == sound(part));
         // An unknown place can be something on the screen: "go to the chat".
         return place.or_else(|| {
@@ -160,6 +180,8 @@ mod tests {
             "Open Notepad",
             "mute",
             "open YouTube",
+            "Go to YouTube",
+            "go to GitHub",
         ] {
             assert_eq!(repair(said), None, "{said}");
         }
@@ -190,6 +212,9 @@ mod tests {
             "the food is ready",
             "did you eat",
             "see you tomorrow",
+            "pin it",
+            "open it",
+            "pin that chat",
             "it was a good movie",
             "turn left at the shop",
             "my phone is dead",

@@ -417,6 +417,9 @@ pub fn resolve_open_target(target: &str) -> std::borrow::Cow<'_, str> {
         "reddit" => Cow::Borrowed("https://www.reddit.com"),
         "spotify" => Cow::Borrowed("https://open.spotify.com"),
         "netflix" => Cow::Borrowed("https://www.netflix.com"),
+        "wikipedia" => Cow::Borrowed("https://en.wikipedia.org"),
+        "amazon" => Cow::Borrowed("https://www.amazon.com"),
+        "stack overflow" | "stackoverflow" => Cow::Borrowed("https://stackoverflow.com"),
         "twitch" => Cow::Borrowed("https://www.twitch.tv"),
         "kick" => Cow::Borrowed("https://kick.com"),
         "discord" => Cow::Borrowed("https://discord.com/app"),
@@ -548,19 +551,48 @@ fn window_action(action: &str, app: &str) -> ExecOutcome {
 /// character in the name has a special meaning, and Windows shows no error window.
 #[cfg(windows)]
 fn shell_open(target: &str) -> Result<(), String> {
+    shell_open_with(target, None)
+}
+
+/// The browser in front, so a site opens where the user is, and not in the
+/// standard browser.
+#[cfg(windows)]
+fn browser_in_front() -> Option<String> {
+    const BROWSERS: &[&str] = &[
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+    ];
+    let front = bluemoon_core::winlist::foreground()?;
+    BROWSERS
+        .contains(&front.exe.as_str())
+        .then(|| bluemoon_core::winlist::exe_path(front.pid))
+        .flatten()
+}
+
+#[cfg(windows)]
+fn shell_open_with(target: &str, argument: Option<&str>) -> Result<(), String> {
     use windows::core::{w, PCWSTR};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let argument: Option<Vec<u16>> =
+        argument.map(|a| a.encode_utf16().chain(std::iter::once(0)).collect());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: argument
+            .as_ref()
+            .map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: the struct is complete and `file` lives until the call returns.
+    // SAFETY: the struct is complete, and `file` and `argument` live until the call returns.
     unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.to_string())
 }
 
@@ -593,7 +625,14 @@ fn open_target(target: &str) -> ExecOutcome {
             |a| format!("shell:AppsFolder\\{}", a.id),
         );
         let before_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
-        match shell_open(&launch) {
+        // Only a plain web address goes to the browser as an argument.
+        let is_web = launch.starts_with("https://") && !launch.contains(['"', ' ']);
+        let browser = is_web.then(browser_in_front).flatten();
+        let started = match &browser {
+            Some(browser) => shell_open_with(browser, Some(&launch)),
+            None => shell_open(&launch),
+        };
+        match started {
             Ok(_) => {
                 // Wait up to 1.2 s for the new app/browser window to come to foreground.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);

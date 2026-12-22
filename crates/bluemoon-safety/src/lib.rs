@@ -15,6 +15,7 @@ pub mod gate;
 pub mod injection;
 pub mod rules;
 pub mod scorer;
+pub mod target;
 
 pub use gate::{Assessment, Gate, GateContext, Verdict};
 pub use scorer::{HeuristicScorer, RiskAssessment, RiskScorer, ScorerError};

@@ -304,6 +304,9 @@ pub struct VoiceConfig {
     /// call cannot give them. Set false if you always use headphones.
     #[serde(default = "default_true_voice")]
     pub guard_played_audio: bool,
+    /// Speak the answers with the offline voice of Windows.
+    #[serde(default)]
+    pub speak_replies: bool,
 }
 
 fn default_true_voice() -> bool {
@@ -329,6 +332,7 @@ impl Default for VoiceConfig {
             language: String::new(),
             vad_threshold: default_vad_threshold(),
             guard_played_audio: true,
+            speak_replies: false,
         }
     }
 }

@@ -134,7 +134,12 @@ pub fn plain(spoken: &str) -> String {
         ("switch over to", "switch to"),
         ("hit", "press"),
     ];
-    let mut words: Vec<&str> = spoken.split_whitespace().collect();
+    // A person thinks aloud: "close, uh, Firefox".
+    const THINKING: &[&str] = &["um", "uh", "uhm", "umm", "erm", "hmm"];
+    let mut words: Vec<&str> = spoken
+        .split_whitespace()
+        .filter(|w| !THINKING.contains(&key(w).as_str()))
+        .collect();
     // "Not the Claude website, open the Claude app": only the last part counts.
     if words
         .first()

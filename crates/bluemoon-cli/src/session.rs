@@ -64,11 +64,30 @@ pub struct Session {
     captions: Option<crate::captions::Captions>,
     /// A task for the agent that waits for "yes".
     offered_task: Option<(String, Instant)>,
+    /// When and where "type ..." wrote. The next words can belong to it.
+    wrote: Option<(Instant, isize)>,
+    /// The last calculation, for "type the answer".
+    pub answer: Option<String>,
     /// A window that waits for "confirm" before it closes.
     closing: Option<(String, Instant)>,
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     pub overlay: Option<Arc<Overlay>>,
+}
+
+fn here_and_now() -> Option<(Instant, isize)> {
+    Some((Instant::now(), front_window()?))
+}
+
+/// The recognizer starts each sentence with a capital letter. "I" keeps it.
+fn without_capital(words: &str) -> String {
+    let first = words.split(' ').next().unwrap_or_default();
+    let is_name =
+        first == "I" || first.starts_with("I'") || first.chars().skip(1).any(char::is_uppercase);
+    match words.chars().next() {
+        Some(c) if !is_name => c.to_lowercase().chain(words.chars().skip(1)).collect(),
+        _ => words.to_string(),
+    }
 }
 
 /// How long a new window gets to show its name.
@@ -253,6 +272,16 @@ impl Session {
     #[cfg(windows)]
     fn assist(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
         let words = key(task);
+        if let Some(is_on) = crate::speaker::parse(&words) {
+            crate::speaker::set(is_on);
+            crate::speaker::say("I speak my answers now.");
+            self.say(if is_on {
+                "I speak my answers"
+            } else {
+                "I am quiet"
+            });
+            return Some(Ok(()));
+        }
         match crate::captions::parse(&words) {
             Some(crate::captions::Ask::Stop) => {
                 self.captions = None;
@@ -387,6 +416,7 @@ impl Session {
         if let Some(text) = ask.text {
             self.last_typed = if ask.send { 0 } else { text.chars().count() };
             send(&Command::Type { text })?;
+            self.wrote = (!ask.send).then(here_and_now).flatten();
             if ask.send {
                 std::thread::sleep(Duration::from_millis(300));
                 if app.is_some_and(|a| !in_front(a)) {
@@ -394,13 +424,62 @@ impl Session {
                 }
                 send(&press("enter"))?;
             }
-            self.say("Done");
+            #[cfg(windows)]
+            let has_field = self.ui.can_type(true);
+            #[cfg(not(windows))]
+            let has_field = true;
+            self.say(if has_field {
+                "Done"
+            } else {
+                "I typed it, but I see no text field here."
+            });
         }
         if ask.dictate {
             self.control.store(false, Ordering::SeqCst);
             self.say("Dictation mode. Say control mode to stop.");
         }
         Ok(())
+    }
+
+    /// "yes" or "no" to "Say confirm to ...". The answer is the command to run,
+    /// or an empty text when the user said no.
+    pub fn answered(&mut self, is_yes: bool) -> Option<&'static str> {
+        const VALID: Duration = Duration::from_secs(10);
+        let closes = self
+            .closing
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < VALID);
+        #[cfg(windows)]
+        let presses = self.ui.is_waiting();
+        #[cfg(not(windows))]
+        let presses = false;
+        if !closes && !presses {
+            return None;
+        }
+        if is_yes {
+            return Some("confirm");
+        }
+        self.closing = None;
+        #[cfg(windows)]
+        self.ui.forget();
+        Some("")
+    }
+
+    /// "Type meeting notes" ... "call the bank on Monday": a person takes a
+    /// breath, and the words go on in the same window. `began` is the time of
+    /// the first new word.
+    pub fn goes_on(&mut self, words: &str, began: Instant) -> Option<Result<(), String>> {
+        const BREATH: Duration = Duration::from_millis(2500);
+        let (at, window) = self.wrote?;
+        let is_same = front_window() == Some(window);
+        if began > at + BREATH || !is_same {
+            return None;
+        }
+        let text = format!(", {}", without_capital(words.trim().trim_end_matches('.')));
+        self.last_typed += text.chars().count();
+        let sent = send(&Command::Type { text });
+        self.wrote = here_and_now();
+        Some(sent)
     }
 
     /// Wait until typed words have a place to go.
@@ -489,6 +568,15 @@ impl Session {
         desktop: &dyn DesktopControl,
         dry_run: bool,
     ) -> Result<(), String> {
+        // "Search for rain sounds" on YouTube searches YouTube.
+        let action = match action {
+            Action::Command(task) => {
+                let site = bluemoon_core::winlist::foreground()
+                    .and_then(|w| crate::stream::site_in_title(&w.title));
+                Action::Command(crate::stream::in_context(&task, site))
+            }
+            other => other,
+        };
         match &action {
             Action::Sleep => self.awake = false,
             Action::Wake => self.awake = true,
@@ -577,7 +665,17 @@ impl Session {
                         crate::voice_ui::UiCommand::Point { target } => Some(target.clone()),
                         _ => None,
                     };
+                    let is_described = matches!(
+                        &command,
+                        crate::voice_ui::UiCommand::Click { target, .. }
+                            if crate::voice_ui::is_described(target)
+                    );
                     let result = self.ui.run(command, self.overlay.as_deref());
+                    // "the cheapest flight" is no name of a button. The agent
+                    // reads the window and finds out what it is.
+                    if is_described && matches!(&result, Err(e) if e.contains("do not see")) {
+                        return desktop.run_task(&task, None, None).map(|_| ());
+                    }
                     // No control has that name, so a model looks at the screen.
                     if let (Err(_), Some(target)) = (&result, target) {
                         self.say(&format!("Looking for {target}"));
@@ -607,7 +705,10 @@ impl Session {
                 }
                 Ok(())
             }
-            Action::Stop => desktop.stop(),
+            Action::Stop => {
+                crate::speaker::stop();
+                desktop.stop()
+            }
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
         }
     }

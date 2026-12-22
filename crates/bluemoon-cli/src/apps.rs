@@ -103,6 +103,8 @@ pub const SITES: &[&str] = &[
     "canva",
     "figma",
     "github",
+    "wikipedia",
+    "amazon",
     "twitter",
     "calendar",
     "maps",
