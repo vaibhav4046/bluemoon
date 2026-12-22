@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/moon-dots.svg" alt="A moon made of blue dots." width="180">
+</p>
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
