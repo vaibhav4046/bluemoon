@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-capture"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "bluemoon-core",
  "crossbeam-channel",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-cli"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-core"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-input"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "bluemoon-core",
  "parking_lot",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-llm"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "bluemoon-core",
@@ -340,26 +340,30 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-mcp"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "axum",
  "bluemoon-core",
  "bluemoon-llm",
  "bluemoon-voice",
+ "dirs",
+ "futures-util",
  "parking_lot",
+ "reqwest",
  "rust-embed",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml_edit 0.22.27",
  "tower",
  "tracing",
 ]
 
 [[package]]
 name = "bluemoon-overlay"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "bluemoon-core",
  "parking_lot",
@@ -372,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-safety"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "bluemoon-core",
  "regex",
@@ -385,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-uia"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "bluemoon-core",
  "crossbeam-channel",
@@ -399,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-voice"
-version = "0.14.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "bluemoon-core",

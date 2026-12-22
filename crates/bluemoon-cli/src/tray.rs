@@ -40,6 +40,7 @@ pub fn with_token_fragment(url: &str, token: &str) -> String {
 pub enum TrayMenuAction {
     OpenPopover,
     OpenDashboard,
+    ConnectAi,
     SetMode(Mode),
     StopTasks,
     ToggleOverlay,
@@ -49,6 +50,7 @@ pub enum TrayMenuAction {
 impl TrayMenuAction {
     pub const ID_OPEN_POPOVER: u16 = 1000;
     pub const ID_OPEN_DASHBOARD: u16 = 1001;
+    pub const ID_CONNECT_AI: u16 = 1002;
     pub const ID_MODE_DRY_RUN: u16 = 1010;
     pub const ID_MODE_BACKGROUND: u16 = 1011;
     pub const ID_MODE_DRIVE: u16 = 1012;
@@ -61,6 +63,7 @@ impl TrayMenuAction {
         match self {
             TrayMenuAction::OpenPopover => Self::ID_OPEN_POPOVER,
             TrayMenuAction::OpenDashboard => Self::ID_OPEN_DASHBOARD,
+            TrayMenuAction::ConnectAi => Self::ID_CONNECT_AI,
             TrayMenuAction::SetMode(Mode::DryRun) => Self::ID_MODE_DRY_RUN,
             TrayMenuAction::SetMode(Mode::Background) => Self::ID_MODE_BACKGROUND,
             TrayMenuAction::SetMode(Mode::Drive) => Self::ID_MODE_DRIVE,
@@ -75,6 +78,7 @@ impl TrayMenuAction {
         match id {
             Self::ID_OPEN_POPOVER => Some(Self::OpenPopover),
             Self::ID_OPEN_DASHBOARD => Some(Self::OpenDashboard),
+            Self::ID_CONNECT_AI => Some(Self::ConnectAi),
             Self::ID_MODE_DRY_RUN => Some(Self::SetMode(Mode::DryRun)),
             Self::ID_MODE_BACKGROUND => Some(Self::SetMode(Mode::Background)),
             Self::ID_MODE_DRIVE => Some(Self::SetMode(Mode::Drive)),
@@ -285,6 +289,12 @@ mod win {
                 TrayMenuAction::ID_OPEN_DASHBOARD as usize,
                 w!("Open Full Studio"),
             );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayMenuAction::ID_CONNECT_AI as usize,
+                w!("Connect your AI"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             for (m, id, label) in [
                 (
@@ -377,6 +387,16 @@ mod win {
                     c.borrow()
                         .as_ref()
                         .map(|ctx| with_token_fragment(&ctx.url, &ctx.token))
+                });
+                if let Some(u) = target {
+                    open_url(&u);
+                }
+            }
+            TrayMenuAction::ConnectAi => {
+                let target = TRAY_CTX.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .map(|ctx| with_token_fragment(&format!("{}connect", ctx.url), &ctx.token))
                 });
                 if let Some(u) = target {
                     open_url(&u);

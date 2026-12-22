@@ -567,14 +567,21 @@ fn shell_open(target: &str) -> Result<(), String> {
 /// Open an app, URL, or folder by name through the shell without console flash,
 /// waiting briefly for the launched window to take focus so immediate `type` works.
 fn open_target(target: &str) -> ExecOutcome {
+    let (target, want) = crate::apps::want(target);
     let resolved = resolve_open_target(target);
     #[cfg(windows)]
     {
+        // The installed application comes before a website with the same name.
+        let installed = (want != crate::apps::Want::Website)
+            .then(|| crate::apps::exact(target, crate::apps::installed()))
+            .flatten();
         let plain_name =
             resolved.as_ref() == target.trim() && !target.contains([':', '\\', '/', '.']);
         let app = plain_name
             .then(|| crate::apps::best(target, crate::apps::installed()))
-            .flatten()
+            .flatten();
+        let app = installed
+            .or(app)
             // The safety gate saw the spoken name. A similar name must not turn
             // into a command shell after that.
             .filter(|a| {
@@ -591,10 +598,10 @@ fn open_target(target: &str) -> ExecOutcome {
                 // Wait up to 1.2 s for the new app/browser window to come to foreground.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
                 while std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                     let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
                     if now_hwnd.is_some() && now_hwnd != before_hwnd {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        std::thread::sleep(std::time::Duration::from_millis(40));
                         break;
                     }
                 }
@@ -616,6 +623,7 @@ fn open_target(target: &str) -> ExecOutcome {
     }
     #[cfg(not(windows))]
     {
+        let _ = want;
         ExecOutcome::Refused {
             reason: format!("open is Windows-only here ({:?})", resolved.as_ref()),
         }

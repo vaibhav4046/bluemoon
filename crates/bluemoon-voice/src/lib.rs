@@ -5,6 +5,7 @@ pub mod audio_out;
 pub mod local_onnx;
 pub mod local_speech;
 pub mod mic;
+pub mod mic_volume;
 pub mod native_stt;
 pub mod stt;
 pub mod tts;

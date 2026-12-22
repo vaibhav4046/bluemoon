@@ -18,6 +18,10 @@ rust-embed = { workspace = true }
 bluemoon-core = { workspace = true }
 bluemoon-llm = { workspace = true }
 bluemoon-voice = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
+dirs = { workspace = true }
+toml_edit = "0.22"
 
 [dev-dependencies]
 parking_lot = { workspace = true }

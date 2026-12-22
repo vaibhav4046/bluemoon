@@ -30,4 +30,4 @@ sherpa-rs = { version = "0.6.8", default-features = false, features = ["download
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
+windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }

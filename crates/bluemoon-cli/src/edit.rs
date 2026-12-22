@@ -96,6 +96,19 @@ pub fn keys(spoken: &str) -> Option<Vec<&'static str>> {
     Some(times(chord, count(rest)?))
 }
 
+/// "close three of the tabs", "open two new tabs": the key and how often.
+pub fn tabs(spoken: &str) -> Option<Vec<&'static str>> {
+    const SMALL: &[&str] = &["of", "the", "these", "those", "my", "new", "more", "last"];
+    let said = key(spoken);
+    let words: Vec<&str> = said.split(' ').filter(|w| !SMALL.contains(w)).collect();
+    match words.as_slice() {
+        ["close", n, "tabs"] => Some(times("control+w", count(&[n])?.min(20))),
+        ["open", n, "tabs"] => Some(times("control+t", count(&[n])?.min(20))),
+        ["close", "this", "tab"] => Some(times("control+w", 1)),
+        _ => None,
+    }
+}
+
 /// Remove polite openings and use one verb for each job, so free wording works.
 /// The words after the verb keep their spelling.
 pub fn plain(spoken: &str) -> String {
@@ -122,6 +135,20 @@ pub fn plain(spoken: &str) -> String {
         ("hit", "press"),
     ];
     let mut words: Vec<&str> = spoken.split_whitespace().collect();
+    // "Not the Claude website, open the Claude app": only the last part counts.
+    if words
+        .first()
+        .is_some_and(|w| ["no", "not"].contains(&key(w).as_str()))
+    {
+        let after_comma = (1..words.len()).rev().find(|i| {
+            words[i - 1].ends_with([',', '.'])
+                && ["open", "close", "go", "click", "switch", "type"]
+                    .contains(&key(words[*i]).as_str())
+        });
+        if let Some(at) = after_comma {
+            words.drain(..at);
+        }
+    }
     let starts = |words: &[&str], phrase: &str| {
         let n = phrase.split(' ').count();
         (words.len() > n && key(&words[..n].join(" ")) == key(phrase)).then_some(n)
@@ -250,10 +277,21 @@ mod tests {
     }
 
     #[test]
+    fn some_tabs_close_at_once() {
+        assert_eq!(tabs("Close three of the tabs."), Some(vec!["control+w"; 3]));
+        assert_eq!(tabs("open two new tabs"), Some(vec!["control+t"; 2]));
+        assert_eq!(tabs("close all the tabs"), None);
+    }
+
+    #[test]
     fn free_wording_becomes_the_plain_command() {
         assert_eq!(plain("Can you please launch Notepad"), "open Notepad");
         assert_eq!(plain("i want you to hit enter"), "press enter");
         assert_eq!(plain("Just open VS Code"), "open VS Code");
+        assert_eq!(
+            plain("Not Claude website, open Claude app"),
+            "open Claude app"
+        );
         // A lone word is a command, not an opening.
         assert_eq!(plain("okay"), "okay");
     }

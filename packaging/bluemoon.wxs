@@ -2,7 +2,7 @@
   <Package
     Name="Blue Moon"
     Manufacturer="Blue Moon contributors"
-    Version="0.14.0.0"
+    Version="0.16.0.0"
     Language="1033"
     UpgradeCode="9f4a8a4b-6c2d-4c8f-9d93-2c9d7e0b6a11"
     Scope="perMachine">

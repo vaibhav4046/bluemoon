@@ -63,7 +63,7 @@
       <article>
         <section id="what">
           <p class="big">Blue Moon turns speech into work on your Windows PC. You do not press a key first. You do not learn fixed phrases.</p>
-          <p>Common commands run on your PC with no AI model. Other wording goes to a fast model that selects the command. Long tasks go to an agent that sees the screen.</p>
+          <p>Common commands run on your PC with no AI model. Other wording goes to a fast model that selects the command. Long tasks go to an agent that uses the real buttons and fields of a window, and examines each change.</p>
           <p>Your speech stays on this PC. The model that you select gets the text of a request, and the screen when a task needs it.</p>
           <figure>
             <video controls preload="metadata" src="assets/bluemoon-demo.mp4" aria-label="Blue Moon demo video"></video>
@@ -76,6 +76,7 @@
           <p>Hands-free mode starts in control mode. Speak normally.</p>
           <dl class="says">
             <div><dt>Open and close</dt><dd>"Launch Notepad"</dd><dd>"Go to YouTube"</dd><dd>"Close this window"</dd></div>
+            <div><dt>In one breath</dt><dd>"Open Chrome, go to YouTube and search for lofi"</dd><dd>"Mute and scroll down"</dd></div>
             <div><dt>Type</dt><dd>"Go type in ChatGPT"</dd><dd>"Open Notepad and type buy milk"</dd><dd>"Dictation mode"</dd></div>
             <div><dt>Move and edit</dt><dd>"Go left three words"</dd><dd>"Select line"</dd><dd>"Undo that"</dd></div>
             <div><dt>Click</dt><dd>"Click Save"</dd><dd>"Show numbers", then "Click 5"</dd><dd>"Scroll down"</dd></div>
@@ -87,10 +88,12 @@
         </section>
 
         <section id="speed">
-          <h2>Words appear while you speak</h2>
+          <h2>It works while you speak</h2>
+          <p>Say more than one thing. Blue Moon starts the first part when you begin the next one.</p>
           <p>In dictation mode, Blue Moon types a word when two looks at the sound agree on it. When you stop, it corrects the sentence.</p>
           <table>
             <tr><th scope="row">Last word to the action</th><td>0.27 s</td></tr>
+            <tr><th scope="row">Last word to the end of "Open Notepad and type buy milk and eggs"</th><td>0.85 s</td></tr>
             <tr><th scope="row">First word on the screen</th><td>1.3 s</td></tr>
             <tr><th scope="row">Text behind your voice after that</th><td>0.4 to 1.0 s</td></tr>
             <tr><th scope="row">Your own words to a command</th><td>0.6 to 1.2 s</td></tr>
@@ -125,6 +128,7 @@
             <li>When you name an application, it types only after that window is in front.</li>
             <li>It does not read password fields.</li>
             <li>Press Esc two times, or say "Blue Moon, stop", to stop all tasks.</li>
+            <li>Move the mouse or press a key, and a task on your screen stops.</li>
           </ul>
         </section>
 
@@ -151,8 +155,8 @@
           <h2>Limits</h2>
           <ul>
             <li>Windows does not let normal programs control administrator windows, the lock screen or permission prompts.</li>
-            <li>Blue Moon does not sign in for you.</li>
-            <li>The standard speech model knows English only. Other models know more languages.</li>
+            <li>Blue Moon does not type your passwords. You sign in yourself.</li>
+            <li>Voice commands are in English. A poor microphone or a loud room causes errors.</li>
             <li>The program has no code signature, so Windows can show a warning.</li>
           </ul>
         </section>

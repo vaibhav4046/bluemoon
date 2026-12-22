@@ -1,0 +1,223 @@
+//! The recognizer hears "crawl down" or "open Lord". Blue Moon knows all its
+//! commands, so it can take the one that sounds most like the words.
+
+use crate::apps::{self, sound, App, SITES};
+use crate::stream::{is_command, opens};
+use crate::words::{distance, key};
+
+/// Commands that are safe to guess: each one is easy to undo. A command that
+/// closes, deletes, sends or confirms is never guessed.
+const GUESSABLE: &[&str] = &[
+    "new tab",
+    "next tab",
+    "previous tab",
+    "reopen tab",
+    "refresh",
+    "go back",
+    "go forward",
+    "scroll up",
+    "scroll down",
+    "page up",
+    "page down",
+    "zoom in",
+    "zoom out",
+    "reset zoom",
+    "volume up",
+    "volume down",
+    "mute",
+    "unmute",
+    "pause",
+    "play",
+    "next track",
+    "previous track",
+    "select all",
+    "select line",
+    "select word",
+    "copy that",
+    "undo that",
+    "go to the end",
+    "go to the start",
+    "go to the top",
+    "go to the bottom",
+    "show numbers",
+    "hide numbers",
+    "show desktop",
+    "take a screenshot",
+    "full screen",
+    "maximize",
+    "minimize",
+    "snap left",
+    "snap right",
+    "dictation mode",
+    "control mode",
+    "start captions",
+    "stop captions",
+    "stop listening",
+    "again",
+];
+/// A guess needs at least this many sounds, or it says too little.
+const FEWEST_SOUNDS: usize = 3;
+
+/// The name to open, when no application has the spoken name. Well-known names
+/// come first: "cloud" is Claude, also on a PC with "Google Cloud SDK".
+fn app_name(name: &str, installed: &[App]) -> Option<String> {
+    let is_exact = apps::is_known(name, installed);
+    if is_exact {
+        return None;
+    }
+    apps::sounds_like(name, &[], 8)
+        .or_else(|| {
+            apps::best(name, installed)
+                .is_none()
+                .then(|| apps::sounds_like(name, installed, 4))
+                .flatten()
+        })
+        .filter(|n| !bluemoon_safety::rules::names_a_shell(n))
+}
+
+/// The one command that sounds like the words. `None` when no command is near,
+/// or when two are equally near.
+fn closest(words: &str) -> Option<String> {
+    let said = key(words);
+    let heard = sound(&said);
+    if said.split(' ').count() > 5 || heard.len() < FEWEST_SOUNDS {
+        return None;
+    }
+    let mut scores: Vec<(usize, String)> = GUESSABLE
+        .iter()
+        .map(|c| (*c).to_string())
+        .chain(SITES.iter().map(|s| format!("open {s}")))
+        .filter_map(|command| {
+            let sounds = sound(&command);
+            let far = distance(&sounds, &heard);
+            let spelling = distance(&command, &said);
+            let near = far * 3 <= sounds.len().max(heard.len())
+                && spelling * 2 <= command.len().max(said.len()) + 2;
+            near.then_some((far * 2 + spelling, command))
+        })
+        .collect();
+    scores.sort();
+    let (best, command) = scores.first()?;
+    let clear = scores.get(1).is_none_or(|(second, _)| second > best);
+    clear.then(|| command.clone())
+}
+
+/// Correct one command. `None` when it is right, or when nothing is near.
+pub fn repair(part: &str) -> Option<String> {
+    let said = key(part);
+    if crate::edit::keys(&said).is_some() || GUESSABLE.contains(&said.as_str()) {
+        return None;
+    }
+    // "select ball" can also be a click on "ball", but "select all" is meant.
+    if said.starts_with("select ") {
+        return closest(part).filter(|c| c.starts_with("select "));
+    }
+    // "go to the dead" is a place in the text, not an application.
+    if said.starts_with("go to ") {
+        let place = closest(part).filter(|c| sound(c) == sound(part));
+        // An unknown place can be something on the screen: "go to the chat".
+        return place.or_else(|| {
+            let name = opens(part)?;
+            apps::sounds_like(&name, &[], 5).map(|n| format!("open {n}"))
+        });
+    }
+    if let Some(name) = opens(part) {
+        let has_text = crate::compose::parse(part).is_some_and(|c| c.text.is_some());
+        return (!has_text)
+            .then(|| app_name(&name, apps::installed()))
+            .flatten()
+            .map(|n| format!("open {n}"));
+    }
+    if is_command(part) {
+        return None;
+    }
+    closest(part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_words_become_the_command() {
+        // Real output of the recognizer for a poor microphone.
+        for (heard, meant) in [
+            ("Crawl down.", "scroll down"),
+            ("Select ball.", "select all"),
+            ("New time.", "new tab"),
+            ("Take the screenshots", "take a screenshot"),
+            ("for one cloud", "open claude"),
+        ] {
+            assert_eq!(repair(heard).as_deref(), Some(meant), "{heard}");
+        }
+    }
+
+    #[test]
+    fn right_commands_and_names_stay() {
+        for said in [
+            "Go to the end.",
+            "go to the top",
+            "Open Notepad",
+            "mute",
+            "open YouTube",
+        ] {
+            assert_eq!(repair(said), None, "{said}");
+        }
+        let sdk = [App {
+            name: "Google Cloud SDK Shell".into(),
+            id: "x".into(),
+        }];
+        assert_eq!(app_name("cloud", &sdk), Some("claude".into()));
+        let real = [App {
+            name: "Cloud Drive".into(),
+            id: "x".into(),
+        }];
+        assert_eq!(app_name("cloud", &real), None);
+    }
+
+    #[test]
+    fn talk_stays_talk() {
+        for said in [
+            "I like tea",
+            "how are you today",
+            "what time is it",
+            "she went home",
+            "that is so funny",
+            "are you coming",
+            "I will call you",
+            "no not that one",
+            "give me a minute",
+            "the food is ready",
+            "did you eat",
+            "see you tomorrow",
+            "it was a good movie",
+            "turn left at the shop",
+            "my phone is dead",
+            "yes of course",
+            "where are the keys",
+            "thank you so much",
+            "let us go out",
+            "he is on the train",
+            "wait for me",
+            "I do not know",
+            "that costs too much",
+            "come here please",
+            "it is raining again",
+        ] {
+            assert_eq!(repair(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn risky_commands_are_never_guessed() {
+        for said in ["clothes window", "dilute line", "press center", "confer"] {
+            let got = repair(said).unwrap_or_default();
+            assert!(
+                !["close", "delete", "press", "confirm"]
+                    .iter()
+                    .any(|w| got.starts_with(w)),
+                "{said} -> {got}"
+            );
+        }
+    }
+}

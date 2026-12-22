@@ -17,6 +17,10 @@ pub enum UiCommand {
     ShowNumbers,
     HideNumbers,
     Confirm,
+    /// Move the mouse pointer to a control. Do not press it.
+    Point {
+        target: String,
+    },
     /// Mark a control. Do not press it.
     Show {
         target: String,
@@ -38,6 +42,9 @@ pub fn parse(spoken: &str) -> Option<UiCommand> {
         "hide numbers" => return Some(UiCommand::HideNumbers),
         "confirm" => return Some(UiCommand::Confirm),
         _ => {}
+    }
+    if let Some(target) = point_target(&words) {
+        return Some(UiCommand::Point { target });
     }
     let asked = [
         "where is the ",
@@ -74,6 +81,72 @@ pub fn parse(spoken: &str) -> Option<UiCommand> {
     (!rest.is_empty()).then(|| UiCommand::Click {
         target: rest.to_string(),
         kind,
+    })
+}
+
+/// "take my cursor to where the plus sign is": "plus sign".
+fn point_target(words: &str) -> Option<String> {
+    let words: Vec<&str> = words.split(' ').collect();
+    let at = words
+        .iter()
+        .take(5)
+        .position(|w| ["cursor", "mouse", "pointer"].contains(w))?;
+    let moves = words[..at]
+        .iter()
+        .any(|w| ["take", "move", "put", "bring", "get", "point"].contains(w));
+    let mut rest = &words[at + 1..];
+    let drop_first = [
+        "to", "on", "over", "onto", "where", "the", "there", "a", "at",
+    ];
+    while rest.first().is_some_and(|w| drop_first.contains(w)) {
+        rest = &rest[1..];
+    }
+    while rest
+        .last()
+        .is_some_and(|w| ["is", "there", "and", "please"].contains(w))
+    {
+        rest = &rest[..rest.len() - 1];
+    }
+    // "left 200" is a direction, not a thing.
+    let direction = rest
+        .first()
+        .is_some_and(|w| ["left", "right", "up", "down"].contains(w));
+    (moves && !direction && (1..=5).contains(&rest.len())).then(|| rest.join(" "))
+}
+
+/// What people call a picture on a button, and the name that programs give it.
+fn other_names(target: &str) -> &'static [&'static str] {
+    const PICTURES: &[(&[&str], &[&str])] = &[
+        (&["plus"], &["new tab", "add", "new", "create"]),
+        (&["cross", "x"], &["close"]),
+        (&["dots"], &["settings and more", "more", "options", "menu"]),
+        (&["hamburger", "lines"], &["menu", "navigation"]),
+        (&["gear", "cog"], &["settings"]),
+        (&["magnifier", "magnifying"], &["search"]),
+        (&["bell"], &["notifications"]),
+        (&["house"], &["home"]),
+        (&["bin", "trash"], &["delete", "recycle bin"]),
+        (&["mic"], &["microphone", "dictate", "voice"]),
+    ];
+    PICTURES
+        .iter()
+        .find(|(said, _)| target.split(' ').any(|w| said.contains(&w)))
+        .map_or(&[], |(_, names)| *names)
+}
+
+/// The control for a name or for a picture: "plus sign" finds "New Tab".
+pub fn find_control<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a UiaElement> {
+    best_match(target, elements).or_else(|| {
+        let bare = ["sign", "icon", "symbol", "button"]
+            .iter()
+            .fold(target.to_string(), |t, w| t.replace(w, ""));
+        best_match(bare.trim(), elements)
+            .filter(|_| !bare.trim().is_empty())
+            .or_else(|| {
+                other_names(target)
+                    .iter()
+                    .find_map(|name| best_match(name, elements))
+            })
     })
 }
 
@@ -186,6 +259,20 @@ mod win {
             Ok((window.hwnd, elements))
         }
 
+        /// True when typed words go to a text field of the page, or to the
+        /// document of an editor.
+        pub fn can_type(&mut self, is_editor: bool) -> bool {
+            use bluemoon_uia::engine::Focus;
+            if self.engine.is_none() {
+                self.engine = UiaEngine::spawn().ok();
+            }
+            match self.engine.as_ref().map(UiaEngine::focus) {
+                Some(Ok(Focus::TextBox)) => true,
+                Some(Ok(Focus::Document)) => is_editor,
+                _ => false,
+            }
+        }
+
         /// Press with UI Automation. The mouse is used only when the control
         /// cannot be pressed that way, never after another failure.
         fn press(&mut self, hwnd: isize, element: &UiaElement, kind: Kind) -> Result<(), String> {
@@ -256,10 +343,21 @@ mod win {
                     self.shown = Some((hwnd, elements));
                     Ok(format!("{count} numbers. Say click and a number."))
                 }
+                UiCommand::Point { target } => {
+                    let (_, elements) = self.read()?;
+                    let element =
+                        find_control(&target, &elements).ok_or_else(|| not_here(&target))?;
+                    let at = element.rect.center();
+                    let line = format!("move {:.0} {:.0}", at.x, at.y);
+                    let command =
+                        bluemoon_core::dsl::parse_command(&line).map_err(|e| format!("{e}"))?;
+                    crate::session::send(&command)?;
+                    Ok(format!("{} is here. Say press.", element.name))
+                }
                 UiCommand::Show { target } => {
                     let (_, elements) = self.read()?;
                     let element =
-                        best_match(&target, &elements).ok_or_else(|| not_here(&target))?;
+                        find_control(&target, &elements).ok_or_else(|| not_here(&target))?;
                     if let Some(ov) = overlay {
                         let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
                         let mut rect = element.rect;
@@ -287,7 +385,7 @@ mod win {
                     if let Some(ov) = overlay {
                         ov.clear();
                     }
-                    let element = best_match(&target, &elements)
+                    let element = find_control(&target, &elements)
                         .ok_or_else(|| not_here(&target))?
                         .clone();
                     if needs_confirm(&element) {
@@ -379,6 +477,38 @@ mod tests {
             assert_eq!(parse(said), Some(want), "{said}");
         }
         assert_eq!(parse("where is the best place to eat tonight"), None);
+    }
+
+    #[test]
+    fn the_cursor_goes_to_a_thing() {
+        for (said, target) in [
+            (
+                "Take my cursor to where the plus sign is there",
+                "plus sign",
+            ),
+            ("move the mouse to Save", "save"),
+            ("put my pointer on the address bar please", "address bar"),
+        ] {
+            let want = UiCommand::Point {
+                target: target.into(),
+            };
+            assert_eq!(parse(said), Some(want), "{said}");
+        }
+        assert_eq!(parse("take my cursor"), None);
+        assert_eq!(parse("the mouse ran to the kitchen"), None);
+    }
+
+    #[test]
+    fn a_picture_finds_its_button() {
+        let controls = [
+            control(1, "Close"),
+            control(2, "New Tab"),
+            control(3, "News"),
+        ];
+        let id = |t: &str| find_control(t, &controls).map(|e| e.id);
+        assert_eq!(id("plus sign"), Some(2));
+        assert_eq!(id("cross"), Some(1));
+        assert_eq!(id("rocket"), None);
     }
 
     #[test]

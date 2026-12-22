@@ -3,13 +3,15 @@
 //! Plain speech goes into the focused field. Speech that starts with the wake
 //! words goes to the agent, through the same safety gate as typed tasks.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::phrases::*;
-use crate::session::{record, Session};
+use crate::repair::repair;
+use crate::session::{record, record_line, Session};
+use crate::stream::{in_context, is_command, opens, Progress};
 use crate::words::{key, message};
 use bluemoon_core::config::BlueMoonConfig;
 use bluemoon_mcp::DesktopControl;
@@ -19,13 +21,24 @@ use bluemoon_voice::{EnergyVad, LocalOnnxStt, MicCapture, SttProvider, VadEvent}
 /// Silence that ends an utterance. A short value makes text appear sooner.
 const HANGOVER_MS: f64 = 400.0;
 /// New audio needed before the next look at an unfinished sentence.
-pub(crate) const PARTIAL_EVERY_S: f64 = 0.45;
+pub(crate) const PARTIAL_EVERY_S: f64 = 0.3;
 /// Command mode needs less silence, because commands are short.
 const COMMAND_HANGOVER_MS: f64 = 250.0;
+/// No rule knows the words yet, so the user can still be speaking.
+const BREATH_HANGOVER_MS: f64 = 800.0;
 /// The user thinks about the next words of an unfinished sentence.
 const OPEN_ENDED_HANGOVER_MS: f64 = 1200.0;
 /// Silence that starts the look ahead. Shorter gaps are inside words.
 const AHEAD_MS: f64 = 90.0;
+/// After a command or the words "Blue Moon", other words can still be for Blue
+/// Moon during this time. Later, talk in the room stays on this PC and gets no
+/// answer: only known commands and "Blue Moon, ..." work.
+const ATTENTION: Duration = Duration::from_secs(45);
+/// Below this level there is no voice, only the room. The speech model writes
+/// "Thank you" for silence, and such words must not go to a model.
+const SILENCE_DBFS: f64 = -58.0;
+/// A voice below this level is hard to understand.
+const QUIET_MIC_DBFS: f64 = -48.0;
 /// Audio shorter than this is a click or a cough.
 const MIN_UTTERANCE_S: f64 = 0.35;
 
@@ -150,6 +163,33 @@ impl OutputWatch {
     }
 }
 
+/// A microphone that Windows keeps quiet is the most usual reason for wrong
+/// words. Ask, because the volume is a setting of the user.
+fn offer_louder_mic(overlay: &Overlay) {
+    use bluemoon_voice::mic_volume;
+    const GOOD: f32 = 0.95;
+    let Some(volume) = mic_volume::get().filter(|v| v.is_low()) else {
+        return;
+    };
+    let now = if volume.muted {
+        "Your microphone is muted.".to_string()
+    } else {
+        format!("Your microphone volume is {:.0} %.", volume.level * 100.0)
+    };
+    record_line(&now);
+    let mut ask = bluemoon_overlay::ModalRequest::new(
+        format!("{now} Blue Moon cannot understand a quiet voice."),
+        "This changes the volume of the microphone in Windows.",
+    );
+    ask.title = "Make the microphone louder?".into();
+    ask.confirm_label = "Make it louder".into();
+    ask.cancel_label = "Not now".into();
+    if overlay.ask_modal(ask, Duration::from_secs(60)) && mic_volume::set(GOOD) {
+        overlay.set_pill(CompanionState::Done, "The microphone is louder now.");
+        record_line("microphone volume set to 95 %");
+    }
+}
+
 /// Run from the terminal until the process stops.
 pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
     let desktop = Arc::new(crate::desktop::LocalDesktop::new(cfg.clone()));
@@ -193,7 +233,8 @@ pub fn listen(
                 ));
                 MicCapture::from_recording(samples, rate)
             }
-            None => MicCapture::start().map_err(|e| format!("microphone: {e}"))?,
+            None => MicCapture::start_named(&cfg.voice.microphone)
+                .map_err(|e| format!("microphone: {e}"))?,
         };
         Ok((stt, mic))
     });
@@ -223,15 +264,17 @@ pub fn listen(
     let control = Arc::new(AtomicBool::new(!opts.hold));
     let worker_control = control.clone();
     // The sentence in progress needs more words, so a pause does not end it.
-    let open_ended = Arc::new(AtomicBool::new(false));
-    let worker_open_ended = open_ended.clone();
+    let pause = Arc::new(AtomicU32::new(0));
+    let worker_pause = pause.clone();
     let worker_overlay = overlay.clone();
     let engine = stt.name().to_string();
     let dry_run = opts.dry_run;
     // A held key would turn live text and backspace into shortcuts.
     let live_typing = !opts.hold && !opts.dry_run;
     // A fast model reads the sentences that no rule knows.
-    let models = crate::intent::providers(cfg);
+    let mut models = crate::intent::providers(cfg);
+    let mut planner = desktop.current_planner();
+    let settings = cfg.clone();
     // Set when dictation stops, so queued speech is not typed afterwards.
     let closed = Arc::new(AtomicBool::new(false));
     let worker_closed = closed.clone();
@@ -242,6 +285,10 @@ pub fn listen(
         };
         let mut session = Session::new(worker_control, worker_overlay.clone());
         let mut opened: Option<String> = None;
+        let mut progress = Progress::default();
+        let mut told_quiet = false;
+        // The last time that the user surely spoke to Blue Moon.
+        let mut spoken_to = Instant::now();
         let mut memory = crate::memory::Memory::load();
         // The text of the last look, and how much audio it had.
         let mut ahead: Option<(u64, usize, String)> = None;
@@ -254,7 +301,11 @@ pub fn listen(
                     (u, Some(voiced), played, id)
                 }
             };
-            let started = Instant::now();
+            let level = bluemoon_voice::rms_dbfs(&utterance);
+            if level < SILENCE_DBFS {
+                worker_busy.store(false, Ordering::SeqCst);
+                continue;
+            }
             // The last look already had every word: use its text at once.
             let ready = ahead.take().filter(|(same, samples, _)| {
                 *same == id && voiced_end.is_some_and(|end| *samples >= end)
@@ -263,7 +314,7 @@ pub fn listen(
                 Some((_, _, text)) => Ok(text),
                 None => runtime.block_on(stt.transcribe(&utterance, rate)),
             };
-            let text = match read {
+            let mut text = match read {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("speech-to-text: {e}");
@@ -275,33 +326,107 @@ pub fn listen(
                 break;
             }
             if voiced_end.is_none() {
-                worker_open_ended.store(is_open_ended(&text), Ordering::SeqCst);
+                let control_now = session.control.load(Ordering::SeqCst);
+                let wait = if is_open_ended(&text) {
+                    OPEN_ENDED_HANGOVER_MS
+                } else if control_now && words_for_us(&text, true).is_some_and(|t| !is_complete(&t))
+                {
+                    BREATH_HANGOVER_MS
+                } else {
+                    0.0
+                };
+                worker_pause.store(wait as u32, Ordering::SeqCst);
                 ahead = Some((id, utterance.len(), text.clone()));
                 if session.awake {
                     show(&worker_overlay, CompanionState::Listening, text.trim());
                     if live_typing && !session.control.load(Ordering::SeqCst) {
                         session.hear_live(&text);
                     }
-                    let early =
-                        early_open(&text).filter(|a| !over_audio && opened.as_ref() != Some(a));
-                    if let Some(app) = early {
-                        println!(
-                            "{:>5} ms  early: open {app:?}",
-                            started.elapsed().as_millis()
-                        );
-                        if !dry_run {
-                            let line = format!("open {app:?}");
-                            if let Err(e) = desktop.act(&[line]) {
-                                eprintln!("{e}");
+                    // Parts of the sentence that are complete run now.
+                    let ours = words_for_us(&text, session.control.load(Ordering::SeqCst));
+                    if let Some(ours) = ours.filter(|_| !over_audio) {
+                        for part in progress.ready(id, &ours) {
+                            println!("      while you speak  {part:?}");
+                            let part = repair(&part).unwrap_or(part);
+                            let part = in_context(&part, opened.as_deref());
+                            if !dry_run {
+                                if let Err(e) =
+                                    session.step(&part, opened.as_deref(), desktop.as_ref())
+                                {
+                                    session.say(&message(&e));
+                                }
                             }
+                            opened = opens(&part).or(opened);
                         }
-                        opened = Some(app);
                     }
                 }
                 worker_busy.store(false, Ordering::SeqCst);
                 continue;
             }
+            let is_noise = key(&text).is_empty() || is_other_writing(&text);
+            if is_noise && session.control.load(Ordering::SeqCst) {
+                continue;
+            }
+            if level < QUIET_MIC_DBFS && !told_quiet {
+                told_quiet = true;
+                session.say("Your microphone is quiet. Move closer, or turn it up in Windows.");
+            }
+            // What is left of a sentence with more than one command.
+            let ours = words_for_us(&text, session.control.load(Ordering::SeqCst))
+                .filter(|_| session.awake && !over_audio);
+            if let Some(left) = ours.and_then(|t| progress.rest(id, &t)) {
+                let mut unknown = Vec::new();
+                for part in left {
+                    let part = repair(&part).unwrap_or(part);
+                    let part = in_context(&part, opened.as_deref());
+                    if !unknown.is_empty() || !is_command(&part) {
+                        unknown.push(part);
+                        continue;
+                    }
+                    println!(
+                        "{:>5} ms after the last word  {part:?}",
+                        spoke_at.elapsed().as_millis()
+                    );
+                    record(&part, &Action::Command(part.clone()), level);
+                    let part = memory.expand(&part);
+                    let done = if dry_run {
+                        Ok(())
+                    } else {
+                        session.step(&part, opened.as_deref(), desktop.as_ref())
+                    };
+                    match done {
+                        Ok(()) => {
+                            memory.worked(&key(&part), &part);
+                        }
+                        Err(e) => {
+                            session.say(&message(&e));
+                            break;
+                        }
+                    }
+                    opened = opens(&part).or(opened);
+                }
+                spoken_to = Instant::now();
+                if unknown.is_empty() {
+                    opened = None;
+                    continue;
+                }
+                // The other words get the usual way: memory, then a model.
+                text = unknown.join(" and ");
+            }
             opened = None;
+            let heard = text.clone();
+            // A command that was misheard, unless the user taught this sentence.
+            let ours = words_for_us(&text, session.control.load(Ordering::SeqCst))
+                .filter(|_| session.awake && !over_audio)
+                .filter(|t| !memory.knows(&key(&crate::edit::plain(t))));
+            if let Some(better) = ours.and_then(|t| repair(&t)) {
+                println!("        {:?} sounds like {better:?}", text.trim());
+                text = if session.control.load(Ordering::SeqCst) {
+                    better
+                } else {
+                    format!("Blue Moon, {better}")
+                };
+            }
             let mut action = route_in(&text, session.awake, session.control.load(Ordering::SeqCst));
             // Text for the screen gets the user's own shortcuts.
             action = match action {
@@ -313,12 +438,26 @@ pub fn listen(
                 }
                 other => other,
             };
-            record(&text, &action);
             if session.end_live(&action) {
+                record(&heard, &action, level);
                 continue;
+            }
+            let has_name = words_for_us(&text, false).is_some();
+            if has_name {
+                spoken_to = Instant::now();
+            }
+            let attentive = spoken_to.elapsed() < ATTENTION;
+            // The user can select another model while this runs.
+            let now = desktop.current_planner();
+            if now != planner {
+                let mut cfg = settings.with_saved_services();
+                cfg.model.planner = now.clone().unwrap_or_default();
+                models = crate::intent::providers(&cfg);
+                planner = now;
             }
             // Free wording: the model says which command the sentence means.
             let unknown = action == Action::Ignore
+                && attentive
                 && session.awake
                 && !over_audio
                 && session.control.load(Ordering::SeqCst)
@@ -365,7 +504,6 @@ pub fn listen(
                 .and_then(|_| memory.command_for(&sentence));
             if let Some(command) = known_command {
                 action = route_in(&command, true, true);
-                record(&text, &action);
             } else if unknown && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
@@ -381,12 +519,22 @@ pub fn listen(
                         learning = Some(command);
                     }
                     Some(Meaning::Task) => {
+                        record(
+                            &heard,
+                            &Action::Command(format!("yes? {}", text.trim())),
+                            level,
+                        );
                         session.offer_task(text.trim());
                         continue;
                     }
                     Some(Meaning::Nothing) | None => {}
                 }
-                record(&text, &action);
+            }
+            // Talk in the room is nobody's record: write only that it was ignored.
+            if action == Action::Ignore && !attentive {
+                record("", &action, level);
+            } else {
+                record(&heard, &action, level);
             }
             println!(
                 "{:>5} ms after the last word  {action:?}",
@@ -403,6 +551,9 @@ pub fn listen(
                 continue;
             }
             if action == Action::Ignore && session.control.load(Ordering::SeqCst) {
+                if !attentive {
+                    continue;
+                }
                 // Say why nothing occurred, or the user cannot know.
                 session.say(&format!("Not a command: {}", text.trim()));
                 memory.missed(&sentence);
@@ -413,7 +564,10 @@ pub fn listen(
             match session.apply(action, desktop.as_ref(), dry_run) {
                 // Only a command that worked is worth remembering.
                 Ok(()) => {
-                    if let Some(command) = &learning {
+                    spoken_to = Instant::now();
+                    // A window that waits for "confirm" did not work yet.
+                    let is_done = |c: &&String| close_target(&key(c)).is_none();
+                    if let Some(command) = learning.as_ref().filter(is_done) {
                         memory.learn(&sentence, command);
                     }
                     if let Action::Command(command) = &session_action {
@@ -451,6 +605,15 @@ pub fn listen(
         }
     );
     show(&overlay, CompanionState::Listening, "");
+    record_line(&format!(
+        "start {}, microphone {:?}, speech {engine}",
+        env!("CARGO_PKG_VERSION"),
+        bluemoon_voice::mic::input_name().unwrap_or_default()
+    ));
+
+    if let (Some(overlay), None) = (overlay.clone(), &opts.recording) {
+        std::thread::spawn(move || offer_louder_mic(&overlay));
+    }
 
     let detector = bluemoon_voice::silero(rate);
     if detector.is_some() {
@@ -474,13 +637,12 @@ pub fn listen(
     let mut id = 0u64;
     let began = Instant::now();
     while !stop.load(Ordering::SeqCst) && length.is_none_or(|l| began.elapsed() < l) {
-        vad.set_hangover_ms(if open_ended.load(Ordering::SeqCst) {
-            OPEN_ENDED_HANGOVER_MS
-        } else if control.load(Ordering::SeqCst) {
+        let usual = if control.load(Ordering::SeqCst) {
             COMMAND_HANGOVER_MS
         } else {
             HANGOVER_MS
-        });
+        };
+        vad.set_hangover_ms(usual.max(f64::from(pause.load(Ordering::SeqCst))));
         let mut so_far: Option<Vec<i16>> = None;
         let chunk = mic.next_chunk(Duration::from_millis(100));
         if let Some(watch) = &mut speaker {
@@ -531,7 +693,7 @@ pub fn listen(
         if finished {
             seen = 0;
             id += 1;
-            open_ended.store(false, Ordering::SeqCst);
+            pause.store(0, Ordering::SeqCst);
         }
         if finished || (!opts.hold && vad.is_idle()) {
             (playing, quiet, key_held) = (0, 0, false);
@@ -566,36 +728,15 @@ pub fn listen(
 mod tests {
     use super::*;
 
-    /// A recording in growing pieces, as the listen loop sends it. Needs the
-    /// speech model and `BLUEMOON_TEST_WAV`: `cargo test -- --ignored early_live`.
-    #[tokio::test]
-    #[ignore]
-    async fn early_live() {
-        let path = std::env::var("BLUEMOON_TEST_WAV").unwrap();
-        let (samples, rate) = bluemoon_voice::read_wav(std::path::Path::new(&path)).unwrap();
-        let stt = speech(&BlueMoonConfig::default()).unwrap();
-        let step = (PARTIAL_EVERY_S * f64::from(rate)) as usize;
-        let total = samples.len() as f64 / f64::from(rate);
-        let mut end = step;
-        while end < samples.len() {
-            let text = stt.transcribe(&samples[..end], rate).await.unwrap();
-            if let Some(app) = early_open(&text) {
-                let at = end as f64 / f64::from(rate);
-                println!("open {app:?} after {at:.1} s of {total:.1} s: {text:?}");
-                return;
-            }
-            end += step;
-        }
-        panic!("no early open in {total:.1} s");
-    }
-
     /// How well the speech model hears short commands. Put `c0.wav`, `c1.wav`
     /// and so on in `BLUEMOON_TEST_DIR`: `cargo test -- --ignored heard_live`.
     #[tokio::test]
     #[ignore]
     async fn heard_live() {
         let dir = std::path::PathBuf::from(std::env::var("BLUEMOON_TEST_DIR").unwrap());
-        let stt = speech(&BlueMoonConfig::default()).unwrap();
+        let mut cfg = BlueMoonConfig::default();
+        cfg.model.stt = std::env::var("BLUEMOON_TEST_STT").unwrap_or_default();
+        let stt = speech(&cfg).unwrap();
         for n in 0.. {
             let Ok((samples, rate)) = bluemoon_voice::read_wav(&dir.join(format!("c{n}.wav")))
             else {
@@ -603,10 +744,11 @@ mod tests {
             };
             let started = Instant::now();
             let text = stt.transcribe(&samples, rate).await.unwrap();
+            let text = repair(&text).unwrap_or(text);
             println!(
                 "{:>4} ms  {text:?} -> {:?}",
                 started.elapsed().as_millis(),
-                route_in(&text, true, true)
+                route_in(&repair(&text).unwrap_or(text.clone()), true, true)
             );
         }
     }

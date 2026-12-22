@@ -118,6 +118,8 @@ fn candidate_dirs() -> Vec<PathBuf> {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let lp = PathBuf::from(local);
         out.push(lp.join("Programs").join("codex"));
+        // The ChatGPT app for Windows brings its own copy.
+        out.push(lp.join("OpenAI").join("Codex").join("bin"));
         out.push(lp.join("Microsoft").join("WinGet").join("Links"));
     }
     out

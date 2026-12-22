@@ -40,6 +40,11 @@ pub fn key_for(cfg: &BlueMoonConfig, provider: &str) -> Result<Option<String>, P
             return Ok(Some(v));
         }
     }
+    // The user pasted this key for this service, so an old key in an
+    // environment variable must not win.
+    if let Some(v) = secrets::stored_key(provider) {
+        return Ok(Some(v));
+    }
     if !p.key_env.is_empty() {
         if let Ok(v) = std::env::var(&p.key_env) {
             if !v.trim().is_empty() {

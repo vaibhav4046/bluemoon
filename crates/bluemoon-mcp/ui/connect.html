@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect your AI - Blue Moon</title>
+  <meta name="color-scheme" content="dark light">
+  <link rel="stylesheet" href="/assets/tokens.css">
+  <link rel="stylesheet" href="/assets/connect.css">
+</head>
+<body>
+  <main>
+    <header class="top">
+      <span class="moon" aria-hidden="true"></span>
+      <div>
+        <h1>Connect your AI</h1>
+        <p id="now" role="status">Looking at your accounts...</p>
+      </div>
+    </header>
+
+    <section aria-labelledby="signin-h">
+      <h2 id="signin-h">Sign in</h2>
+      <p class="hint">Use the plan that you already pay for. The sign-in opens in the program of that company. Blue Moon never sees your password.</p>
+      <ul class="rows" id="sign-ins"></ul>
+    </section>
+
+    <section aria-labelledby="keys-h">
+      <h2 id="keys-h">Use a key</h2>
+      <p class="hint">Get a key, paste it, done. Windows keeps it encrypted on this PC.</p>
+      <ul class="rows" id="keys"></ul>
+    </section>
+
+    <section aria-labelledby="own-h">
+      <h2 id="own-h">Your own server</h2>
+      <p class="hint">Ollama, LM Studio, OpenClaw, or any address that speaks the OpenAI format.</p>
+      <ul class="rows" id="local"></ul>
+      <form id="own" class="own">
+        <label>Address <input name="url" type="url" required placeholder="http://127.0.0.1:1234/v1" autocomplete="off" spellcheck="false"></label>
+        <label>Model <input name="spec" required placeholder="model name" autocomplete="off" spellcheck="false"></label>
+        <label>Key <span class="soft">(if it needs one)</span> <input name="key" type="password" autocomplete="off"></label>
+        <button type="submit">Test and use</button>
+        <p class="said" role="status"></p>
+      </form>
+    </section>
+
+    <section aria-labelledby="apps-h">
+      <h2 id="apps-h">Let other AI apps use Blue Moon</h2>
+      <p class="hint">These apps can then open, click and type on this PC, through the same safety checks.</p>
+      <ul class="rows" id="clients"></ul>
+    </section>
+  </main>
+
+  <template id="row">
+    <li>
+      <span class="logo" aria-hidden="true"></span>
+      <div class="who"><strong></strong><span class="state"></span></div>
+      <div class="do"></div>
+      <div class="more" hidden></div>
+      <p class="said" role="status"></p>
+    </li>
+  </template>
+  <script src="/assets/connect.js" type="module"></script>
+</body>
+</html>
