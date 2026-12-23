@@ -7,7 +7,7 @@ use bluemoon_core::frame::{
 use bluemoon_core::types::Rect;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -83,6 +83,8 @@ pub struct CaptureSession {
     join: Option<std::thread::JoinHandle<()>>,
     pub region: Rect,
     last_error: Arc<Mutex<Option<String>>>,
+    /// The time of the last request for a fresh picture.
+    want_after: Arc<AtomicU64>,
 }
 
 impl CaptureSession {
@@ -95,12 +97,14 @@ impl CaptureSession {
         let stop = Arc::new(AtomicBool::new(false));
         let last_error = Arc::new(Mutex::new(None));
         let (tx, rx) = bounded::<CapturedFrame>(4);
+        let want_after = Arc::new(AtomicU64::new(0));
         let join = {
+            let want_after = want_after.clone();
             let stop = stop.clone();
             let last_error = last_error.clone();
             std::thread::Builder::new()
                 .name("bluemoon-capture".into())
-                .spawn(move || run_loop(opts, region, stop, tx, last_error))
+                .spawn(move || run_loop(opts, region, stop, want_after, tx, last_error))
                 .map_err(|e| CaptureError::Backend(e.to_string()))?
         };
         Ok(Self {
@@ -109,12 +113,31 @@ impl CaptureSession {
             join: Some(join),
             region,
             last_error,
+            want_after,
         })
     }
 
     /// Block until the next frame (or the timeout).
     pub fn next_frame(&self, timeout: std::time::Duration) -> Option<CapturedFrame> {
         self.rx.recv_timeout(timeout).ok()
+    }
+
+    /// A picture of the screen after this call. Older pictures in the queue can
+    /// show a field that moved since, so the password mask would miss it.
+    pub fn fresh_frame(&self, timeout: std::time::Duration) -> Option<CapturedFrame> {
+        let since = now_ms().max(1);
+        self.want_after.store(since, Ordering::SeqCst);
+        let end = std::time::Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let f = self.rx.recv_timeout(left).ok()?;
+            if f.jpeg.is_empty() {
+                return None;
+            }
+            if f.ts_ms > since {
+                return Some(f);
+            }
+        }
     }
 
     pub fn try_next(&self) -> Option<CapturedFrame> {
@@ -253,6 +276,7 @@ fn run_loop(
     opts: CaptureOptions,
     region: Rect,
     stop: Arc<AtomicBool>,
+    want_after: Arc<AtomicU64>,
     tx: Sender<CapturedFrame>,
     last_error: Arc<Mutex<Option<String>>>,
 ) {
@@ -268,15 +292,22 @@ fn run_loop(
     });
     let mut failures = 0u32;
     let mut seq = 0u64;
+    let mut last_sent = 0u64;
 
-    // Try WGC first; fall back to GDI when unavailable (RDP, CI, old GPUs).
+    // GDI reads the screen as it is now. WGC keeps old pictures in its own
+    // queue, and then the password mask does not match the picture.
+    // ponytail: GDI only; use WGC again when each frame carries its own time.
     #[cfg(windows)]
-    let mut wgc = crate::wgc::WgcCapture::for_monitor(region).ok();
+    let mut wgc: Option<crate::wgc::WgcCapture> = None;
     #[cfg(not(windows))]
     let mut wgc: Option<()> = None;
 
     while !stop.load(Ordering::SeqCst) {
         let started = std::time::Instant::now();
+        // The time of the picture is the time of the grab, not of the encode.
+        let grabbed = now_ms();
+        let want = want_after.load(Ordering::SeqCst);
+        let asked = want > last_sent;
         let raw = match grab(&mut wgc, region) {
             Ok(f) => {
                 failures = 0;
@@ -320,11 +351,12 @@ fn run_loop(
         );
 
         let thumb = raw.thumbnail_luma(64, 36);
-        let changed = gate.should_send(&thumb, now_ms())
+        let due = gate.should_send(&thumb, now_ms())
             && dirty_gate
                 .as_mut()
                 .is_none_or(|dg| dg.should_send(&raw, None, now_ms()));
-        if changed {
+        // A request is open until a picture from after it goes out.
+        if due || (asked && grabbed > want) {
             let (tw, th) =
                 bluemoon_core::coord::fit_longest_edge(raw.width, raw.height, opts.max_edge);
             let scaled = downscale_bgra(&raw, tw, th);
@@ -337,10 +369,11 @@ fn run_loop(
                         raw: scaled,
                         region,
                         scale,
-                        ts_ms: now_ms(),
+                        ts_ms: grabbed,
                         changed: true,
                         seq,
                     };
+                    last_sent = grabbed;
                     if !send_or_stop(&tx, frame, &stop) {
                         return; // shutdown requested or consumer gone
                     }

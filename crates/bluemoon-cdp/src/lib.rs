@@ -217,28 +217,6 @@ impl CdpClient {
         Ok(format_dom_snapshot(&elements))
     }
 
-    pub async fn click_selector(&mut self, selector: &str) -> Result<Value, CdpError> {
-        let sel = serde_json::to_string(selector).map_err(|e| CdpError::Protocol(e.to_string()))?;
-        self.call(
-            "Runtime.evaluate",
-            json!({ "expression": format!("document.querySelector({sel})?.click()"), "returnByValue": true }),
-        )
-        .await
-    }
-
-    pub async fn fill_selector(&mut self, selector: &str, value: &str) -> Result<Value, CdpError> {
-        let sel = serde_json::to_string(selector).map_err(|e| CdpError::Protocol(e.to_string()))?;
-        let val = serde_json::to_string(value).map_err(|e| CdpError::Protocol(e.to_string()))?;
-        let js = format!(
-            "(()=>{{const e=document.querySelector({sel});if(!e)return false;e.focus();e.value={val};e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return true;}})()"
-        );
-        self.call(
-            "Runtime.evaluate",
-            json!({ "expression": js, "returnByValue": true }),
-        )
-        .await
-    }
-
     pub async fn scroll(&mut self, dy: i32) -> Result<Value, CdpError> {
         self.call(
             "Runtime.evaluate",

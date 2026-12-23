@@ -267,15 +267,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "bluemoon_cdp",
-            "description": "Opt-in loopback Browser CDP fast lane (snapshot, navigate, click, fill, extract_text) when [browser] cdp_enabled = true.",
+            "description": "Opt-in loopback Browser CDP fast lane (targets, snapshot, navigate, scroll, extract_text) when [browser] cdp_enabled = true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["targets", "snapshot", "navigate", "click", "fill", "scroll", "extract_text"] },
+                    "action": { "type": "string", "enum": ["targets", "snapshot", "navigate", "scroll", "extract_text"] },
                     "url": { "type": "string" },
-                    "selector": { "type": "string" },
-                    "value": { "type": "string" },
-                    "expression": { "type": "string" },
                     "dy": { "type": "integer" }
                 },
                 "required": ["action"],

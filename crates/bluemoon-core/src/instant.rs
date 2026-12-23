@@ -77,47 +77,39 @@ pub fn looks_like_type_instruction(text: &str) -> bool {
     if low.is_empty() {
         return false;
     }
-    const DANGLING_PREFIXES: &[&str] = &[
-        "in the ",
-        "into the ",
-        "in this ",
-        "into this ",
-        "on the ",
-        "on this ",
-        "at the ",
-        "at my ",
-        "where ",
+    // Only words about the typing itself. "type where are you" is text.
+    const CORRECTIONS: &[&str] = &[
+        "where my cursor",
+        "where the cursor",
+        "my cursor is",
+        "at my cursor",
+        "at the cursor",
+        "not the full word",
+        "not full word",
+        "not the whole sentence",
+        "not the whole thing",
     ];
-    if DANGLING_PREFIXES.iter().any(|p| low.starts_with(p)) {
+    if CORRECTIONS.iter().any(|p| low.contains(p)) {
         return true;
     }
-    const META_PHRASES: &[&str] = &[
-        "my cursor",
-        "the cursor",
-        "where my",
-        "where the",
-        "not the",
-        "just the",
-        "only the",
-        "full words",
-        "whole sentence",
-        "instead of",
-        "in this box",
-        "in the box",
-        "in this field",
-        "in the field",
-        "in this chat",
-        "in the chat",
-        "at the cursor",
-        "at my cursor",
-        "over here",
-        "right here",
-        "over there",
-        "don't type",
-        "do not type",
-        "without typing",
-    ];
-    META_PHRASES.iter().any(|p| low.contains(p))
+    // "in the hello", "type hello in the chat box": a place, not text.
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let n = words.len();
+    // "in the morning" is text. "in the box" is not.
+    let is_in_the_one = n == 3
+        && words[0] == "in"
+        && words[1] == "the"
+        && matches!(words[2], "hello" | "box" | "field" | "chat");
+    // "chat box" and "text field" are one place.
+    let is_two_words = n >= 4
+        && matches!(words[n - 2], "chat" | "text" | "search")
+        && matches!(words[n - 1], "box" | "field");
+    let end = if is_two_words { n - 1 } else { n };
+    let ends_at_a_place = (3..=5).contains(&end)
+        && words[end - 3] == "in"
+        && matches!(words[end - 2], "the" | "this")
+        && matches!(words[end - 1], "box" | "field" | "chat");
+    is_in_the_one || ends_at_a_place
 }
 
 /// Match one user phrase. Returns the DSL lines to run, or None.
@@ -879,6 +871,18 @@ mod tests {
             vec!["open \"example.com\""]
         );
         assert!(match_instant("type in the hello", &ctx(), &mut st, 0).is_none());
+        for text in [
+            "where are you",
+            "i am not the manager",
+            "in the morning",
+            "on the way home",
+            "i will be at the office at five",
+        ] {
+            assert!(!looks_like_type_instruction(text), "{text}");
+        }
+        for text in ["hello in the chat box", "hello, not the full word"] {
+            assert!(looks_like_type_instruction(text), "{text}");
+        }
         assert!(match_instant(
             "type in the hello, where my cursor is there, just the hello, not the full words",
             &ctx(),

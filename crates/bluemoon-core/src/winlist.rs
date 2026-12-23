@@ -101,6 +101,15 @@ mod imp {
         // SAFETY: no arguments.
         unsafe { GetCurrentProcessId() }
     }
+    /// True for a layered or click-through window. You can see through it.
+    pub fn is_see_through(hwnd: isize) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+        // SAFETY: reads a style word; an invalid handle gives 0.
+        let style = unsafe { GetWindowLongPtrW(HWND(hwnd as *mut _), GWL_EXSTYLE) } as u32;
+        style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) != 0
+    }
 
     /// Every visible, non-cloaked, non-minimized top-level window in native
     /// top-to-bottom Z-order.

@@ -64,6 +64,8 @@ pub struct Session {
     captions: Option<crate::captions::Captions>,
     /// A task for the agent that waits for "yes".
     offered_task: Option<(String, Instant)>,
+    /// When and where "type ..." wrote. The next words can belong to it.
+    wrote: Option<(Instant, isize)>,
     /// The window of the text that "scratch that" erases.
     typed_in: Option<isize>,
     /// The last calculation, for "type the answer".
@@ -73,6 +75,40 @@ pub struct Session {
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     pub overlay: Option<Arc<Overlay>>,
+}
+
+fn here_and_now() -> Option<(Instant, isize)> {
+    Some((Instant::now(), front_window()?))
+}
+
+/// The recognizer starts each sentence with a capital letter. "I" keeps it.
+fn without_capital(words: &str) -> String {
+    let first = words.split(' ').next().unwrap_or_default();
+    let is_name =
+        first == "I" || first.starts_with("I'") || first.chars().skip(1).any(char::is_uppercase);
+    match words.chars().next() {
+        Some(c) if !is_name => c.to_lowercase().chain(words.chars().skip(1)).collect(),
+        _ => words.to_string(),
+    }
+}
+
+/// "No, just hello" and "All right, and go to ..." talk to Blue Moon.
+fn talks_back(words: &str) -> bool {
+    const OPENERS: &[&str] = &[
+        "no", "not", "nope", "wait", "sorry", "actually", "alright", "all", "okay", "ok", "i",
+        "that", "delete", "remove", "blue", "now", "can", "could",
+    ];
+    let k = key(words);
+    let mut w = k.split_whitespace();
+    let first = w.next().unwrap_or_default();
+    match first {
+        // "All the files are ready" and "I will be late" are text.
+        "all" => w.next() == Some("right"),
+        "i" => matches!(w.next(), Some("said" | "meant")),
+        "can" | "could" => w.next() == Some("you"),
+        "that" => matches!(w.next(), Some("is" | "was")) && w.next() == Some("wrong"),
+        _ => OPENERS.contains(&first),
+    }
 }
 
 /// How long a new window gets to show its name.
@@ -427,6 +463,7 @@ impl Session {
             self.last_typed = if ask.send { 0 } else { text.chars().count() };
             self.typed_in = front_window();
             send(&Command::Type { text })?;
+            self.wrote = (!ask.send).then(here_and_now).flatten();
             if ask.send {
                 std::thread::sleep(Duration::from_millis(300));
                 if app.is_some_and(|a| !in_front(a)) {
@@ -473,6 +510,23 @@ impl Session {
         #[cfg(windows)]
         self.ui.forget();
         Some("")
+    }
+
+    /// "Type meeting notes" ... "call the bank on Monday": a person takes a
+    /// breath, and the words go on in the same window. `began` is the time of
+    /// the first new word.
+    pub fn goes_on(&mut self, words: &str, began: Instant) -> Option<Result<(), String>> {
+        const BREATH: Duration = Duration::from_millis(2500);
+        let (at, window) = self.wrote?;
+        let is_same = front_window() == Some(window);
+        if began > at + BREATH || !is_same || talks_back(words) {
+            return None;
+        }
+        let text = format!(", {}", without_capital(words.trim().trim_end_matches('.')));
+        self.last_typed += text.chars().count();
+        let sent = send(&Command::Type { text });
+        self.wrote = here_and_now();
+        Some(sent)
     }
 
     /// Wait until typed words have a place to go.
@@ -576,6 +630,8 @@ impl Session {
             }
             other => other,
         };
+        // The words after a breath go on only when nothing else happened.
+        self.wrote = None;
         match &action {
             Action::Sleep => self.awake = false,
             Action::Wake => self.awake = true,
@@ -655,7 +711,10 @@ impl Session {
                         let place = place.strip_prefix("the ").unwrap_or(place).to_string();
                         let (name, _) = crate::apps::want(&place);
                         let apps = crate::apps::installed();
-                        if crate::edit::keys(&task).is_none()
+                        // More words are a task. "House" must not press "Home".
+                        if place.split_whitespace().count() <= 3
+                            && (!place.contains(' ') || !crate::voice_ui::is_picture_word(&place))
+                            && crate::edit::keys(&task).is_none()
                             && !crate::apps::is_known(name, apps)
                             && crate::apps::best(name, apps).is_none()
                             && bluemoon_core::winlist::find_window(name).is_none()
@@ -732,6 +791,25 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_correction_is_not_added_to_typed_text() {
+        for words in [
+            "No, just hello.",
+            "All right, and go to new conversation",
+            "I said hello",
+            "now summarize this page",
+        ] {
+            assert!(super::talks_back(words), "{words}");
+        }
+        for words in [
+            "call the bank on Monday",
+            "all the files are ready",
+            "I will be late",
+        ] {
+            assert!(!super::talks_back(words), "{words}");
+        }
+    }
+
     use super::*;
     use crate::flow::{speech, PARTIAL_EVERY_S};
 

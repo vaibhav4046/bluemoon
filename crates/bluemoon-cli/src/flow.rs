@@ -310,20 +310,31 @@ fn is_direct_rule(task: &str) -> bool {
 fn gather_intent_context(
     #[cfg(windows)] uia: &mut Option<bluemoon_uia::engine::UiaEngine>,
     recent_turns: &std::collections::VecDeque<String>,
+    cfg: &BlueMoonConfig,
+    only_app: Option<&str>,
 ) -> crate::intent::IntentContext {
     let mut ctx = crate::intent::IntentContext {
         recent_turns: recent_turns.iter().cloned().collect(),
         ..Default::default()
     };
+    // Screen text goes to a model only after the user agreed, and never from a
+    // private application. This question is not asked here: a task asks it.
     #[cfg(windows)]
-    if let Some(fg) = bluemoon_core::winlist::foreground() {
+    let front = bluemoon_core::winlist::foreground()
+        .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
+        .filter(|w| only_app.is_none_or(|only| w.exe.eq_ignore_ascii_case(only)))
+        .filter(|_| crate::consent::is_given(cfg, |_| false));
+    #[cfg(windows)]
+    if let Some(fg) = front {
         ctx.window_title = (!fg.title.is_empty()).then_some(fg.title);
         ctx.window_exe = (!fg.exe.is_empty()).then_some(fg.exe);
         if uia.is_none() {
             *uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
         }
         if let Some(engine) = uia.as_ref() {
-            if let Ok(elements) = engine.tree(fg.hwnd, 80) {
+            // A window that hangs must not hold the next "stop".
+            let limit = Duration::from_millis(500);
+            if let Ok(elements) = engine.tree_within(fg.hwnd, 80, limit) {
                 const ROLES: &[&str] = &[
                     "Button",
                     "Hyperlink",
@@ -511,6 +522,7 @@ pub fn listen(
                                     session.say(&message(&e));
                                 }
                             }
+                            push_turn(&mut recent_turns, &part, &part);
                             opened = opens(&part).or(opened);
                         }
                     }
@@ -563,6 +575,29 @@ pub fn listen(
                 spoken_to = Instant::now();
                 continue;
             }
+            // The words after "type ..." and a breath belong to the same text.
+            // The silence after the voice is not part of it.
+            let length = Duration::from_secs_f64(
+                voiced_end.unwrap_or(utterance.len()).min(utterance.len()) as f64 / f64::from(rate),
+            );
+            let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
+            let is_plain = control_now
+                && ours.is_some()
+                && crate::phrases::yes_or_no(&key(&text)).is_none()
+                && words_for_us(&text, false).is_none()
+                && repair(&text).is_none()
+                && !bluemoon_core::instant::looks_like_type_instruction(&text)
+                && progress.ran.is_empty()
+                && route_in(&text, true, true) == Action::Ignore;
+            if is_plain && !dry_run {
+                if let Some(result) = session.goes_on(&text, began) {
+                    println!("        goes on: {}", text.trim());
+                    if let Err(e) = result {
+                        session.say(&message(&e));
+                    }
+                    continue;
+                }
+            }
             if let (true, Some(answer)) = (
                 !dry_run && ours.is_some_and(|t| crate::math::wants_answer(&key(&t))),
                 session.answer.clone(),
@@ -605,6 +640,7 @@ pub fn listen(
                         Ok(()) if close_target(&key(&part)).is_some() => {}
                         Ok(()) => {
                             memory.worked(&key(&part), &part);
+                            push_turn(&mut recent_turns, &part, &part);
                         }
                         Err(e) => {
                             session.say(&message(&e));
@@ -740,10 +776,14 @@ pub fn listen(
             } else if needs_intent && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
+                let mut share = settings.with_saved_services();
+                share.model.planner = planner.clone().unwrap_or_default();
                 let intent_ctx = gather_intent_context(
                     #[cfg(windows)]
                     &mut uia_engine,
                     &recent_turns,
+                    &share,
+                    desktop.private_app().as_deref(),
                 );
                 let query = for_us.as_deref().unwrap_or(&text);
                 let known = |words: &str| {
@@ -780,12 +820,9 @@ pub fn listen(
                             continue;
                         }
                     }
-                    Some(Meaning::Nothing) => {
-                        if has_name {
-                            session.say(&format!("Did not catch a command: {}", text.trim()));
-                        }
-                        action = Action::Ignore;
-                    }
+                    // With the name, the words stay a task for the agent.
+                    Some(Meaning::Nothing) if has_name => {}
+                    Some(Meaning::Nothing) => action = Action::Ignore,
                     None => {}
                 }
             }

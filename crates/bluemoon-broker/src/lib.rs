@@ -205,7 +205,8 @@ async fn chat_completions(
     };
     {
         let mut spend = s.spend_by_task.lock();
-        let used = spend.get(&task_id).copied().unwrap_or(0.0);
+        // All tasks share the limit. The caller chooses the task name.
+        let used: f64 = spend.values().sum();
         if s.max_usd_per_task > 0.0 && used + target.est_usd_per_call > s.max_usd_per_task {
             drop(spend);
             s.record_audit(&task_id, &alias, 429, 0.0, "task budget reached");
@@ -215,7 +216,7 @@ async fn chat_completions(
             )
                 .into_response();
         }
-        spend.insert(task_id.clone(), used + target.est_usd_per_call);
+        *spend.entry(task_id.clone()).or_insert(0.0) += target.est_usd_per_call;
     }
 
     // Rewrite model alias to real upstream model name and attach secret key
@@ -325,7 +326,7 @@ mod tests {
         assert!(!body.contains("sk-super-secret-value"));
 
         // Budget exceeded on 3rd call (0.0005 * 3 > 0.001)
-        let call = || {
+        let call = |task: &'static str| {
             let a = app.clone();
             async move {
                 a.oneshot(
@@ -333,7 +334,7 @@ mod tests {
                         .method("POST")
                         .uri("/v1/chat/completions")
                         .header("authorization", "Bearer tok-1")
-                        .header("x-bluemoon-task", "t1")
+                        .header("x-bluemoon-task", task)
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"model":"bluemoon/fast","messages":[]}"#))
                         .unwrap(),
@@ -342,10 +343,27 @@ mod tests {
                 .unwrap()
             }
         };
-        let _ = call().await;
-        let _ = call().await;
-        let over = call().await;
+        let _ = call("t0").await;
+        let _ = call("t1").await;
+        let over = call("t1").await;
         assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+        let renamed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer tok-1")
+                    .header("x-bluemoon-task", "a-new-name")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"bluemoon/fast","messages":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.status(), StatusCode::TOO_MANY_REQUESTS);
+        // A task keeps its own amount, not the total.
+        assert!((state.task_spend("t1") - 0.0005).abs() < 1e-9);
         let audit_json = serde_json::to_string(&state.audit_log()).unwrap();
         assert!(!audit_json.contains("sk-super-secret-value"));
     }

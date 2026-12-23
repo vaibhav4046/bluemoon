@@ -78,6 +78,7 @@ fn clamp_rect(r: Rect, bounds: Rect) -> Rect {
 #[cfg(windows)]
 pub fn overlapping_hwnds(region: Rect, exclude_apps: &[String]) -> (Vec<isize>, Vec<isize>) {
     let self_pid = bluemoon_core::winlist::current_pid();
+    let front = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
     let mut inspect = Vec::new();
     let mut excluded = Vec::new();
     let mut covered: Vec<Rect> = Vec::new();
@@ -86,7 +87,9 @@ pub fn overlapping_hwnds(region: Rect, exclude_apps: &[String]) -> (Vec<isize>, 
             continue;
         }
         let clipped = clamp_rect(w.rect, region);
-        if clipped.is_empty() || covered.iter().any(|&c| rect_contained_in(clipped, c)) {
+        // The window in front always gets the password check.
+        let hidden_below = covered.iter().any(|&c| rect_contained_in(clipped, c));
+        if clipped.is_empty() || (hidden_below && Some(w.hwnd) != front) {
             continue;
         }
         if crate::consent::is_hidden(&w.exe, exclude_apps) {
@@ -94,7 +97,10 @@ pub fn overlapping_hwnds(region: Rect, exclude_apps: &[String]) -> (Vec<isize>, 
         } else {
             inspect.push(w.hwnd);
         }
-        covered.push(clipped);
+        // An overlay that shows the windows below must not remove them from the check.
+        if !bluemoon_core::winlist::is_see_through(w.hwnd) {
+            covered.push(clipped);
+        }
     }
     excluded.sort_unstable();
     (inspect, excluded)
@@ -281,7 +287,7 @@ impl LiveFrames {
 impl FrameSource for LiveFrames {
     fn frame(&mut self) -> Option<FrameSnapshot> {
         let before = self.sweep_passwords(self.capture.region);
-        let f = self.capture.next_frame(Duration::from_secs(5))?;
+        let f = self.capture.fresh_frame(Duration::from_secs(5))?;
         // Record transform immediately so pixel-space clicks remain accurate
         // even if the fail-closed check drops this frame.
         self.last_frame_seq = Some(f.seq);
