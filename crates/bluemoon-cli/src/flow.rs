@@ -19,15 +19,15 @@ use bluemoon_overlay::{CompanionState, Overlay};
 use bluemoon_voice::{EnergyVad, LocalOnnxStt, MicCapture, SttProvider, VadEvent};
 
 /// Silence that ends an utterance. A short value makes text appear sooner.
-const HANGOVER_MS: f64 = 400.0;
+const HANGOVER_MS: f64 = 650.0;
 /// New audio needed before the next look at an unfinished sentence.
 pub(crate) const PARTIAL_EVERY_S: f64 = 0.3;
-/// Command mode needs less silence, because commands are short.
-const COMMAND_HANGOVER_MS: f64 = 250.0;
+/// Command mode needs enough silence for natural phrasing without abrupt cutoffs.
+const COMMAND_HANGOVER_MS: f64 = 550.0;
 /// No rule knows the words yet, so the user can still be speaking.
-const BREATH_HANGOVER_MS: f64 = 800.0;
+const BREATH_HANGOVER_MS: f64 = 1100.0;
 /// The user thinks about the next words of an unfinished sentence.
-const OPEN_ENDED_HANGOVER_MS: f64 = 1200.0;
+const OPEN_ENDED_HANGOVER_MS: f64 = 1600.0;
 /// Silence that starts the look ahead. Shorter gaps are inside words.
 const AHEAD_MS: f64 = 90.0;
 /// After a command or the words "Blue Moon", other words can still be for Blue
@@ -251,6 +251,117 @@ pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
     }
 }
 
+/// True when `task` is handled deterministically by local rules without calling
+/// the context-aware intent model.
+fn is_direct_rule(task: &str) -> bool {
+    let k = key(task);
+    if close_target(&k).is_some()
+        || crate::edit::keys(task).is_some()
+        || crate::edit::tabs(task).is_some()
+        || crate::autostart::parse(&k).is_some()
+        || crate::update::is_asked(&k)
+        || crate::speaker::parse(&k).is_some()
+        || crate::captions::parse(&k).is_some()
+        || is_guide(&k)
+        || file_ask(task).is_some()
+        || at_pointer(&k)
+        || open_many(&k).is_some()
+        || crate::compose::parse(task).is_some()
+        || crate::voice_ui::parse(task).is_some()
+    {
+        return true;
+    }
+    let ctx = bluemoon_core::instant::InstantCtx {
+        frame: None,
+        pointer: None,
+        platform: "windows",
+    };
+    let mut state = bluemoon_core::instant::InstantState::default();
+    if let Some(lines) = bluemoon_core::instant::match_instant(&k, &ctx, &mut state, 0) {
+        let all_known = lines.iter().all(|line| match line.strip_prefix("open ") {
+            Some(raw) => {
+                let target = raw.trim().trim_matches('"');
+                let low = target.to_ascii_lowercase();
+                if low.starts_with("http://")
+                    || low.starts_with("https://")
+                    || low.starts_with("mailto:")
+                    || low.starts_with("ms-")
+                    || crate::executor::resolve_open_target(target) != target
+                {
+                    return true;
+                }
+                let (name, _) = crate::apps::want(target);
+                let apps = crate::apps::installed();
+                crate::apps::is_known(name, apps)
+                    || crate::apps::best(name, apps).is_some()
+                    || bluemoon_core::winlist::find_window(name).is_some()
+            }
+            None => true,
+        });
+        if all_known {
+            return true;
+        }
+    }
+    false
+}
+
+/// Collect foreground window title/exe, visible non-password UI control names,
+/// and recent turn summaries for the intent model.
+fn gather_intent_context(
+    #[cfg(windows)] uia: &mut Option<bluemoon_uia::engine::UiaEngine>,
+    recent_turns: &std::collections::VecDeque<String>,
+) -> crate::intent::IntentContext {
+    let mut ctx = crate::intent::IntentContext {
+        recent_turns: recent_turns.iter().cloned().collect(),
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    if let Some(fg) = bluemoon_core::winlist::foreground() {
+        ctx.window_title = (!fg.title.is_empty()).then_some(fg.title);
+        ctx.window_exe = (!fg.exe.is_empty()).then_some(fg.exe);
+        if uia.is_none() {
+            *uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
+        }
+        if let Some(engine) = uia.as_ref() {
+            if let Ok(elements) = engine.tree(fg.hwnd, 80) {
+                const ROLES: &[&str] = &[
+                    "Button",
+                    "Hyperlink",
+                    "TabItem",
+                    "MenuItem",
+                    "ListItem",
+                    "TreeItem",
+                    "Edit",
+                ];
+                let mut seen = std::collections::HashSet::new();
+                for el in elements {
+                    if el.is_password || !el.enabled || !ROLES.contains(&el.role.as_str()) {
+                        continue;
+                    }
+                    let name = el.name.trim();
+                    if name.is_empty() || name.len() > 60 {
+                        continue;
+                    }
+                    if seen.insert(name.to_ascii_lowercase()) {
+                        ctx.visible_controls.push(name.to_string());
+                        if ctx.visible_controls.len() >= 30 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ctx
+}
+
+fn push_turn(recent_turns: &mut std::collections::VecDeque<String>, heard: &str, resolved: &str) {
+    if recent_turns.len() >= 4 {
+        recent_turns.pop_front();
+    }
+    recent_turns.push_back(format!("User: {} -> {}", heard.trim(), resolved.trim()));
+}
+
 /// Listen until `stop` is set. `ready` gets the result of the start one time.
 pub fn listen(
     opts: FlowOptions,
@@ -330,6 +441,10 @@ pub fn listen(
         // The text of the last look, and how much audio it had.
         let mut ahead: Option<(u64, usize, String)> = None;
         let mut spoke_at = Instant::now();
+        let mut recent_turns: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(4);
+        #[cfg(windows)]
+        let mut uia_engine: Option<bluemoon_uia::engine::UiaEngine> = None;
         for heard in rx {
             let (utterance, voiced_end, over_audio, id) = match heard {
                 Heard::Partial(u, played, id) => {
@@ -448,25 +563,6 @@ pub fn listen(
                 spoken_to = Instant::now();
                 continue;
             }
-            // The words after "type ..." and a breath belong to the same text.
-            let length = Duration::from_secs_f64(utterance.len() as f64 / f64::from(rate));
-            let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
-            let is_plain = control_now
-                && ours.is_some()
-                && crate::phrases::yes_or_no(&key(&text)).is_none()
-                && words_for_us(&text, false).is_none()
-                && repair(&text).is_none()
-                && progress.ran.is_empty()
-                && route_in(&text, true, true) == Action::Ignore;
-            if is_plain && !dry_run {
-                if let Some(result) = session.goes_on(&text, began) {
-                    println!("        goes on: {}", text.trim());
-                    if let Err(e) = result {
-                        session.say(&message(&e));
-                    }
-                    continue;
-                }
-            }
             if let (true, Some(answer)) = (
                 !dry_run && ours.is_some_and(|t| crate::math::wants_answer(&key(&t))),
                 session.answer.clone(),
@@ -577,14 +673,19 @@ pub fn listen(
                 models = crate::intent::providers(&cfg);
                 planner = now;
             }
-            // Free wording: the model says which command the sentence means.
-            let unknown = action == Action::Ignore
-                && !is_talk
+            // Free wording or an unmatched command: the model resolves it with
+            // active window, visible UI controls, and recent turn context.
+            let needs_intent = !is_talk
                 && attentive
                 && session.awake
                 && !over_audio
-                && session.control.load(Ordering::SeqCst)
-                && key(&text).contains(' ');
+                && match &action {
+                    Action::Ignore => {
+                        session.control.load(Ordering::SeqCst) && key(&text).contains(' ')
+                    }
+                    Action::Command(task) => !is_direct_rule(task),
+                    _ => false,
+                };
             // The words for Blue Moon: all in control mode, else after its name.
             let for_us = match &action {
                 _ if !session.awake || over_audio => None,
@@ -636,30 +737,56 @@ pub fn listen(
                 .and_then(|_| memory.command_for(&sentence));
             if let Some(command) = known_command {
                 action = route_in(&command, true, true);
-            } else if unknown && !decided && !models.is_empty() {
+            } else if needs_intent && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
+                let intent_ctx = gather_intent_context(
+                    #[cfg(windows)]
+                    &mut uia_engine,
+                    &recent_turns,
+                );
+                let query = for_us.as_deref().unwrap_or(&text);
                 let known = |words: &str| {
                     matches!(
                         route_in(words, true, true),
                         Action::Command(_) | Action::Control(_)
                     )
                 };
-                match runtime.block_on(crate::intent::meaning_of(&models, &text, &known)) {
+                match runtime.block_on(crate::intent::meaning_of_with_context(
+                    &models,
+                    query,
+                    &intent_ctx,
+                    &known,
+                )) {
                     Some(Meaning::Command(command)) => {
                         action = route_in(&command, true, true);
                         learning = Some(command);
                     }
                     Some(Meaning::Task) => {
-                        record(
-                            &heard,
-                            &Action::Command(format!("yes? {}", text.trim())),
-                            level,
-                        );
-                        session.offer_task(text.trim());
-                        continue;
+                        if has_name {
+                            // Wake word already authorized running this as a task.
+                        } else {
+                            record(
+                                &heard,
+                                &Action::Command(format!("yes? {}", text.trim())),
+                                level,
+                            );
+                            session.offer_task(text.trim());
+                            push_turn(
+                                &mut recent_turns,
+                                &heard,
+                                &format!("offered task: {}", text.trim()),
+                            );
+                            continue;
+                        }
                     }
-                    Some(Meaning::Nothing) | None => {}
+                    Some(Meaning::Nothing) => {
+                        if has_name {
+                            session.say(&format!("Did not catch a command: {}", text.trim()));
+                        }
+                        action = Action::Ignore;
+                    }
+                    None => {}
                 }
             }
             // Talk in the room is nobody's record: write only that it was ignored.
@@ -692,6 +819,19 @@ pub fn listen(
                 continue;
             }
             let session_action = action.clone();
+            let turn_summary = match &session_action {
+                Action::Command(cmd) => Some(cmd.clone()),
+                Action::Control(on) => Some(if *on {
+                    "command mode".into()
+                } else {
+                    "dictation mode".into()
+                }),
+                Action::Stop => Some("stop".into()),
+                _ => None,
+            };
+            if let Some(summary) = turn_summary {
+                push_turn(&mut recent_turns, &heard, &summary);
+            }
             memory.heard(&sentence);
             match session.apply(action, desktop.as_ref(), dry_run) {
                 // Only a command that worked is worth remembering.

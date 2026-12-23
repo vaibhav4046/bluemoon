@@ -70,6 +70,56 @@ fn shortcut(ctx: &InstantCtx) -> &'static str {
     }
 }
 
+/// True when the text after "type" or "write" looks like a spoken instruction
+/// or meta-correction rather than literal text to type at the cursor.
+pub fn looks_like_type_instruction(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase().replace(['’'], "'");
+    if low.is_empty() {
+        return false;
+    }
+    const DANGLING_PREFIXES: &[&str] = &[
+        "in the ",
+        "into the ",
+        "in this ",
+        "into this ",
+        "on the ",
+        "on this ",
+        "at the ",
+        "at my ",
+        "where ",
+    ];
+    if DANGLING_PREFIXES.iter().any(|p| low.starts_with(p)) {
+        return true;
+    }
+    const META_PHRASES: &[&str] = &[
+        "my cursor",
+        "the cursor",
+        "where my",
+        "where the",
+        "not the",
+        "just the",
+        "only the",
+        "full words",
+        "whole sentence",
+        "instead of",
+        "in this box",
+        "in the box",
+        "in this field",
+        "in the field",
+        "in this chat",
+        "in the chat",
+        "at the cursor",
+        "at my cursor",
+        "over here",
+        "right here",
+        "over there",
+        "don't type",
+        "do not type",
+        "without typing",
+    ];
+    META_PHRASES.iter().any(|p| low.contains(p))
+}
+
 /// Match one user phrase. Returns the DSL lines to run, or None.
 pub fn match_instant(
     text: &str,
@@ -390,7 +440,7 @@ pub fn match_instant(
     // ---- typing and opening ----
     if let Some(rest) = t.strip_prefix("type ") {
         let text = rest.trim();
-        if text.is_empty() {
+        if text.is_empty() || looks_like_type_instruction(text) {
             return None;
         }
         let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -828,6 +878,14 @@ mod tests {
             match_instant("open example.com", &ctx(), &mut st, 0).unwrap(),
             vec!["open \"example.com\""]
         );
+        assert!(match_instant("type in the hello", &ctx(), &mut st, 0).is_none());
+        assert!(match_instant(
+            "type in the hello, where my cursor is there, just the hello, not the full words",
+            &ctx(),
+            &mut st,
+            0
+        )
+        .is_none());
     }
 
     #[test]

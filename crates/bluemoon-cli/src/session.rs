@@ -64,8 +64,6 @@ pub struct Session {
     captions: Option<crate::captions::Captions>,
     /// A task for the agent that waits for "yes".
     offered_task: Option<(String, Instant)>,
-    /// When and where "type ..." wrote. The next words can belong to it.
-    wrote: Option<(Instant, isize)>,
     /// The window of the text that "scratch that" erases.
     typed_in: Option<isize>,
     /// The last calculation, for "type the answer".
@@ -75,21 +73,6 @@ pub struct Session {
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     pub overlay: Option<Arc<Overlay>>,
-}
-
-fn here_and_now() -> Option<(Instant, isize)> {
-    Some((Instant::now(), front_window()?))
-}
-
-/// The recognizer starts each sentence with a capital letter. "I" keeps it.
-fn without_capital(words: &str) -> String {
-    let first = words.split(' ').next().unwrap_or_default();
-    let is_name =
-        first == "I" || first.starts_with("I'") || first.chars().skip(1).any(char::is_uppercase);
-    match words.chars().next() {
-        Some(c) if !is_name => c.to_lowercase().chain(words.chars().skip(1)).collect(),
-        _ => words.to_string(),
-    }
 }
 
 /// How long a new window gets to show its name.
@@ -444,7 +427,6 @@ impl Session {
             self.last_typed = if ask.send { 0 } else { text.chars().count() };
             self.typed_in = front_window();
             send(&Command::Type { text })?;
-            self.wrote = (!ask.send).then(here_and_now).flatten();
             if ask.send {
                 std::thread::sleep(Duration::from_millis(300));
                 if app.is_some_and(|a| !in_front(a)) {
@@ -491,23 +473,6 @@ impl Session {
         #[cfg(windows)]
         self.ui.forget();
         Some("")
-    }
-
-    /// "Type meeting notes" ... "call the bank on Monday": a person takes a
-    /// breath, and the words go on in the same window. `began` is the time of
-    /// the first new word.
-    pub fn goes_on(&mut self, words: &str, began: Instant) -> Option<Result<(), String>> {
-        const BREATH: Duration = Duration::from_millis(2500);
-        let (at, window) = self.wrote?;
-        let is_same = front_window() == Some(window);
-        if began > at + BREATH || !is_same {
-            return None;
-        }
-        let text = format!(", {}", without_capital(words.trim().trim_end_matches('.')));
-        self.last_typed += text.chars().count();
-        let sent = send(&Command::Type { text });
-        self.wrote = here_and_now();
-        Some(sent)
     }
 
     /// Wait until typed words have a place to go.
@@ -611,8 +576,6 @@ impl Session {
             }
             other => other,
         };
-        // The words after a breath go on only when nothing else happened.
-        self.wrote = None;
         match &action {
             Action::Sleep => self.awake = false,
             Action::Wake => self.awake = true,
@@ -679,22 +642,34 @@ impl Session {
                     let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();
                     return do_lines(desktop, &lines);
                 }
-                // "go to the chat": no application has that name, so it is
-                // something on the screen.
+                // "go to the chat" or "open automations": when no app or window
+                // has that name, try clicking a matching on-screen control before
+                // falling back to the visual agent.
                 #[cfg(windows)]
-                if let Some(place) = key(&task).strip_prefix("go to ") {
-                    let place = place.strip_prefix("the ").unwrap_or(place).to_string();
-                    let (name, _) = crate::apps::want(&place);
-                    if crate::edit::keys(&task).is_none()
-                        && !crate::apps::is_known(name, crate::apps::installed())
-                        && crate::compose::parse(&task).is_some_and(|c| c.text.is_none())
+                {
+                    let task_key = key(&task);
+                    if let Some(place) = task_key
+                        .strip_prefix("go to ")
+                        .or_else(|| task_key.strip_prefix("open "))
                     {
-                        let click = crate::voice_ui::UiCommand::Click {
-                            target: place,
-                            kind: crate::voice_ui::Kind::Single,
-                        };
-                        let result = self.ui.run(click, self.overlay.as_deref());
-                        return result.map(|text| self.say(&text));
+                        let place = place.strip_prefix("the ").unwrap_or(place).to_string();
+                        let (name, _) = crate::apps::want(&place);
+                        let apps = crate::apps::installed();
+                        if crate::edit::keys(&task).is_none()
+                            && !crate::apps::is_known(name, apps)
+                            && crate::apps::best(name, apps).is_none()
+                            && bluemoon_core::winlist::find_window(name).is_none()
+                            && crate::compose::parse(&task).is_none_or(|c| c.text.is_none())
+                        {
+                            let click = crate::voice_ui::UiCommand::Click {
+                                target: place,
+                                kind: crate::voice_ui::Kind::Single,
+                            };
+                            if let Ok(text) = self.ui.run(click, self.overlay.as_deref()) {
+                                self.say(&text);
+                                return Ok(());
+                            }
+                        }
                     }
                 }
                 if let Some(ask) = crate::compose::parse(&task) {

@@ -29,8 +29,10 @@ volume up (too quiet)\nvolume down (too loud)\nmute (no sound at all)\n\
 pause (stop or start music or a video)\nnext track (skip this song)\nprevious track\n\
 minimize\nmaximize (this window as big as possible)\nsnap left\nsnap right\n\
 show desktop (hide all windows)\ntake a screenshot\nfullscreen\nsearch for <words>\n\
+type <words> (ONLY the exact text to type at the cursor; strip instructions like \"where my cursor is\", \"just\", \"not the full words\")\n\
 click <name of a button or link>\nshow numbers\nselect all\ncopy\npaste\nundo\nredo\nsave\n\
 go to the end\ndelete word\ndictation mode\nopen <app> and type <words>\n\
+When Visible controls are listed and the user asks to open or go to one of them, reply click <exact control name>.\n\
 TASK = the sentence asks the computer for work that needs more than one of these commands, \
 or that no command does.\n\
 NONE = the sentence does not ask the computer for anything. People talk to each other.\n\
@@ -41,8 +43,65 @@ make the text bigger -> zoom in\n\
 get rid of this window -> close window\n\
 bring up my browser -> open browser\n\
 look up cheap flights -> search for cheap flights\n\
+Cursor is there, just type hello -> type hello\n\
+just type in the hello, where my cursor is there, just the hello, not the full words -> type hello\n\
+All right, and go to new conversation -> click New conversation\n\
 find my invoice and rename it -> TASK\n\
 I think lunch was great -> NONE";
+
+/// Live desktop and conversation context passed to the intent model.
+#[derive(Debug, Clone, Default)]
+pub struct IntentContext {
+    pub window_title: Option<String>,
+    pub window_exe: Option<String>,
+    pub visible_controls: Vec<String>,
+    pub recent_turns: Vec<String>,
+}
+
+/// Format the user prompt with optional window, visible control, and turn context.
+pub fn format_user_prompt(sentence: &str, ctx: &IntentContext) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let title = ctx.window_title.as_deref().unwrap_or("").trim();
+    let exe = ctx.window_exe.as_deref().unwrap_or("").trim();
+    if !title.is_empty() || !exe.is_empty() {
+        let win = match (title.is_empty(), exe.is_empty()) {
+            (false, false) => format!("{title} ({exe})"),
+            (false, true) => title.to_string(),
+            (true, false) => exe.to_string(),
+            (true, true) => unreachable!(),
+        };
+        sections.push(format!("Active window: {win}"));
+    }
+    if !ctx.visible_controls.is_empty() {
+        let controls: Vec<&str> = ctx
+            .visible_controls
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .take(30)
+            .collect();
+        if !controls.is_empty() {
+            sections.push(format!("Visible controls: {}", controls.join(", ")));
+        }
+    }
+    if !ctx.recent_turns.is_empty() {
+        let turns: Vec<String> = ctx
+            .recent_turns
+            .iter()
+            .rev()
+            .take(4)
+            .rev()
+            .map(|t| format!("- {t}"))
+            .collect();
+        sections.push(format!("Recent turns:\n{}", turns.join("\n")));
+    }
+    if sections.is_empty() {
+        sentence.to_string()
+    } else {
+        sections.push(format!("Spoken sentence: {sentence}"));
+        sections.join("\n")
+    }
+}
 
 /// What a sentence means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,13 +188,13 @@ pub(crate) async fn complete(
 /// One model: ask, check, and ask one more time when the reply is not usable.
 async fn ask(
     model: &dyn ModelProvider,
-    sentence: &str,
+    user_prompt: &str,
     known: &(dyn Fn(&str) -> bool + Sync),
 ) -> Option<Meaning> {
     let message = |role, content: String| Message { role, content };
     let mut messages = vec![
         message(Role::System, INSTRUCTIONS.into()),
-        message(Role::User, sentence.into()),
+        message(Role::User, user_prompt.into()),
     ];
     let first = complete(model, messages.clone(), ANSWER_TOKENS).await?;
     if let Some(meaning) = read(&first, known) {
@@ -149,22 +208,24 @@ async fn ask(
     read(&complete(model, messages, ANSWER_TOKENS).await?, known)
 }
 
-/// Ask the models. `None` on a timeout or when no reply is usable.
-pub async fn meaning_of(
+/// Ask the models with live window/control/turn context.
+pub async fn meaning_of_with_context(
     models: &[Arc<dyn ModelProvider>],
     sentence: &str,
+    ctx: &IntentContext,
     known: &(dyn Fn(&str) -> bool + Sync),
 ) -> Option<Meaning> {
     let first = models.first()?;
+    let user_prompt = format_user_prompt(sentence, ctx);
     let race = async {
-        let main = ask(first.as_ref(), sentence, known);
+        let main = ask(first.as_ref(), &user_prompt, known);
         let Some(rival) = models.get(1) else {
             return main.await;
         };
         let main = std::pin::pin!(main);
         let second = std::pin::pin!(async {
             tokio::time::sleep(RIVAL_AFTER).await;
-            ask(rival.as_ref(), sentence, known).await
+            ask(rival.as_ref(), &user_prompt, known).await
         });
         // The first usable answer wins. A failure waits for the other model.
         match futures_util::future::select(main, second).await {
@@ -175,6 +236,15 @@ pub async fn meaning_of(
         }
     };
     tokio::time::timeout(LIMIT, race).await.ok()?
+}
+
+/// Ask the models. `None` on a timeout or when no reply is usable.
+pub async fn meaning_of(
+    models: &[Arc<dyn ModelProvider>],
+    sentence: &str,
+    known: &(dyn Fn(&str) -> bool + Sync),
+) -> Option<Meaning> {
+    meaning_of_with_context(models, sentence, &IntentContext::default(), known).await
 }
 
 #[cfg(test)]
@@ -203,6 +273,33 @@ mod tests {
         }
         assert_eq!(read("task", &known), Some(Meaning::Task));
         assert_eq!(read("NONE.", &known), Some(Meaning::Nothing));
+        assert_eq!(
+            read("type hello", &known),
+            Some(Meaning::Command("type hello".into()))
+        );
+        assert_eq!(
+            read("click New conversation", &known),
+            Some(Meaning::Command("click New conversation".into()))
+        );
+    }
+
+    #[test]
+    fn context_prompt_includes_window_controls_and_turns() {
+        let ctx = IntentContext {
+            window_title: Some("Antigravity".into()),
+            window_exe: Some("antigravity.exe".into()),
+            visible_controls: vec!["New conversation".into(), "Automations".into()],
+            recent_turns: vec!["User: open antigravity -> open antigravity".into()],
+        };
+        let prompt = format_user_prompt("go to new conversation", &ctx);
+        assert!(prompt.contains("Active window: Antigravity (antigravity.exe)"));
+        assert!(prompt.contains("Visible controls: New conversation, Automations"));
+        assert!(prompt.contains("Recent turns:"));
+        assert!(prompt.contains("Spoken sentence: go to new conversation"));
+        assert_eq!(
+            format_user_prompt("mute", &IntentContext::default()),
+            "mute"
+        );
     }
 
     #[test]

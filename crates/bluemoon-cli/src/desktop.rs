@@ -463,19 +463,42 @@ impl DesktopControl for LocalDesktop {
             if let Some(lines) =
                 bluemoon_core::instant::match_instant(text, &fast_ctx, &mut fast_state, 0)
             {
-                let mut ex = Executor::new(mode)
-                    .with_max_actions_per_second(self.cfg.safety.max_actions_per_second);
-                let gate = self.gate();
-                let scorer = HeuristicScorer;
-                let ctx = GateContext {
-                    platform: "windows".into(),
-                    mode,
-                    foreground: None,
-                };
-                let t_fast = std::time::Instant::now();
-                let mut out = Vec::new();
-                for line in &lines {
-                    if let Ok(cmd) = parse_command(line) {
+                let parsed: Vec<bluemoon_core::dsl::Command> = lines
+                    .iter()
+                    .filter_map(|line| parse_command(line).ok())
+                    .collect();
+                let open_ok = parsed.iter().all(|cmd| match cmd {
+                    bluemoon_core::dsl::Command::Open { target } => {
+                        let low = target.trim().to_ascii_lowercase();
+                        if low.starts_with("http://")
+                            || low.starts_with("https://")
+                            || low.starts_with("mailto:")
+                            || low.starts_with("ms-")
+                            || crate::executor::resolve_open_target(target) != target.as_str()
+                        {
+                            return true;
+                        }
+                        let (name, _) = crate::apps::want(target);
+                        let apps = crate::apps::installed();
+                        crate::apps::is_known(name, apps)
+                            || crate::apps::best(name, apps).is_some()
+                            || bluemoon_core::winlist::find_window(name).is_some()
+                    }
+                    _ => true,
+                });
+                if open_ok {
+                    let mut ex = Executor::new(mode)
+                        .with_max_actions_per_second(self.cfg.safety.max_actions_per_second);
+                    let gate = self.gate();
+                    let scorer = HeuristicScorer;
+                    let ctx = GateContext {
+                        platform: "windows".into(),
+                        mode,
+                        foreground: None,
+                    };
+                    let t_fast = std::time::Instant::now();
+                    let mut out = Vec::new();
+                    for (line, cmd) in lines.iter().zip(parsed) {
                         let mut verdict = gate
                             .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
                             .verdict;
@@ -514,23 +537,23 @@ impl DesktopControl for LocalDesktop {
                             }
                         }
                     }
-                }
-                let disp_ms = (t_fast.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-                let _ = self.events.send(serde_json::json!({
-                    "kind": "clocks",
-                    "data": { "observe": 0.0, "infer": 0.0, "dispatch": disp_ms }
-                }));
-                let summary_text = out.join("; ");
-                self.push_chat("assistant", &summary_text);
-                self.tasks.lock().insert(
-                    id,
-                    TaskState {
+                    let disp_ms = (t_fast.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                    let _ = self.events.send(serde_json::json!({
+                            "kind": "clocks",
+                        "data": { "observe": 0.0, "infer": 0.0, "dispatch": disp_ms }
+                    }));
+                    let summary_text = out.join("; ");
+                    self.push_chat("assistant", &summary_text);
+                    self.tasks.lock().insert(
                         id,
-                        status: "done".into(),
-                        summary: summary_text,
-                    },
-                );
-                return Ok(id);
+                        TaskState {
+                            id,
+                            status: "done".into(),
+                            summary: summary_text,
+                        },
+                    );
+                    return Ok(id);
+                }
             }
         }
 

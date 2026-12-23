@@ -237,6 +237,14 @@ mod imp {
         Some(union)
     }
 
+    /// Lowercase alphanumeric characters only, so "anti-gravity" matches "Antigravity".
+    pub(super) fn compact_match(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
     /// Find a window by exe name or title substring; the foreground window
     /// when the query is empty.
     pub fn find_window(query: &str) -> Option<WindowInfo> {
@@ -247,9 +255,19 @@ mod imp {
         if let Some(w) = topmost_app(&q) {
             return Some(w);
         }
-        list_windows()
-            .into_iter()
+        let wins = list_windows();
+        if let Some(w) = wins
+            .iter()
             .find(|w| w.title.to_ascii_lowercase().contains(&q))
+        {
+            return Some(w.clone());
+        }
+        let cq = compact_match(&q);
+        if cq.is_empty() {
+            return None;
+        }
+        wins.into_iter()
+            .find(|w| compact_match(&w.title).contains(&cq) || compact_match(&w.exe).contains(&cq))
     }
 
     /// Bring a window to the foreground, restoring it if minimized.
@@ -472,5 +490,12 @@ mod tests {
     fn find_window_is_foreground_for_empty_and_none_for_unknown() {
         assert_eq!(find_window(""), foreground());
         assert!(find_window("bluemoon-no-such-app-xyz").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compact_match_ignores_hyphens_and_case() {
+        assert_eq!(imp::compact_match("anti-gravity"), "antigravity");
+        assert_eq!(imp::compact_match("Antigravity IDE"), "antigravityide");
     }
 }

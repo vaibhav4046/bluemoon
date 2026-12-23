@@ -167,6 +167,16 @@ pub fn parse(spoken: &str) -> Option<Compose> {
             while is_one_of(app.last(), &["and", "then"]) {
                 app = &app[..app.len() - 1];
             }
+            if ["type", "write"].contains(&w[at].1.as_str()) {
+                let raw = w[at + 1..]
+                    .iter()
+                    .map(|x| x.0)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if bluemoon_core::instant::looks_like_type_instruction(&raw) {
+                    return None;
+                }
+            }
             return (1..=3)
                 .contains(&app.len())
                 .then(|| finish(Some(name(app)), &w[at].1, &w[at + 1..]));
@@ -199,6 +209,10 @@ pub fn parse(spoken: &str) -> Option<Compose> {
                 if let Some(app) = rest.last().filter(|a| KNOWN.contains(&a.1.as_str())) {
                     return Some(finish(Some(app.1.clone()), verb, &rest[..n - 2]));
                 }
+            }
+            let raw = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+            if bluemoon_core::instant::looks_like_type_instruction(&raw) {
+                return None;
             }
             (!rest.is_empty()).then(|| finish(None, verb, rest))
         }
@@ -347,6 +361,9 @@ mod tests {
             "I will go to bed and type later",
             "ask him about it",
             "click Save",
+            "type in the hello",
+            "type in the hello, where my cursor is there, just the hello, not the full words",
+            "open Notepad and type in the box",
         ] {
             assert_eq!(parse(spoken), None, "{spoken:?}");
         }
