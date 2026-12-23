@@ -164,7 +164,7 @@ impl Executor {
             Mode::DryRun => self.plan_only(cmd),
             Mode::Guide => self.guide(cmd),
             Mode::Background => {
-                if !self.rate_limiter.allow(Instant::now()) {
+                if self.over_limit(cmd) {
                     return ExecOutcome::Refused {
                         reason: "Action rate limit reached. Wait one second.".into(),
                     };
@@ -172,7 +172,7 @@ impl Executor {
                 self.background(cmd)
             }
             Mode::Drive => {
-                if !self.rate_limiter.allow(Instant::now()) {
+                if self.over_limit(cmd) {
                     return ExecOutcome::Refused {
                         reason: "Action rate limit reached. Wait one second.".into(),
                     };
@@ -180,6 +180,12 @@ impl Executor {
                 self.drive(cmd)
             }
         }
+    }
+
+    /// A release is never limited, or a key stays down on the PC.
+    fn over_limit(&mut self, cmd: &Command) -> bool {
+        !matches!(cmd, Command::Release { .. } | Command::ReleaseMouse)
+            && !self.rate_limiter.allow(Instant::now())
     }
 
     /// Dry-run: show the exact input ops, inject nothing.
@@ -773,6 +779,15 @@ mod tests {
         assert!(lim.allow(t0 + Duration::from_millis(100)));
         assert!(!lim.allow(t0 + Duration::from_millis(200)));
         assert!(lim.allow(t0 + Duration::from_millis(1050)));
+    }
+
+    #[test]
+    fn a_release_passes_a_full_rate_limit() {
+        let mut ex = Executor::new(Mode::Background);
+        ex.rate_limiter = ActionRateLimiter::new(1);
+        assert!(!ex.over_limit(&Command::Clear));
+        assert!(ex.over_limit(&Command::Clear));
+        assert!(!ex.over_limit(&Command::ReleaseMouse));
     }
 
     #[cfg(windows)]

@@ -10,6 +10,24 @@ use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+/// A run folder name, never a path. A path could read any file or reach a share.
+pub fn is_run_name(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// Times for an MCP client. The first word of a command only, so typed text stays here.
+pub fn timing_json(run_name: Option<String>, records: &[Value]) -> Value {
+    let rows: Vec<Value> = extract_timings(records)
+        .iter()
+        .map(|r| json!({"cmd": r.cmd.split_whitespace().next(), "total_ms": r.total}))
+        .collect();
+    json!({"run": run_name, "count": records.len(), "timings": rows})
+}
+
 /// Locate a `trace.jsonl` file from either a file path, run dir, or runs root.
 pub fn resolve_trace_path(root: &Path) -> Result<PathBuf, String> {
     if root.is_file() {
@@ -210,6 +228,20 @@ pub fn summary_json(run_name: Option<String>, records: &[Value]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_id_is_never_a_path() {
+        assert!(is_run_name("s_20261223-1012.a"));
+        for bad in ["", "..", "../x", "a/b", "a\\b", "C:x", "\\\\host\\share"] {
+            assert!(!is_run_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mcp_timings_leave_typed_text_out() {
+        let records = vec![json!({"kind": "action", "command": "type \"secret words\""})];
+        assert!(!timing_json(None, &records).to_string().contains("secret"));
+    }
 
     #[test]
     fn extracts_both_legacy_and_unified_action_timings() {

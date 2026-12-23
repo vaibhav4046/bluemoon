@@ -145,6 +145,11 @@ fn other_names(target: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, names)| *names)
 }
 
+/// True when a word names a picture and not a control: "house", "bell".
+pub fn is_picture_word(target: &str) -> bool {
+    !other_names(target).is_empty()
+}
+
 /// The control for a name or for a picture: "plus sign" finds "New Tab".
 pub fn find_control<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a UiaElement> {
     best_match(target, elements).or_else(|| {

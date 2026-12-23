@@ -375,7 +375,7 @@ impl DesktopControl for LocalDesktop {
                 Some((fg.map(|w| w.hwnd), excluded, rects))
             };
             let before = sweep(session.region);
-            if let Some(f) = session.next_frame(std::time::Duration::from_secs(5)) {
+            if let Some(f) = session.fresh_frame(std::time::Duration::from_secs(5)) {
                 let after = sweep(f.region);
                 if let (Some((bfg, bex, mut brects)), Some((afg, aex, arects))) = (before, after) {
                     if bfg == afg && bex == aex {
@@ -1347,7 +1347,8 @@ impl DesktopControl for LocalDesktop {
     fn replay(&self, run_id: Option<&str>) -> Result<serde_json::Value, String> {
         let root = bluemoon_core::trace::TraceStore::default_dir();
         let target = match run_id.filter(|s| !s.trim().is_empty()) {
-            Some(id) => root.join(id),
+            Some(id) if crate::replay::is_run_name(id) => root.join(id),
+            Some(_) => return Err("run_id must be a run folder name".into()),
             None => root,
         };
         let path = crate::replay::resolve_trace_path(&target)?;
@@ -1356,7 +1357,7 @@ impl DesktopControl for LocalDesktop {
             .parent()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
-        Ok(crate::replay::summary_json(name, &records))
+        Ok(crate::replay::timing_json(name, &records))
     }
 
     fn point(&self, instruction: &str) -> Result<String, String> {
@@ -1391,6 +1392,13 @@ impl DesktopControl for LocalDesktop {
         }
         let cdp_url = self.cfg.browser.cdp_url.clone();
         bluemoon_cdp::check_loopback_url(&cdp_url).map_err(|e| e.to_string())?;
+        // A selector does not say what a press does, so the risk check cannot work.
+        if matches!(action, "click" | "fill") {
+            return Err("Use bluemoon_act. It asks before a risky press.".into());
+        }
+        if matches!(action, "navigate" | "scroll") && self.executor.lock().mode != Mode::Drive {
+            return Err("Set the mode to drive first.".into());
+        }
         let action = action.to_string();
         let args = args.clone();
         std::thread::spawn(move || {
@@ -1421,27 +1429,6 @@ impl DesktopControl for LocalDesktop {
                             .ok_or("missing url")?;
                         client.navigate(url, "").await.map_err(|e| e.to_string())
                     }
-                    "click" => {
-                        let sel = args
-                            .get("selector")
-                            .and_then(serde_json::Value::as_str)
-                            .ok_or("missing selector")?;
-                        client.click_selector(sel).await.map_err(|e| e.to_string())
-                    }
-                    "fill" => {
-                        let sel = args
-                            .get("selector")
-                            .and_then(serde_json::Value::as_str)
-                            .ok_or("missing selector")?;
-                        let val = args
-                            .get("value")
-                            .and_then(serde_json::Value::as_str)
-                            .ok_or("missing value")?;
-                        client
-                            .fill_selector(sel, val)
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
                     "scroll" => {
                         let dy = args
                             .get("dy")
@@ -1449,15 +1436,12 @@ impl DesktopControl for LocalDesktop {
                             .unwrap_or(360) as i32;
                         client.scroll(dy).await.map_err(|e| e.to_string())
                     }
-                    "extract_text" => {
-                        let expr = args
-                            .get("expression")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("document.body.innerText");
-                        Ok(serde_json::json!({
-                            "text": client.eval_readonly(expr).await.map_err(|e| e.to_string())?
-                        }))
-                    }
+                    "extract_text" => Ok(serde_json::json!({
+                        "text": client
+                            .eval_readonly("document.body.innerText")
+                            .await
+                            .map_err(|e| e.to_string())?
+                    })),
                     other => Err(format!("unknown CDP action {other}")),
                 }
             })

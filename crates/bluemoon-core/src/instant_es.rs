@@ -60,9 +60,9 @@ pub fn match_es(text: &str, ctx: &InstantCtx, _state: &mut InstantState) -> Opti
         "copiar" => format!("press {m}+c"),
         "pegar" => format!("press {m}+v"),
         "cortar" => format!("press {m}+x"),
-        "silenciar" | "mute" => "press vol_mute".into(),
-        "subir volumen" | "mas volumen" => "press vol_up".into(),
-        "bajar volumen" | "menos volumen" => "press vol_down".into(),
+        "silenciar" | "mute" => "press mute".into(),
+        "subir volumen" | "mas volumen" => "press volumeup".into(),
+        "bajar volumen" | "menos volumen" => "press volumedown".into(),
         "desplaza abajo" | "baja" | "bajar" => {
             let (x, y) = ctx.pointer.or_else(|| {
                 ctx.frame

@@ -102,12 +102,21 @@ impl UiaEngine {
 
     /// The numbered element table for a window, in reading order.
     pub fn tree(&self, hwnd: isize, max: usize) -> Result<Vec<UiaElement>, UiaError> {
+        self.tree_within(hwnd, max, std::time::Duration::from_secs(20))
+    }
+
+    /// The same, for a caller that cannot wait long.
+    pub fn tree_within(
+        &self,
+        hwnd: isize,
+        max: usize,
+        limit: std::time::Duration,
+    ) -> Result<Vec<UiaElement>, UiaError> {
         let (reply, rx) = crossbeam_channel::bounded(1);
         self.tx
             .send(UiaRequest::Tree { hwnd, max, reply })
             .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(20))
-            .map_err(|_| UiaError::NoAnswer)?
+        rx.recv_timeout(limit).map_err(|_| UiaError::NoAnswer)?
     }
 
     /// What has the keyboard focus now, on the whole PC.

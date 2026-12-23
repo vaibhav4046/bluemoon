@@ -110,15 +110,12 @@ struct WorkerArgs {
     /// Controller role: computer | cdp | terminal
     #[arg(long, default_value = "terminal")]
     role: String,
-    /// Bind address (loopback required unless --tls is set)
+    /// Bind address (loopback only)
     #[arg(long)]
     bind: Option<String>,
     /// Bearer token for requests (default: random token printed once)
     #[arg(long)]
     token: Option<String>,
-    /// Confirm TLS termination is active when binding non-loopback
-    #[arg(long)]
-    tls: bool,
 }
 
 #[derive(clap::Args)]
@@ -1691,7 +1688,7 @@ async fn worker_cmd(args: WorkerArgs, config_path: Option<std::path::PathBuf>) -
         _ => "127.0.0.1:8002",
     };
     let bind = args.bind.unwrap_or_else(|| default_bind.to_string());
-    if let Err(e) = bluemoon_worker::validate_bind(&bind, args.tls) {
+    if let Err(e) = bluemoon_worker::validate_bind(&bind, false) {
         eprintln!("{e}");
         return 1;
     }

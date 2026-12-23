@@ -124,7 +124,6 @@ pub fn cdp_router(state: Arc<WorkerState>) -> Router {
 pub fn term_router(state: Arc<WorkerState>) -> Router {
     Router::new()
         .route("/health", get(health_term))
-        .route("/exec", post(term_exec))
         .route("/read", post(term_read))
         .with_state(state)
 }
@@ -169,28 +168,6 @@ async fn health_term(State(s): State<Arc<WorkerState>>, headers: HeaderMap) -> R
         return deny;
     }
     Json(json!({ "ok": true, "controller": "terminal" })).into_response()
-}
-
-async fn term_exec(
-    State(s): State<Arc<WorkerState>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Err(deny) = check_auth_and_origin(&headers, &s.token) {
-        return deny;
-    }
-    let cmd = body
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    match s.term.run_command(cmd, None) {
-        Ok(out) => Json(out).into_response(),
-        Err(e) => (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
 }
 
 async fn term_read(
@@ -290,6 +267,6 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(r4.status(), StatusCode::FORBIDDEN);
+        assert_eq!(r4.status(), StatusCode::NOT_FOUND);
     }
 }
