@@ -9,7 +9,7 @@
 | Price | ChatGPT plan | Free, pay for models | Free, pay for models | Free, pay for models |
 | Instant no-model commands | Not stated | No | Yes | Yes (English + Spanish) |
 | On-device speech default | Not stated | No | Optional | Yes (Parakeet V3 + Silero VAD) |
-| UIA / DOM / Shell lanes | Pixel-first | `:8000` / `:8001` / `:8002` | AX `#N` | UIA + opt-in CDP (`bluemoon-cdp`) + opt-in Terminal (`bluemoon-term`) |
+| UIA / DOM / Shell lanes | Pixel-first | `:8000` / `:8001` / `:8002` | AX `#N` | UIA for voice tasks. A browser tool for MCP clients, off at the start. No terminal for voice. |
 | Credential-less model broker | Cloud | Yes (`:8090`) | No | Optional `bluemoon broker` (`:8090/v1`) |
 | Parallel isolated runner | Single desktop | Yes (multi-VM) | No | Optional `bluemoon pool` (`local` / `wsl2` / `ssh-byovm` stubs) |
 | Busy-screen dirty-grid gate | Continuous video | N/A | Yes | Yes (8x8 `DirtyGridGate`) |

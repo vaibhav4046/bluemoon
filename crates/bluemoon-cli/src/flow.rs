@@ -692,6 +692,32 @@ pub fn listen(
             if is_talk {
                 action = Action::Ignore;
             }
+            // "at two, actually three": the words that were taken back go.
+            // The model sees the text only, so it cannot remove the word "type".
+            let dictated = match &action {
+                Action::Type(words) => Some(words.as_str()),
+                Action::Command(task) if key(task).starts_with("type ") => {
+                    task.split_once(' ').map(|(_, text)| text)
+                }
+                _ => None,
+            };
+            if let Some(words) = dictated.filter(|w| crate::tidy::has_correction(w)) {
+                let mut share = settings.with_saved_services();
+                share.model.planner = planner.clone().unwrap_or_default();
+                // A model gets the words only after the user agreed to its company.
+                let agreed = if crate::consent::is_given(&share, |_| false) {
+                    models.as_slice()
+                } else {
+                    &[]
+                };
+                if let Some(clean) = runtime.block_on(crate::tidy::correct(agreed, words)) {
+                    println!("        cleaned: {clean}");
+                    action = match action {
+                        Action::Type(_) => Action::Type(clean),
+                        _ => Action::Command(format!("type {clean}")),
+                    };
+                }
+            }
             if session.end_live(&action) {
                 record(&heard, &action, level);
                 continue;
@@ -719,7 +745,8 @@ pub fn listen(
                     Action::Ignore => {
                         session.control.load(Ordering::SeqCst) && key(&text).contains(' ')
                     }
-                    Action::Command(task) => !is_direct_rule(task),
+                    // A clear writing job goes to the agent at once.
+                    Action::Command(task) => !is_direct_rule(task) && !crate::compose::is_job(task),
                     _ => false,
                 };
             // The words for Blue Moon: all in control mode, else after its name.

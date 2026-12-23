@@ -404,8 +404,8 @@ The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/mee
 ## Limits
 
 - The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
-- Voice commands are in English. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
-- The island appears on the primary monitor only.
+- Voice commands are in English, with a few in Spanish. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
+- The island on a second monitor is not tested.
 - The program has no code signature, so Windows can show a warning.
 - Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.
 
@@ -419,7 +419,7 @@ All the code is Rust. Anthropic released the Rattle language in December 2026. R
 cargo test --workspace -- --test-threads=1
 ```
 
-The last run on the test PC had 423 tests passed, 0 failed, and 2 ignored.
+The tests run on GitHub for each change.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Windows internals](docs/WINDOWS_INTERNALS.md)

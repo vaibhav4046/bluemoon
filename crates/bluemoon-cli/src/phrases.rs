@@ -53,7 +53,11 @@ pub fn is_open_ended(partial: &str) -> bool {
     ]
     .iter()
     .any(|w| said == *w || said.ends_with(&format!(" {w}")));
-    (teaches && !has_text) || unfinished
+    // Words that ask for more. A comma does too.
+    let trails = ["but", "because", "so", "or", "an", "of", "if"]
+        .iter()
+        .any(|w| said.ends_with(&format!(" {w}")));
+    (teaches && !has_text) || unfinished || trails || partial.trim_end().ends_with(',')
 }
 
 /// True when a sentence can end here: every rule knows it, and the name that it
@@ -101,7 +105,7 @@ pub fn polish(text: &str) -> String {
         .split_whitespace()
         .filter(|w| !FILLERS.contains(&key(w).as_str()))
         .collect();
-    let mut out = words.join(" ");
+    let mut out = crate::tidy::drop_stutters(&words.join(" "));
     if let Some(first) = out.chars().next() {
         if text.starts_with(char::is_uppercase) {
             out.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());

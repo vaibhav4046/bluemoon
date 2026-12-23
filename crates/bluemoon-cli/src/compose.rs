@@ -117,13 +117,22 @@ fn is_a_job(rest: &[Word]) -> bool {
         "poem",
         "story",
     ];
+    // The recognizer can drop "a": "write mail to Sam".
+    let is_to_someone = rest.len() > 2 && KINDS.contains(&rest[0].1.as_str()) && rest[1].1 == "to";
     let starts = is_one_of(rest.first(), &["a", "an", "the", "my"]);
-    starts
-        && rest
-            .iter()
-            .skip(1)
-            .take(3)
-            .any(|w| KINDS.contains(&w.1.as_str()))
+    is_to_someone
+        || starts
+            && rest
+                .iter()
+                .skip(1)
+                .take(3)
+                .any(|w| KINDS.contains(&w.1.as_str()))
+}
+
+/// "Write a mail to Sam ..." is clearly work for the screen agent.
+pub fn is_job(task: &str) -> bool {
+    let all = words(task);
+    all.first().is_some_and(|w| w.1 == "write") && is_a_job(&all[1..])
 }
 
 pub fn parse(spoken: &str) -> Option<Compose> {
@@ -223,6 +232,13 @@ pub fn parse(spoken: &str) -> Option<Compose> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_writing_job_is_known_at_once() {
+        assert!(is_job("write a mail to Sam that says I am late"));
+        assert!(is_job("Write mail to Sam."));
+        assert!(!is_job("write I will be late"));
+    }
 
     #[test]
     fn typed_text_keeps_the_word_that() {
@@ -363,6 +379,7 @@ mod tests {
             "click Save",
             "type in the hello",
             "type in the hello, where my cursor is there, just the hello, not the full words",
+            "write mail to Sam",
             "open Notepad and type in the box",
         ] {
             assert_eq!(parse(spoken), None, "{spoken:?}");

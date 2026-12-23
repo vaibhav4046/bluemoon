@@ -211,11 +211,10 @@ pub fn match_instant(
         "next tab" => return Some(vec![format!("press {sc}+tab")]),
         "previous tab" | "prev tab" => return Some(vec![format!("press {sc}+shift+tab")]),
         "new tab" => return Some(vec![format!("press {sc}+t")]),
-        "close tab" => return Some(vec![format!("press {sc}+w")]),
+        "close tab" | "close the tab" => return Some(vec![format!("press {sc}+w")]),
         "reopen tab" | "reopen closed tab" => return Some(vec![format!("press {sc}+shift+t")]),
-        "refresh" | "reload" | "reload page" | "refresh page" => {
-            return Some(vec![format!("press {sc}+r")])
-        }
+        "refresh" | "reload" | "reload page" | "refresh page" | "refresh the page"
+        | "reload the page" => return Some(vec![format!("press {sc}+r")]),
         "zoom in" => return Some(vec![format!("press {sc}+=")]),
         "zoom out" => return Some(vec![format!("press {sc}+-")]),
         "reset zoom" => return Some(vec![format!("press {sc}+0")]),
@@ -237,12 +236,14 @@ pub fn match_instant(
         "fullscreen" | "full screen" | "toggle fullscreen" | "exit full screen"
         | "exit fullscreen" | "leave full screen" => return Some(vec!["press f11".to_string()]),
         "mute" | "unmute" | "toggle mute" => return Some(vec!["press mute".to_string()]),
-        "volume up" | "louder" | "turn up volume" | "turn up the volume" => {
+        "volume up" | "louder" | "turn up volume" | "turn up the volume" | "turn the volume up" => {
             return Some(vec!["press volumeup".to_string()])
         }
-        "volume down" | "quieter" | "turn down volume" | "turn down the volume" => {
-            return Some(vec!["press volumedown".to_string()])
-        }
+        "volume down"
+        | "quieter"
+        | "turn down volume"
+        | "turn down the volume"
+        | "turn the volume down" => return Some(vec!["press volumedown".to_string()]),
         "screenshot" | "take screenshot" | "take a screenshot" | "snip" => {
             let k = if ctx.platform == "macos" {
                 "cmd+shift+4"

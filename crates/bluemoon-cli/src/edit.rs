@@ -74,7 +74,9 @@ pub fn keys(spoken: &str) -> Option<Vec<&'static str>> {
     let words: Vec<&str> = said.split(' ').collect();
     let rest = match words.as_slice() {
         ["go" | "cursor", rest @ ..] | ["move", "cursor", rest @ ..] => rest,
-        ["delete", "last", "word"] | ["delete", "word"] => return Some(delete_words(1)),
+        ["delete", "last", "word"] | ["delete", "the", "last", "word"] | ["delete", "word"] => {
+            return Some(delete_words(1))
+        }
         ["delete", n @ .., "words"] => return Some(delete_words(count(n)?)),
         ["backspace", n @ ..] => return Some(times("backspace", count(n)?)),
         _ => return None,
@@ -154,6 +156,29 @@ pub fn plain(spoken: &str) -> String {
             words.drain(..at);
         }
     }
+    // "The cursor is there, just type hello": the order is at the end. A comma
+    // or a period must come before it, so "I will just type it" stays talk.
+    const PLACE: &[&str] = &["cursor", "box", "field", "chat", "there", "here"];
+    let is_text = words
+        .first()
+        .is_some_and(|w| ["type", "write"].contains(&key(w).as_str()));
+    let order = (1..words.len().saturating_sub(2)).find(|&i| {
+        !is_text
+            && words[i - 1].ends_with([',', '.'])
+            && key(words[i]) == "just"
+            && key(words[i + 1]) == "type"
+            && words[..i].iter().any(|w| PLACE.contains(&key(w).as_str()))
+    });
+    if let Some(at) = order {
+        words.drain(..at);
+    }
+    if words.len() > 2 && key(words[0]) == "just" && key(words[1]) == "type" {
+        words.remove(0);
+        // "type in the hello" means "type hello".
+        if words.len() == 4 && key(&words[1..].join(" ")) == "in the hello" {
+            words.drain(1..3);
+        }
+    }
     let starts = |words: &[&str], phrase: &str| {
         let n = phrase.split(' ').count();
         (words.len() > n && key(&words[..n].join(" ")) == key(phrase)).then_some(n)
@@ -216,6 +241,23 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_order_at_the_end_of_a_sentence_counts() {
+        assert_eq!(plain("Cursor is there, just type hello."), "type hello.");
+        assert_eq!(plain("just type in the hello."), "type hello.");
+        assert_eq!(
+            plain("I will just type it later"),
+            "I will just type it later"
+        );
+        for text in [
+            "If the form fails, just type your name",
+            "type if it fails, just type your name",
+        ] {
+            assert_eq!(plain(text), text);
+        }
+        assert_eq!(plain("just type in the morning"), "type in the morning");
+    }
+
     use super::*;
 
     #[test]

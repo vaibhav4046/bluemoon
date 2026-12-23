@@ -31,6 +31,7 @@ pub mod session;
 pub mod speaker;
 pub mod start;
 pub mod stream;
+pub mod tidy;
 pub mod tray;
 pub mod update;
 pub mod voice_ui;
