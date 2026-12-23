@@ -56,9 +56,13 @@ impl Spring {
 
     /// Move toward the target for `dt_ms` milliseconds.
     pub fn step(&mut self, target: (f32, f32), dt_ms: u64) {
-        // Small fixed steps keep the spring stable after a slow frame.
-        for _ in 0..dt_ms.min(64).div_ceil(4) {
-            let dt = 0.004;
+        // Small steps keep the spring stable after a slow frame. The sum of the
+        // steps is the real time, so uneven frames do not change the speed.
+        let mut left = dt_ms.min(64);
+        while left > 0 {
+            let step = left.min(4);
+            left -= step;
+            let dt = step as f32 / 1000.0;
             self.vw += (Self::STIFFNESS * (target.0 - self.w) - Self::DAMPING * self.vw) * dt;
             self.vh += (Self::STIFFNESS * (target.1 - self.h) - Self::DAMPING * self.vh) * dt;
             self.w += self.vw * dt;
@@ -78,10 +82,173 @@ impl Spring {
     }
 }
 
+/// A card that just appeared must not take a click that was meant for what was
+/// below it. "No" works at once.
+pub const CONFIRM_DELAY_MS: u64 = 600;
+
+/// True on the stop square of the open island. The closed island has none.
+pub fn stop_hit(pill: &Rect, x: f32) -> bool {
+    pill.width as f32 >= PILL_W * 0.9 && x >= (pill.x + pill.width - 26) as f32
+}
+
 fn point_in(rect: &Rect, x: f32, y: f32) -> bool {
     let rx = rect.x as f32;
     let ry = rect.y as f32;
     x >= rx && y >= ry && x < rx + rect.width as f32 && y < ry + rect.height as f32
+}
+
+/// Where the island and the question card go on the overlay window. Their
+/// layout is in DIP (96 per inch); the window is in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Twice the center of the monitor, from the left of the window.
+    pub span: f32,
+    /// The top of the monitor, from the top of the window.
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    /// 1.0 at 96 DPI.
+    pub scale: f32,
+}
+
+impl Placement {
+    /// `origin` is the top left corner of the window on the desktop.
+    pub fn for_monitor(monitor: Rect, dpi: u32, origin: (i32, i32)) -> Self {
+        Self {
+            span: crate::monitors::span_for_monitor(monitor, origin.0),
+            top: (monitor.y - origin.1) as f32,
+            width: monitor.width as f32,
+            height: monitor.height as f32,
+            scale: dpi.max(96) as f32 / 96.0,
+        }
+    }
+
+    /// The window width that the island layout uses, in DIP.
+    pub fn island_width(&self) -> f32 {
+        self.span / self.scale
+    }
+
+    /// A window pixel in island coordinates.
+    pub fn island_local(&self, x: f32, y: f32) -> (f32, f32) {
+        (x / self.scale, (y - self.top) / self.scale)
+    }
+
+    /// An island point in window pixels.
+    pub fn island_window(&self, x: f32, y: f32) -> (f32, f32) {
+        (x * self.scale, self.top + y * self.scale)
+    }
+
+    /// The left edge of the monitor, from the left of the window.
+    pub fn left(&self) -> f32 {
+        (self.span - self.width) * 0.5
+    }
+
+    /// The question card, in DIP from the top left of the monitor.
+    pub fn modal(&self) -> ModalLayout {
+        modal_layout(self.width / self.scale, self.height / self.scale)
+    }
+
+    /// A point of [`Self::modal`] in window pixels.
+    pub fn modal_window(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.left() + x * self.scale, self.top + y * self.scale)
+    }
+
+    /// What a click at this window pixel hits.
+    pub fn modal_hit(&self, x: f32, y: f32) -> ModalHit {
+        hit_modal(
+            &self.modal(),
+            (x - self.left()) / self.scale,
+            (y - self.top) / self.scale,
+        )
+    }
+}
+
+/// One line that fits: the newest words stay, an ellipsis stands for the rest.
+pub fn fit_tail(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if fits(&line) {
+        return line;
+    }
+    let cut = |from: usize| format!("\u{2026}{}", &line[from..]);
+    let words: Vec<usize> = line.match_indices(' ').map(|(i, _)| i + 1).collect();
+    if let Some(&from) = words.get(words.partition_point(|&i| !fits(&cut(i)))) {
+        return cut(from);
+    }
+    // Not even the last word fits: keep its end.
+    let last = words.last().copied().unwrap_or(0);
+    let chars: Vec<usize> = line[last..].char_indices().map(|(i, _)| last + i).collect();
+    let at = chars.partition_point(|&i| !fits(&cut(i)));
+    cut(chars.get(at).copied().unwrap_or(line.len()))
+}
+
+/// The small sign at the right of the island. Its shape tells the state, so
+/// that color is not the only sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Microphone,
+    Bars,
+    Dots,
+    Chevrons,
+    Check,
+    Bang,
+    Square,
+}
+
+/// One part of a glyph, in DIP from its center.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mark {
+    /// From, to, and width.
+    Line(f32, f32, f32, f32, f32),
+    /// Center and radius.
+    Dot(f32, f32, f32),
+}
+
+impl Glyph {
+    pub fn for_state(state: CompanionState) -> Self {
+        match state {
+            CompanionState::Idle => Glyph::Microphone,
+            CompanionState::Listening => Glyph::Bars,
+            CompanionState::Thinking => Glyph::Dots,
+            CompanionState::Working => Glyph::Chevrons,
+            CompanionState::Done => Glyph::Check,
+            CompanionState::Error => Glyph::Bang,
+            CompanionState::Paused => Glyph::Square,
+        }
+    }
+
+    pub fn marks(self) -> &'static [Mark] {
+        use Mark::{Dot, Line};
+        match self {
+            Glyph::Microphone => &[
+                Line(0.0, -3.5, 0.0, 0.0, 3.6),
+                Dot(0.0, -3.5, 1.8),
+                Dot(0.0, 0.0, 1.8),
+                Line(-3.8, -0.5, -2.8, 2.2, 1.2),
+                Line(-2.8, 2.2, 0.0, 3.4, 1.2),
+                Line(0.0, 3.4, 2.8, 2.2, 1.2),
+                Line(2.8, 2.2, 3.8, -0.5, 1.2),
+                Line(0.0, 3.4, 0.0, 5.5, 1.2),
+            ],
+            Glyph::Bars => &[
+                Line(-3.5, -2.5, -3.5, 2.5, 2.0),
+                Line(0.0, -5.0, 0.0, 5.0, 2.0),
+                Line(3.5, -3.0, 3.5, 3.0, 2.0),
+            ],
+            Glyph::Dots => &[Dot(-4.0, 0.0, 1.5), Dot(0.0, 0.0, 1.5), Dot(4.0, 0.0, 1.5)],
+            Glyph::Chevrons => &[
+                Line(-4.0, -3.5, -0.5, 0.0, 1.6),
+                Line(-0.5, 0.0, -4.0, 3.5, 1.6),
+                Line(0.5, -3.5, 4.0, 0.0, 1.6),
+                Line(4.0, 0.0, 0.5, 3.5, 1.6),
+            ],
+            Glyph::Check => &[
+                Line(-4.5, 0.0, -1.5, 3.2, 1.8),
+                Line(-1.5, 3.2, 4.5, -3.2, 1.8),
+            ],
+            Glyph::Bang => &[Line(0.0, -5.0, 0.0, 1.5, 2.2), Dot(0.0, 4.2, 1.3)],
+            Glyph::Square => &[Line(-3.5, 0.0, 3.5, 0.0, 7.0)],
+        }
+    }
 }
 
 /// The status pill: a state dot, a one-word headline and an optional detail
@@ -104,6 +271,13 @@ impl StatusPill {
             expanded: false,
             peek: false,
         }
+    }
+
+    /// A task runs, so the island shows the stop square.
+    pub fn stoppable(&self) -> bool {
+        // A message such as "Not a command" can arrive while a task runs, so
+        // "done" and "error" keep the square.
+        !matches!(self.state, CompanionState::Idle | CompanionState::Paused)
     }
 
     /// The headline is the state's one-word label.
@@ -260,6 +434,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_right_end_of_an_open_island_stops() {
+        let open = Rect::new(100, 8, 240, 30);
+        assert!(stop_hit(&open, 330.0));
+        assert!(!stop_hit(&open, 200.0));
+        let closed = Rect::new(100, 8, 40, 30);
+        assert!(!stop_hit(&closed, 139.0));
+    }
+
+    #[test]
+    fn uneven_frames_move_the_island_the_same_distance() {
+        let target = (300.0, 60.0);
+        let mut slow = Spring::default();
+        let mut fine = Spring::default();
+        for _ in 0..4 {
+            slow.step(target, 17);
+        }
+        for _ in 0..17 {
+            fine.step(target, 4);
+        }
+        assert!((slow.w - fine.w).abs() < 2.0, "{} {}", slow.w, fine.w);
+    }
+
+    #[test]
     fn notch_hangs_from_the_top_center() {
         assert_eq!(orb_center(1920.0), (960.0, ORB_Y));
         let pill = StatusPill::new(CompanionState::Working, "Reading the screen");
@@ -360,6 +557,107 @@ mod tests {
         let (cx, cy) = center_of(&layout.confirm);
         assert_eq!(hit_modal(&layout, nx, ny), ModalHit::Cancel);
         assert_eq!(hit_modal(&layout, cx, cy), ModalHit::Confirm);
+    }
+
+    /// One unit of width for each character.
+    fn most(max: usize) -> impl Fn(&str) -> bool {
+        move |s| s.chars().count() <= max
+    }
+
+    #[test]
+    fn long_text_keeps_the_newest_words_on_one_line() {
+        assert_eq!(fit_tail("open\nNotepad", most(20)), "open Notepad");
+        assert_eq!(
+            fit_tail("open the file and read the last line", most(15)),
+            "\u{2026}the last line"
+        );
+        assert_eq!(
+            fit_tail("go to supercalifragilistic", most(8)),
+            "\u{2026}ilistic"
+        );
+        assert_eq!(
+            fit_tail("caf\u{e9}\u{e9}\u{e9}\u{e9}", most(3)),
+            "\u{2026}\u{e9}\u{e9}"
+        );
+        let long = "word ".repeat(60);
+        let shown = fit_tail(&long, most(36));
+        assert!(shown.chars().count() <= 36 && shown.ends_with("word"));
+    }
+
+    #[test]
+    fn each_state_has_its_own_glyph() {
+        use CompanionState::*;
+        let table = [
+            (Idle, Glyph::Microphone),
+            (Listening, Glyph::Bars),
+            (Thinking, Glyph::Dots),
+            (Working, Glyph::Chevrons),
+            (Done, Glyph::Check),
+            (Error, Glyph::Bang),
+            (Paused, Glyph::Square),
+        ];
+        for (i, (state, glyph)) in table.iter().enumerate() {
+            assert_eq!(Glyph::for_state(*state), *glyph);
+            for (_, other) in &table[i + 1..] {
+                assert_ne!(glyph.marks(), other.marks());
+            }
+        }
+    }
+
+    #[test]
+    fn at_100_percent_the_island_is_where_it_was() {
+        let p = Placement::for_monitor(Rect::new(0, 0, 1920, 1080), 96, (0, 0));
+        assert_eq!(p.island_width(), 1920.0);
+        assert_eq!(p.island_window(960.0, 8.0), (960.0, 8.0));
+        assert_eq!(p.modal(), modal_layout(1920.0, 1080.0));
+    }
+
+    #[test]
+    fn a_lower_monitor_gets_the_island_at_its_own_top() {
+        let p = Placement::for_monitor(Rect::new(0, 1080, 1920, 1080), 96, (-1920, 0));
+        assert_eq!(
+            p.island_window(p.island_width() * 0.5, PILL_TOP),
+            (2880.0, 1088.0)
+        );
+        assert_eq!(p.left(), 1920.0);
+    }
+
+    #[test]
+    fn stop_area_and_confirm_buttons_scale_at_150_percent() {
+        let p = Placement::for_monitor(Rect::new(0, 0, 2880, 1620), 144, (0, 0));
+        assert_eq!(p.scale, 1.5);
+        let mut pill = StatusPill::new(CompanionState::Working, "Reading the screen");
+        pill.peek = true;
+        let r = pill.rect(p.island_width());
+        let (left, top) = p.island_window(r.x as f32, r.y as f32);
+        assert_eq!((left, top), (1185.0, 12.0));
+        let right = left + r.width as f32 * 1.5;
+        // The stop area is 26 DIP, which is 39 pixels here.
+        for (x, stops) in [
+            (right - 1.0, true),
+            (right - 38.0, true),
+            (right - 41.0, false),
+        ] {
+            let (lx, ly) = p.island_local(x, 40.0);
+            assert!(pill.hit(lx, ly, p.island_width()));
+            assert_eq!(stop_hit(&r, lx), stops, "x = {x}");
+        }
+        let (lx, ly) = p.island_local(right + 2.0, 40.0);
+        assert!(!pill.hit(lx, ly, p.island_width()));
+
+        let card = p.modal();
+        assert_eq!(card, modal_layout(1920.0, 1080.0));
+        for (button, hit) in [
+            (card.confirm, ModalHit::Confirm),
+            (card.cancel, ModalHit::Cancel),
+        ] {
+            let (cx, cy) = center_of(&button);
+            let (x, y) = p.modal_window(cx, cy);
+            assert_eq!((x, y), (cx * 1.5, cy * 1.5));
+            assert_eq!(p.modal_hit(x, y), hit);
+            // The place of the button at 100% is not the button now.
+            assert_ne!(p.modal_hit(cx, cy), hit);
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ use crate::words::key;
 const TAKES_THE_REST: &[&str] = &[
     "type",
     "write",
+    "bullet point",
     "say",
     "ask",
     "search",

@@ -188,7 +188,9 @@ fn close_window(_: &str) -> Result<String, String> {
 /// `level` is how loud the voice was, in dBFS.
 pub fn record(heard: &str, action: &Action, level: f64) {
     record_line(&match action {
-        Action::Type(text) => format!("{level:.0} dB  typed {} characters", text.chars().count()),
+        Action::Type(text) | Action::Bullet(text) => {
+            format!("{level:.0} dB  typed {} characters", text.chars().count())
+        }
         other => format!("{level:.0} dB  {other:?} from {:?}", heard.trim()),
     });
 }
@@ -651,6 +653,14 @@ impl Session {
         match action {
             Action::Type(text) => {
                 let text = format!("{text} ");
+                self.last_typed = text.chars().count();
+                self.typed_in = front_window();
+                send(&Command::Type { text })
+            }
+            Action::Bullet(item) => {
+                // Shift+Enter, because a plain Enter sends a chat message.
+                send(&press("shift+enter"))?;
+                let text = format!("- {item} ");
                 self.last_typed = text.chars().count();
                 self.typed_in = front_window();
                 send(&Command::Type { text })

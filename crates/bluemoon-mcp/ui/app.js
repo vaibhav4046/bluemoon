@@ -250,7 +250,7 @@ function showTab(name) {
   if (name === "replay") loadRuns();
   if (name === "metrics") loadMetrics();
   if (name === "compare") loadCompare();
-  if (name === "settings") loadApps();
+  if (name === "settings") { loadApps(); loadVoice(); }
 }
 $$(".wf-nav-item").forEach((btn, _i, all) => {
   btn.addEventListener("click", () => showTab(btn.dataset.tab));
@@ -1106,6 +1106,40 @@ $("#save-notes").addEventListener("click", async () => {
     toast("Notes saved");
   } catch (e) {
     toast(`Could not save notes: ${e.message}`, "error");
+  }
+});
+
+// Save stays off until the form shows the saved values.
+async function loadVoice() {
+  try {
+    const v = await api("/api/voice/settings");
+    $("#voice-mic").value = v.microphone;
+    $("#voice-language").value = v.language;
+    $("#voice-guard").checked = v.guard_played_audio;
+    $("#voice-pointer-mode").value = v.pointer_tolerance_mode;
+    $("#voice-pointer-px").value = v.pointer_tolerance_px;
+    $("#save-voice").disabled = false;
+  } catch (e) {
+    $("#save-voice").disabled = true;
+    $("#voice-note").textContent = `Could not read the voice settings: ${e.message}`;
+  }
+}
+
+$("#voice-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    microphone: $("#voice-mic").value.trim(),
+    language: $("#voice-language").value.trim(),
+    guard_played_audio: $("#voice-guard").checked,
+    pointer_tolerance_mode: $("#voice-pointer-mode").value,
+    pointer_tolerance_px: Number($("#voice-pointer-px").value),
+  };
+  try {
+    await api("/api/voice/settings", { method: "POST", body });
+    $("#voice-note").textContent = "Saved. Restart Blue Moon to use the new settings.";
+    toast("Voice settings saved");
+  } catch (e) {
+    toast(`Could not save the voice settings: ${e.message}`, "error");
   }
 });
 

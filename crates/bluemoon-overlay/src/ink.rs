@@ -3,6 +3,7 @@
 //! The overlay draws these; the brain produces them from DSL lines
 //! (`circle`, `arrow`, `highlight`, `clear`).
 
+use crate::tokens;
 use bluemoon_core::dsl::Command;
 use bluemoon_core::types::Rect;
 use serde::{Deserialize, Serialize};
@@ -91,16 +92,16 @@ impl CompanionState {
         }
     }
 
-    /// The state color - matching `ui/tokens.css` Canopy/Skydive palette.
+    /// The state color, from `ui/tokens.css`.
     pub fn color(self) -> &'static str {
         match self {
-            CompanionState::Idle => "#7C8DB5",      // --state-idle
-            CompanionState::Listening => "#4D8DFF", // listening blue
-            CompanionState::Thinking => "#8AB4FF",  // --state-thinking (Sky)
-            CompanionState::Working => "#5AA2FF",   // working blue
-            CompanionState::Paused => "#5C6F9E",    // paused, dim
-            CompanionState::Error => "#FF5C7A",     // error
-            CompanionState::Done => "#BFD7FF",      // done, moonlight
+            CompanionState::Idle => tokens::STATE_IDLE,
+            CompanionState::Listening => tokens::STATE_LISTENING,
+            CompanionState::Thinking => tokens::STATE_THINKING,
+            CompanionState::Working => tokens::STATE_WORKING,
+            CompanionState::Paused => tokens::STATE_PAUSED,
+            CompanionState::Error => tokens::STATE_DANGER,
+            CompanionState::Done => tokens::STATE_DONE,
         }
     }
 
@@ -211,7 +212,7 @@ impl InkItem {
                 x: *x,
                 y: *y,
                 r: *r,
-                color: "#4285ff".into(),
+                color: tokens::ACCENT_PRIMARY.into(),
             }),
             Command::Arrow { x1, y1, x2, y2 } => {
                 let len = ((*x2 - *x1).powi(2) + (*y2 - *y1).powi(2)).sqrt();
@@ -220,12 +221,12 @@ impl InkItem {
                     y1: *y1,
                     x2: *x2,
                     y2: *y2,
-                    color: "#4285ff".into(),
+                    color: tokens::ACCENT_PRIMARY.into(),
                 })
             }
             Command::Highlight { x, y, w, h } => (*w > 0 && *h > 0).then(|| InkItem::Highlight {
                 rect: Rect::new(*x, *y, *w, *h),
-                color: "#ffb02e".into(),
+                color: tokens::ACCENT_PRIMARY.into(),
             }),
             _ => None,
         }

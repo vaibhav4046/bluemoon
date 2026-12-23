@@ -471,6 +471,10 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let config = cli.config;
+    // The dashboard must save to the file that --config names.
+    if let Some(file) = &config {
+        std::env::set_var("BLUEMOON_CONFIG", file);
+    }
     let Some(cmd) = cli.cmd else {
         welcome();
         return;

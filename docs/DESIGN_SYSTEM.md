@@ -1,6 +1,6 @@
 # Design system
 
-Two renderers use the design: the web interface (`crates/bluemoon-mcp/ui/`) and the Direct2D overlay (`crates/bluemoon-overlay`). The web tokens are in `ui/tokens.css`. The overlay has its own constants in `src/overlay.rs`.
+Two renderers use the design: the web interface (`crates/bluemoon-mcp/ui/`) and the Direct2D overlay (`crates/bluemoon-overlay`). The web tokens are in `ui/tokens.css`. The overlay has copies of the dark colors in `src/tokens.rs`. A test compares them with `tokens.css`.
 
 ## Themes
 

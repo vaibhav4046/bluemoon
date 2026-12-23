@@ -12,6 +12,8 @@ pub enum Action {
     Type(String),
     Press(&'static str),
     Command(String),
+    /// "bullet point <text>": a list item on a new line.
+    Bullet(String),
     Undo,
     Stop,
     Sleep,
@@ -391,6 +393,15 @@ pub fn close_target(words: &str) -> Option<String> {
     (rest.split(' ').count() <= 3).then(|| rest.to_string())
 }
 
+/// "bullet point milk": the words of the list item. The order must start the
+/// sentence, so talk about bullet points stays text.
+fn bullet_item(sentence: &str) -> Option<String> {
+    let mut words = sentence.split_whitespace();
+    let order = format!("{} {}", key(words.next()?), key(words.next()?));
+    let item = words.collect::<Vec<_>>().join(" ");
+    (order == "bullet point" && !key(&item).is_empty()).then_some(item)
+}
+
 /// Decide what one transcript means. `awake` is false after "stop listening".
 pub fn route(text: &str, awake: bool) -> Action {
     route_in(text, awake, false)
@@ -412,6 +423,9 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
         "control mode" | "command mode" => return Action::Control(true),
         "dictation mode" => return Action::Control(false),
         _ => {}
+    }
+    if let Some(item) = bullet_item(&polish(command.as_deref().unwrap_or(text))) {
+        return Action::Bullet(item);
     }
     if let Some(rest) = command {
         return match k.as_str() {
@@ -697,6 +711,39 @@ mod tests {
             route("a new line of shoes", true),
             Action::Type(_)
         ));
+    }
+
+    #[test]
+    fn layout_and_arrow_words_must_be_the_whole_order() {
+        for said in [
+            "Bullet point, milk and eggs.",
+            "Um, bullet point milk and eggs.",
+        ] {
+            let item = Action::Bullet("milk and eggs.".into());
+            assert_eq!(route(said, true), item, "{said}");
+            assert_eq!(route_in(said, true, true), item, "{said}");
+        }
+        assert_eq!(
+            route("Blue Moon, bullet point milk", true),
+            Action::Bullet("milk".into())
+        );
+        for said in ["New paragraph.", "Arrow up.", "arrow left"] {
+            assert!(matches!(route(said, true), Action::Command(_)), "{said}");
+            assert!(
+                matches!(route_in(said, true, true), Action::Command(_)),
+                "{said}"
+            );
+        }
+        for talk in [
+            "I made a bullet point about it",
+            "Bullet points are useful",
+            "Bullet point.",
+            "Start a new paragraph here",
+            "The arrow up there is red",
+        ] {
+            assert!(matches!(route(talk, true), Action::Type(_)), "{talk}");
+        }
+        assert_eq!(route("bullet point milk", false), Action::Ignore);
     }
 
     #[test]

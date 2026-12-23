@@ -54,7 +54,10 @@ enum Heard {
 /// Actions that do something on the PC. Played audio must not give them.
 /// Plain text and "stop" stay allowed.
 fn needs_a_person(action: &Action) -> bool {
-    matches!(action, Action::Command(_) | Action::Press(_) | Action::Undo)
+    matches!(
+        action,
+        Action::Command(_) | Action::Press(_) | Action::Bullet(_) | Action::Undo
+    )
 }
 
 /// Sound louder than this on the output is something that plays.
@@ -679,6 +682,7 @@ pub fn listen(
             // Text for the screen gets the user's own shortcuts.
             action = match action {
                 Action::Type(text) => Action::Type(memory.expand(&text)),
+                Action::Bullet(text) => Action::Bullet(memory.expand(&text)),
                 Action::Command(task)
                     if crate::compose::parse(&task).is_some_and(|c| c.text.is_some()) =>
                 {
@@ -695,7 +699,7 @@ pub fn listen(
             // "at two, actually three": the words that were taken back go.
             // The model sees the text only, so it cannot remove the word "type".
             let dictated = match &action {
-                Action::Type(words) => Some(words.as_str()),
+                Action::Type(words) | Action::Bullet(words) => Some(words.as_str()),
                 Action::Command(task) if key(task).starts_with("type ") => {
                     task.split_once(' ').map(|(_, text)| text)
                 }
@@ -714,6 +718,7 @@ pub fn listen(
                     println!("        cleaned: {clean}");
                     action = match action {
                         Action::Type(_) => Action::Type(clean),
+                        Action::Bullet(_) => Action::Bullet(clean),
                         _ => Action::Command(format!("type {clean}")),
                     };
                 }
@@ -1162,6 +1167,7 @@ mod tests {
     fn played_audio_cannot_act_but_text_and_stop_can_pass() {
         assert!(needs_a_person(&Action::Command("click Send".into())));
         assert!(needs_a_person(&Action::Press("enter")));
+        assert!(needs_a_person(&Action::Bullet("milk".into())));
         assert!(!needs_a_person(&Action::Type("hello".into())));
         assert!(!needs_a_person(&Action::Stop));
     }

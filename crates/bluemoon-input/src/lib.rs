@@ -16,7 +16,7 @@ pub mod monitor;
 pub mod plan;
 
 /// Marks every injected input event as Blue Moon's own, in `dwExtraInfo`.
-pub const OUR_TAG: usize = 0x05C7_D1FE;
+pub use bluemoon_core::OUR_TAG;
 
 #[cfg(windows)]
 pub mod backend;

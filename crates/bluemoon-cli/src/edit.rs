@@ -66,6 +66,12 @@ pub fn keys(spoken: &str) -> Option<Vec<&'static str>> {
         "previous field" => Some(&["shift+tab"]),
         "page up" => Some(&["pageup"]),
         "page down" => Some(&["pagedown"]),
+        // Never a plain Enter: in a chat that sends the message.
+        "new paragraph" => Some(&["shift+enter", "shift+enter"]),
+        "arrow up" => Some(&["up"]),
+        "arrow down" => Some(&["down"]),
+        "arrow left" => Some(&["left"]),
+        "arrow right" => Some(&["right"]),
         _ => None,
     };
     if let Some(chords) = fixed {

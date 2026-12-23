@@ -8,6 +8,8 @@ use bluemoon_core::types::{Point, Rect};
 pub struct MonitorRect {
     pub rect: Rect,
     pub is_primary: bool,
+    /// Effective DPI. 96 is 100% scale.
+    pub dpi: u32,
 }
 
 /// Pick the monitor containing `cursor`, falling back to the primary monitor,
@@ -39,6 +41,7 @@ pub fn list_monitors() -> Vec<MonitorRect> {
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     const MONITORINFOF_PRIMARY: u32 = 1;
 
     unsafe extern "system" fn collect(
@@ -54,9 +57,14 @@ pub fn list_monitors() -> Vec<MonitorRect> {
         };
         if GetMonitorInfoW(hmon, &mut info).as_bool() {
             let r = info.rcMonitor;
+            let (mut dpi, mut dpi_y) = (96, 96);
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_err() {
+                dpi = 96;
+            }
             out.push(MonitorRect {
                 rect: Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top),
                 is_primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                dpi,
             });
         }
         BOOL(1)
@@ -98,10 +106,12 @@ mod tests {
             MonitorRect {
                 rect: Rect::new(-1920, 0, 1920, 1080),
                 is_primary: false,
+                dpi: 96,
             },
             MonitorRect {
                 rect: Rect::new(0, 0, 1920, 1080),
                 is_primary: true,
+                dpi: 144,
             },
         ];
         assert_eq!(
