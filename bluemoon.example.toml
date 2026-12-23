@@ -65,6 +65,7 @@ base_url = "http://127.0.0.1:8787/v1"
 key_env = ""
 
 [safety]
+# pointer_tolerance_px = 40  # larger for a head pointer: drift then does not stop a task
 confirm_risky = true
 block_destructive = true
 risk_timeout_ms = 1200

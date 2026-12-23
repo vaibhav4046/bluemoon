@@ -376,6 +376,10 @@ pub fn listen(
             if let (Some(answer), Some(overlay)) = (answer, asks) {
                 if overlay.answer_modal(answer) {
                     println!("        answer: {}", if answer { "yes" } else { "no" });
+                    if key(&text).ends_with("stop") {
+                        // Stopping is safe, so its result needs no message.
+                        let _ = desktop.stop();
+                    }
                     spoken_to = Instant::now();
                     continue;
                 }
@@ -392,6 +396,10 @@ pub fn listen(
             // A calculation needs no model, and a model can be wrong.
             let control_now = session.control.load(Ordering::SeqCst);
             let ours = words_for_us(&text, control_now).filter(|_| session.awake && !over_audio);
+            // A new question makes the old answer wrong.
+            if ours.as_deref().is_some_and(crate::math::is_question) {
+                session.answer = None;
+            }
             if let Some(answer) = ours.as_deref().and_then(crate::math::answer) {
                 println!("        = {answer}");
                 session.say(&format!("= {answer}"));
@@ -405,6 +413,7 @@ pub fn listen(
             let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
             let is_plain = control_now
                 && ours.is_some()
+                && crate::phrases::yes_or_no(&key(&text)).is_none()
                 && words_for_us(&text, false).is_none()
                 && repair(&text).is_none()
                 && progress.ran.is_empty()
@@ -419,7 +428,7 @@ pub fn listen(
                 }
             }
             if let (true, Some(answer)) = (
-                ours.is_some_and(|t| crate::math::wants_answer(&key(&t))),
+                !dry_run && ours.is_some_and(|t| crate::math::wants_answer(&key(&t))),
                 session.answer.clone(),
             ) {
                 if let Err(e) =
@@ -457,6 +466,7 @@ pub fn listen(
                         session.step(&part, opened.as_deref(), desktop.as_ref())
                     };
                     match done {
+                        Ok(()) if close_target(&key(&part)).is_some() => {}
                         Ok(()) => {
                             memory.worked(&key(&part), &part);
                         }
@@ -473,7 +483,11 @@ pub fn listen(
                     continue;
                 }
                 // The other words get the usual way: memory, then a model.
+                let is_named = words_for_us(&text, false).is_some();
                 text = unknown.join(" and ");
+                if is_named && !session.control.load(Ordering::SeqCst) {
+                    text = format!("Blue Moon, {text}");
+                }
             }
             opened = None;
             let heard = text.clone();
@@ -500,6 +514,12 @@ pub fn listen(
                 }
                 other => other,
             };
+            // Talk in the room is no search, and no model needs to see it.
+            let is_talk = session.control.load(Ordering::SeqCst)
+                && crate::phrases::is_talk_about_search(&text);
+            if is_talk {
+                action = Action::Ignore;
+            }
             if session.end_live(&action) {
                 record(&heard, &action, level);
                 continue;
@@ -519,6 +539,7 @@ pub fn listen(
             }
             // Free wording: the model says which command the sentence means.
             let unknown = action == Action::Ignore
+                && !is_talk
                 && attentive
                 && session.awake
                 && !over_audio
@@ -528,7 +549,7 @@ pub fn listen(
             let for_us = match &action {
                 _ if !session.awake || over_audio => None,
                 Action::Command(_) | Action::Ignore if session.control.load(Ordering::SeqCst) => {
-                    Some(text.trim().to_string())
+                    Some(after_wake(&text).unwrap_or_else(|| text.trim().to_string()))
                 }
                 Action::Command(rest) => Some(rest.clone()),
                 _ => None,
@@ -541,7 +562,16 @@ pub fn listen(
             let mut decided = accepted.is_some();
             if let Some(task) = accepted {
                 action = Action::Command(task);
-            } else if let Some(lesson) = for_us.as_deref().and_then(crate::memory::teach) {
+            } else if let Some(lesson) = for_us
+                .as_deref()
+                .filter(|_| attentive)
+                .and_then(crate::memory::teach)
+                .filter(|l| match l {
+                    // "No, I meant tomorrow" is talk. A correction is a command.
+                    crate::memory::Teach::Meant(command) => is_command(command),
+                    _ => true,
+                })
+            {
                 match memory.apply(&lesson) {
                     Ok(said) if !said.is_empty() => session.say(&said),
                     Ok(_) => {}
@@ -632,7 +662,11 @@ pub fn listen(
                     if let Some(command) = learning.as_ref().filter(is_done) {
                         memory.learn(&sentence, command);
                     }
-                    if let Action::Command(command) = &session_action {
+                    let done_command = match &session_action {
+                        Action::Command(c) if close_target(&key(c)).is_none() => Some(c.clone()),
+                        _ => None,
+                    };
+                    if let Some(command) = &done_command {
                         if let Some(news) = memory.worked(&sentence, command) {
                             session.say(&news);
                         }

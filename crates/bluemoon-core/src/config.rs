@@ -216,6 +216,10 @@ pub struct SafetyConfig {
     /// Refuse destructive shell/hotkey patterns outright.
     #[serde(default = "yes")]
     pub block_destructive: bool,
+    /// How far the pointer can drift before a task stops. Set a larger value
+    /// for a head pointer or another assistive pointer.
+    #[serde(default = "default_pointer_tolerance")]
+    pub pointer_tolerance_px: i32,
     /// Milliseconds the Tier-2 risk scorer may take before we fail closed.
     #[serde(default = "default_risk_timeout")]
     pub risk_timeout_ms: u64,
@@ -223,6 +227,9 @@ pub struct SafetyConfig {
 
 fn yes() -> bool {
     true
+}
+fn default_pointer_tolerance() -> i32 {
+    40
 }
 fn default_risk_timeout() -> u64 {
     1200
@@ -233,6 +240,7 @@ impl Default for SafetyConfig {
         Self {
             confirm_risky: true,
             block_destructive: true,
+            pointer_tolerance_px: default_pointer_tolerance(),
             risk_timeout_ms: default_risk_timeout(),
         }
     }

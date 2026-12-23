@@ -110,6 +110,17 @@ pub fn polish(text: &str) -> String {
     out
 }
 
+/// "Google bought them" and "search me" are talk in a room. "search for" and
+/// "search YouTube for" are orders. Only for speech with no name in front.
+pub fn is_talk_about_search(text: &str) -> bool {
+    let words = key(&crate::edit::plain(text.trim_end_matches(END)));
+    after_wake(text).is_none()
+        && (words.starts_with("google ")
+            || (words.starts_with("search ")
+                && !words.contains(" for ")
+                && !words.starts_with("search for ")))
+}
+
 /// True when command mode can run this without a model. Other speech is
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
@@ -119,6 +130,8 @@ fn is_instant(words: &str) -> bool {
         || close_target(words).is_some()
         || crate::captions::parse(words).is_some()
         || crate::speaker::parse(words).is_some()
+        || crate::autostart::parse(words).is_some()
+        || crate::update::is_asked(words)
         || file_ask(words).is_some()
         || is_guide(words)
         || is_shortcut(words)
@@ -406,6 +419,9 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
     }
     let clean = polish(text);
     if control {
+        if k == "stop" {
+            return Action::Stop;
+        }
         let said = crate::edit::plain(clean.trim_end_matches(END));
         return if is_instant(&key(&said)) {
             Action::Command(said)
@@ -431,6 +447,26 @@ pub fn words_for_us(text: &str, control: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talk_about_a_search_is_no_order() {
+        for talk in ["Google bought them last year", "search me"] {
+            assert!(is_talk_about_search(talk), "{talk}");
+        }
+        for order in [
+            "search for rust",
+            "search youtube for jazz",
+            "Blue Moon, google rust",
+        ] {
+            assert!(!is_talk_about_search(order), "{order}");
+        }
+        // A saved step still runs.
+        assert!(matches!(
+            route_in("google rust", true, true),
+            Action::Command(_)
+        ));
+        assert_eq!(route_in("Stop.", true, true), Action::Stop);
+    }
 
     #[test]
     fn a_person_can_think_while_speaking() {

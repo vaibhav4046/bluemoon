@@ -323,6 +323,8 @@ pub struct Brain {
     confirm: Box<dyn Confirmer>,
     platform: String,
     language: String,
+    /// The words of the user for this run.
+    task: String,
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     instant_state: bluemoon_core::instant::InstantState,
     /// The newest screenshot, kept so `inspect` can crop it.
@@ -385,6 +387,7 @@ impl Brain {
             confirm,
             platform: "windows".to_string(),
             language: String::new(),
+            task: String::new(),
             stop: None,
             instant_state: bluemoon_core::instant::InstantState::default(),
             last_frame: None,
@@ -532,6 +535,7 @@ impl Brain {
     /// Plan and act until done, stuck, out of turns or out of time.
     pub async fn run(&mut self, task: &str) -> RunResult {
         let started = Instant::now();
+        self.task = task.to_string();
         if let Some(t) = &self.trace {
             t.record(
                 "session",
@@ -992,7 +996,20 @@ impl Brain {
     /// Why this command needs a yes, from the name of the control that it
     /// lands on. Preview and Guide mode change nothing, so they do not ask.
     fn target_risk(&self, cmd: &Command) -> Option<String> {
-        crate::risk::of(cmd, self.executor.mode, &self.executor.elements)
+        let acts = matches!(
+            self.executor.mode,
+            bluemoon_core::Mode::Drive | bluemoon_core::Mode::Background
+        );
+        if let Command::Open { target } = cmd {
+            let is_address = target.contains('.') || target.contains("://");
+            if acts && is_address {
+                if let Some(why) = bluemoon_safety::target::address_reason(target, &self.task) {
+                    return Some(format!("{target}: {why}"));
+                }
+            }
+        }
+        let task = Some(self.task.as_str());
+        crate::risk::of(cmd, self.executor.mode, &self.executor.elements, task)
     }
 
     /// Run a live session: realtime events in, tool calls (`act`, `find`, `check`,
@@ -1006,6 +1023,7 @@ impl Brain {
     ) -> RunResult {
         use bluemoon_llm::live::LiveEvent;
         self.tasks.clear();
+        self.task.clear();
         self.notes = self
             .app_name
             .as_deref()
@@ -1377,6 +1395,9 @@ impl Brain {
                         if let Some(p) = &self.audio_out {
                             p.stop();
                         }
+                        // An address that the user named needs no question.
+                        self.task.push(' ');
+                        self.task.push_str(&text);
                     }
                     self.set_overlay_state(bluemoon_overlay::CompanionState::Listening, &text);
                     eprintln!(
@@ -1889,7 +1910,7 @@ fn clip_text(text: &str, max_chars: usize) -> String {
 }
 
 /// Map screenshot frame coordinates into physical Windows virtual-desktop coordinates.
-fn scale_command_to_desktop(cmd: Command, (ox, oy, scale): (f64, f64, f64)) -> Command {
+pub(crate) fn scale_command_to_desktop(cmd: Command, (ox, oy, scale): (f64, f64, f64)) -> Command {
     if (scale - 1.0).abs() < 1e-4 && ox == 0.0 && oy == 0.0 {
         return cmd;
     }
@@ -1984,6 +2005,8 @@ pub struct LiveFrames {
     capture: bluemoon_capture::CaptureSession,
     uia: Option<bluemoon_uia::engine::UiaEngine>,
     hwnd: Option<isize>,
+    /// Set in Drive mode: read the window in front, unless it is one of these.
+    hidden: Option<Vec<String>>,
     last_elements: Vec<UiaElement>,
     last_elements_at: Option<Instant>,
     last_elements_hwnd: Option<isize>,
@@ -1995,6 +2018,12 @@ pub struct LiveFrames {
 
 #[cfg(windows)]
 impl LiveFrames {
+    /// Read the window in front at each turn, but never a hidden application.
+    pub fn follow_front(mut self, hidden: Vec<String>) -> Self {
+        self.hidden = Some(hidden);
+        self
+    }
+
     pub fn new(
         capture: bluemoon_capture::CaptureSession,
         uia: Option<bluemoon_uia::engine::UiaEngine>,
@@ -2004,6 +2033,7 @@ impl LiveFrames {
             capture,
             uia,
             hwnd,
+            hidden: None,
             last_elements: Vec::new(),
             last_elements_at: None,
             last_elements_hwnd: None,
@@ -2026,8 +2056,22 @@ impl FrameSource for LiveFrames {
         } else {
             1.0
         };
+        // A password field can show its text. It goes black in the picture.
+        let (origin, scale) = (self.last_origin, self.last_scale);
+        let secrets: Vec<bluemoon_core::types::Rect> = self
+            .elements()
+            .iter()
+            .filter(|e| e.is_password)
+            .map(|e| bluemoon_core::frame::in_picture(e.rect, origin, scale))
+            .collect();
+        let jpeg = if secrets.is_empty() {
+            f.jpeg
+        } else {
+            // No picture is better than a picture with a password.
+            bluemoon_core::frame::mask_jpeg(&f.jpeg, &secrets, 75).ok()?
+        };
         Some(FrameSnapshot {
-            jpeg: f.jpeg,
+            jpeg,
             width: f.raw.width,
             height: f.raw.height,
         })
@@ -2038,6 +2082,17 @@ impl FrameSource for LiveFrames {
     }
 
     fn elements(&mut self) -> Vec<UiaElement> {
+        // In Drive mode the agent opens and changes windows.
+        if let Some(hidden) = &self.hidden {
+            let front = bluemoon_core::winlist::foreground();
+            let before = self.hwnd;
+            self.hwnd = front
+                .filter(|w| !crate::consent::is_hidden(&w.exe, hidden))
+                .map(|w| w.hwnd);
+            if self.hwnd != before {
+                self.last_elements.clear();
+            }
+        }
         let Some(hwnd) = self.hwnd else {
             return Vec::new();
         };

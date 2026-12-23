@@ -2,6 +2,7 @@
 //! bench, exposed so integration tests and the binary share one implementation.
 
 pub mod apps;
+pub mod autostart;
 pub mod bench;
 pub mod brain;
 pub mod captions;
@@ -27,5 +28,6 @@ pub mod speaker;
 pub mod start;
 pub mod stream;
 pub mod tray;
+pub mod update;
 pub mod voice_ui;
 pub mod words;

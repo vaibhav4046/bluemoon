@@ -44,6 +44,8 @@ pub enum TrayMenuAction {
     SetMode(Mode),
     StopTasks,
     ToggleOverlay,
+    StartWithWindows,
+    CheckForUpdates,
     Quit,
 }
 
@@ -57,6 +59,8 @@ impl TrayMenuAction {
     pub const ID_MODE_GUIDE: u16 = 1013;
     pub const ID_STOP_TASKS: u16 = 1020;
     pub const ID_TOGGLE_OVERLAY: u16 = 1021;
+    pub const ID_START_WITH_WINDOWS: u16 = 1022;
+    pub const ID_CHECK_FOR_UPDATES: u16 = 1023;
     pub const ID_QUIT: u16 = 1099;
 
     pub fn to_id(self) -> u16 {
@@ -71,6 +75,8 @@ impl TrayMenuAction {
             TrayMenuAction::StopTasks => Self::ID_STOP_TASKS,
             TrayMenuAction::ToggleOverlay => Self::ID_TOGGLE_OVERLAY,
             TrayMenuAction::Quit => Self::ID_QUIT,
+            TrayMenuAction::StartWithWindows => Self::ID_START_WITH_WINDOWS,
+            TrayMenuAction::CheckForUpdates => Self::ID_CHECK_FOR_UPDATES,
         }
     }
 
@@ -84,6 +90,8 @@ impl TrayMenuAction {
             Self::ID_MODE_DRIVE => Some(Self::SetMode(Mode::Drive)),
             Self::ID_MODE_GUIDE => Some(Self::SetMode(Mode::Guide)),
             Self::ID_STOP_TASKS => Some(Self::StopTasks),
+            Self::ID_START_WITH_WINDOWS => Some(Self::StartWithWindows),
+            Self::ID_CHECK_FOR_UPDATES => Some(Self::CheckForUpdates),
             Self::ID_TOGGLE_OVERLAY => Some(Self::ToggleOverlay),
             Self::ID_QUIT => Some(Self::Quit),
             _ => None,
@@ -295,6 +303,23 @@ mod win {
                 TrayMenuAction::ID_CONNECT_AI as usize,
                 w!("Connect your AI"),
             );
+            let starts = if crate::autostart::is_on() {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | starts,
+                TrayMenuAction::ID_START_WITH_WINDOWS as usize,
+                w!("Start with Windows"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                TrayMenuAction::ID_CHECK_FOR_UPDATES as usize,
+                w!("Check for updates"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             for (m, id, label) in [
                 (
@@ -433,6 +458,22 @@ mod win {
                             ctx.desktop.set_overlay(Some(ov.clone()));
                             ctx.overlay = Some(ov);
                         }
+                    }
+                });
+            }
+            TrayMenuAction::StartWithWindows => {
+                if let Err(e) = crate::autostart::set(!crate::autostart::is_on()) {
+                    tracing::warn!("{e}");
+                }
+            }
+            TrayMenuAction::CheckForUpdates => {
+                let overlay = TRAY_CTX.with(|c| c.borrow().as_ref()?.overlay.clone());
+                // The check waits for the network, so the menu must not wait.
+                std::thread::spawn(move || {
+                    let text = crate::update::check().unwrap_or_else(|e| e);
+                    match overlay {
+                        Some(ov) => ov.set_pill(CompanionState::Done, text.as_str()),
+                        None => eprintln!("{text}"),
                     }
                 });
             }

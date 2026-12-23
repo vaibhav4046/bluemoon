@@ -34,7 +34,12 @@ if ($env:BLUEMOON_SOURCE) {
     Write-Host 'SHA-256 is correct.'
 }
 
-Get-Process bluemoon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force
+$running = Get-Process bluemoon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+if ($running) {
+    $running | Stop-Process -Force
+    # The file stays locked until the program has ended.
+    $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+}
 Move-Item -LiteralPath $new -Destination $exe -Force
 
 if (-not $env:BLUEMOON_NO_EXTRAS) {

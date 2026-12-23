@@ -555,8 +555,7 @@ mod win {
             if candidates.len() > max {
                 candidates.retain(|(_, e)| e.role != "DataItem");
             }
-            candidates.sort_by_key(|(_, e)| (e.rect.y, e.rect.x));
-            candidates.truncate(max.min(crate::tree::MAX_ELEMENTS));
+            crate::tree::keep_top(&mut candidates, max, |(_, e)| e);
             // ...then value (only for value-bearing controls) and cached runtime id.
             let mut raws = Vec::with_capacity(candidates.len());
             for (idx, mut raw) in candidates {

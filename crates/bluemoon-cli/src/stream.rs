@@ -144,6 +144,12 @@ pub fn may_run_early(part: &str) -> bool {
         && matches!(route_in(part, true, true), Action::Command(_))
 }
 
+/// "search Google for rust" says where to search.
+fn names_a_site(words: &str) -> bool {
+    let first = words.split(' ').next().unwrap_or_default();
+    SITES.contains(&first) || ["google", "github", "bing", "the"].contains(&first)
+}
+
 /// The site in the browser in front, from its title.
 pub fn site_in_title(title: &str) -> Option<&'static str> {
     let title = title.to_lowercase();
@@ -165,7 +171,7 @@ pub fn in_context(part: &str, opened: Option<&str>) -> String {
         .strip_prefix("search for ")
         .or_else(|| said.strip_prefix("search "));
     match (words, opened.filter(|o| SITES.contains(o))) {
-        (Some(words), Some(site)) if !words.starts_with(site) => {
+        (Some(words), Some(site)) if !names_a_site(words) => {
             format!("search {site} for {words}")
         }
         _ => part.to_string(),
@@ -259,6 +265,12 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_site_wins_over_the_page_in_front() {
+        let said = "search google for rust";
+        assert_eq!(in_context(said, Some("youtube")), said);
+    }
 
     #[test]
     fn a_thing_in_the_window_is_no_application() {

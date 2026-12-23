@@ -157,6 +157,8 @@ You do not need the mouse. These commands use no model.
 | "Save this as morning", then "Start my morning" | Saves your last commands, then does them in a row |
 | "When I say my street, write 12 Moon Street" | Writes that text for you, in dictation too |
 | "Remember that I use Brave for work" | Tells the screen agent a fact about you |
+| "Check for updates" | Asks GitHub for the newest version number. It downloads nothing. |
+| "Start with Windows", "Do not start with Windows" | Switches the start at login on or off. It is off at the start. |
 | "Speak your answers", "Stop speaking" | Switches the offline voice on or off. It is off at the start. |
 | "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
 | "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
@@ -321,6 +323,9 @@ Blue Moon answers simple commands, such as "scroll down", with no model call.
 - Blue Moon does not read password fields.
 - Press Esc two times to stop all tasks.
 - Move the mouse or press a key, and a task on your screen stops. The PC is yours again.
+- It asks before it opens a web address that you did not say, because an address can carry data.
+- It asks before Enter, except in a search field.
+- Password fields are black in each picture that goes to a model.
 - A task stays in the window where it started. When another window comes to the front, the task stops.
 - Versions 0.14.0 and older did not react to Esc or to the mouse during a task. Install a newer version.
 - Preview mode shows the plan of a task and changes nothing.
@@ -332,20 +337,20 @@ Claude Code runs with no tools. It returns text only, and the Blue Moon safety g
 
 ## Work done by voice only
 
-On 22 December 2026, a computer voice gave these tasks to version 0.17.0. A script read the real result in the window. There was no mouse and no keyboard.
+On 23 December 2026, a computer voice gave these tasks to version 0.18.0, three times each. A script read the real result in the window. There was no mouse and no keyboard. All 24 runs were correct.
 
-| Task | Result | Time with the voice |
+| Task | Runs correct | Typical time with the voice |
 |---|---|---|
-| Write a mail to Sam, do not send it | Correct | 17 s |
-| Select the cheapest flight with no stops | Correct | 14 s |
-| Add an event on Thursday at three | Correct | 18 s |
-| Which month had the highest income? | Correct | 22 s |
-| Change three settings | Correct | 17 s |
-| One umbrella and two hats in the cart, do not pay | Correct | 17 s |
-| Fill in an expense form with the total, do not submit it | Correct | 24 s |
-| Open a chat and pin it | Correct | 16 s |
+| Write a mail to Sam, do not send it | 3 of 3 | 20 s |
+| Select the cheapest flight with no stops | 3 of 3 | 19 s |
+| Add an event on Thursday at three | 3 of 3 | 21 s |
+| Which month had the highest income? | 3 of 3 | 18 s |
+| Change three settings | 3 of 3 | 20 s |
+| One umbrella and two hats in the cart, do not pay | 3 of 3 | 19 s |
+| Fill in an expense form with the total, do not submit it | 3 of 3 | 22 s |
+| Open a chat and pin it | 3 of 3 | 18 s |
 
-The times include the start of the program and the spoken sentence. The pages are our own test pages. In longer sessions we also used YouTube, Wikipedia, Notepad, Calculator and File Explorer. A human voice, a loud room and difficult websites give more errors.
+The times include the start of the program and the spoken sentence. The pages are our own test pages. A human voice, a loud room and difficult websites give more errors.
 
 ## What leaves your PC
 
