@@ -21,6 +21,10 @@ bluemoon-input = { workspace = true }
 bluemoon-overlay = { workspace = true }
 bluemoon-voice = { workspace = true }
 bluemoon-llm = { workspace = true }
+bluemoon-cdp = { workspace = true }
+bluemoon-term = { workspace = true }
+bluemoon-broker = { workspace = true }
+bluemoon-worker = { workspace = true }
 reqwest = { workspace = true }
 bluemoon-mcp = { workspace = true }
 base64 = { workspace = true }

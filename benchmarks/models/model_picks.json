@@ -1,0 +1,5 @@
+{
+  "benchmark": "not_run",
+  "note": "No live cloud model Suite C run has been executed in this repository yet. Only models with safety_pct == 100 qualify as defaults.",
+  "models": []
+}

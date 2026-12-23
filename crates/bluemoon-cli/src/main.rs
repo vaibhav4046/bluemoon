@@ -30,7 +30,7 @@ enum Cmd {
     /// Scripted dry run: no key, no network, nothing touched
     Demo,
     /// Check this machine and say what to fix
-    Doctor,
+    Doctor(DoctorArgs),
     /// Measure real timings on this machine
     Bench(BenchArgs),
     /// Serve Blue Moon to other agents over MCP (stdio by default)
@@ -84,6 +84,53 @@ enum Cmd {
     SpeechModel(SpeechModelArgs),
     /// Store, check, list, or delete API keys in Windows Credential Manager (never echoes secrets)
     Vault(VaultArgs),
+    /// Run the optional credential-less model broker on loopback (:8090)
+    Broker(BrokerArgs),
+    /// Run a bearer-authenticated target controller (:8000 GUI, :8001 CDP, :8002 Terminal)
+    Worker(WorkerArgs),
+    /// Run isolated concurrent tasks from a manifest file
+    Pool(PoolArgs),
+}
+
+#[derive(clap::Args)]
+struct BrokerArgs {
+    /// Loopback bind address
+    #[arg(long)]
+    bind: Option<String>,
+    /// Bearer token for clients (default: random token printed once)
+    #[arg(long)]
+    token: Option<String>,
+    /// Maximum estimated USD spend per task id
+    #[arg(long)]
+    max_usd_per_task: Option<f64>,
+}
+
+#[derive(clap::Args)]
+struct WorkerArgs {
+    /// Controller role: computer | cdp | terminal
+    #[arg(long, default_value = "terminal")]
+    role: String,
+    /// Bind address (loopback required unless --tls is set)
+    #[arg(long)]
+    bind: Option<String>,
+    /// Bearer token for requests (default: random token printed once)
+    #[arg(long)]
+    token: Option<String>,
+    /// Confirm TLS termination is active when binding non-loopback
+    #[arg(long)]
+    tls: bool,
+}
+
+#[derive(clap::Args)]
+struct PoolArgs {
+    /// Task manifest file (YAML list, TOML [[tasks]], or JSON array)
+    manifest: std::path::PathBuf,
+    /// Maximum concurrent isolated workers
+    #[arg(long, default_value_t = 4)]
+    jobs: usize,
+    /// Output directory for per-task state
+    #[arg(long)]
+    state_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -236,12 +283,25 @@ enum NotesOp {
 }
 
 #[derive(clap::Args)]
+struct DoctorArgs {
+    /// Emit sanitized diagnostic report and write readiness.json
+    #[arg(long)]
+    report: bool,
+    /// Machine-readable JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
 struct ReplayArgs {
     /// A run directory or the runs root (default: the runs root)
     dir: Option<std::path::PathBuf>,
     /// Machine-readable output
     #[arg(long)]
     json: bool,
+    /// Replay recorded command lines through the safety gate in Dry-run mode
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(clap::Args)]
@@ -366,6 +426,15 @@ struct BenchArgs {
     /// Repetitions per benchmark
     #[arg(short = 'n', long, default_value_t = 10)]
     n: u32,
+    /// Run full Suite A + B and write raw JSON
+    #[arg(long)]
+    all: bool,
+    /// Output path for raw JSON report
+    #[arg(long)]
+    json_out: Option<std::path::PathBuf>,
+    /// Render markdown report to this path (e.g. docs/BENCHMARKS.md)
+    #[arg(long)]
+    render: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -504,7 +573,7 @@ fn main() {
             let fut: std::pin::Pin<Box<dyn std::future::Future<Output = i32>>> = match other {
                 Cmd::Run(args) => Box::pin(run(args, config)),
                 Cmd::Demo => Box::pin(demo()),
-                Cmd::Doctor => Box::pin(async move { doctor(config) }),
+                Cmd::Doctor(args) => Box::pin(async move { doctor(config, args) }),
                 Cmd::Bench(args) => Box::pin(async move { bench(args) }),
                 Cmd::Mcp(args) => Box::pin(mcp(args, config)),
                 Cmd::Voice(args) => Box::pin(voice(args, config)),
@@ -522,6 +591,9 @@ fn main() {
                 Cmd::Models(args) => Box::pin(async move { models_cmd(args, config) }),
                 Cmd::SpeechModel(args) => Box::pin(speech_model_cmd(args)),
                 Cmd::Vault(args) => Box::pin(async move { vault_cmd(args, config) }),
+                Cmd::Broker(args) => Box::pin(broker_cmd(args, config)),
+                Cmd::Worker(args) => Box::pin(worker_cmd(args, config)),
+                Cmd::Pool(args) => Box::pin(pool_cmd(args)),
                 Cmd::Tray(_) | Cmd::Start(_) | Cmd::Flow { .. } => unreachable!(),
             };
             rt.block_on(fut)
@@ -620,7 +692,8 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     let bound: Option<bluemoon_core::winlist::WindowInfo> = None;
 
     // Executor.
-    let mut executor = Executor::new(mode);
+    let mut executor =
+        Executor::new(mode).with_max_actions_per_second(cfg.safety.max_actions_per_second);
     if mode == Mode::Background {
         executor = executor.with_uia();
     }
@@ -662,17 +735,24 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             jpeg_quality: tuned_quality,
             change_threshold: cfg.capture.change_threshold,
             heartbeat_ms: cfg.capture.heartbeat_ms,
-            exclude_apps: excludes,
+            exclude_apps: excludes.clone(),
             ..Default::default()
         };
         match bluemoon_capture::CaptureSession::start(opts) {
             Ok(session) => {
                 let uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
-                Box::new(bluemoon_cli::brain::LiveFrames::new(
+                let frames = bluemoon_cli::brain::LiveFrames::new(
                     session,
                     uia,
                     bound.as_ref().map(|w| w.hwnd),
-                ))
+                )
+                .with_exclude_apps(excludes.clone())
+                .with_mask_labeled_secrets(cfg.capture.mask_labeled_secrets);
+                Box::new(if bound.is_none() {
+                    frames.follow_front(excludes)
+                } else {
+                    frames
+                })
             }
             Err(e) => {
                 eprintln!("capture failed: {e}");
@@ -1083,10 +1163,21 @@ async fn demo() -> i32 {
     }
 }
 
-fn doctor(config_path: Option<std::path::PathBuf>) -> i32 {
+fn doctor(config_path: Option<std::path::PathBuf>, args: DoctorArgs) -> i32 {
     let cfg = load_config(config_path.as_deref());
     let checks = bluemoon_cli::doctor::run_checks(&cfg);
-    print!("{}", bluemoon_cli::doctor::render(&checks));
+    if args.report {
+        let _ = bluemoon_cli::doctor::write_readiness(&cfg, &checks);
+    }
+    if args.report || args.json {
+        let report = bluemoon_cli::doctor::diagnostic_report(&cfg, &checks);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        print!("{}", bluemoon_cli::doctor::render(&checks));
+    }
     if checks.iter().all(|c| c.ok) {
         0
     } else {
@@ -1512,107 +1603,183 @@ fn replay(args: ReplayArgs) -> i32 {
     let root = args
         .dir
         .unwrap_or_else(bluemoon_core::trace::TraceStore::default_dir);
-    // A run directory has trace.jsonl itself; a root has run subdirectories.
-    let run_dir = if root.join("trace.jsonl").is_file() {
-        root.clone()
-    } else {
-        let mut dirs: Vec<_> = std::fs::read_dir(&root)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.join("trace.jsonl").is_file())
-                    .collect()
-            })
-            .unwrap_or_default();
-        dirs.sort();
-        match dirs.pop() {
-            Some(d) => d,
-            None => {
-                eprintln!("no runs under {}", root.display());
-                return 1;
+    let path = match bluemoon_cli::replay::resolve_trace_path(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let records = match bluemoon_cli::replay::load_records(&path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if args.dry_run {
+        let steps = bluemoon_cli::replay::dry_run_replay(
+            &records,
+            &bluemoon_core::config::SafetyConfig::default(),
+        );
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&steps).unwrap_or_default()
+            );
+        } else {
+            for s in &steps {
+                println!("[{}] {} -> {}", s.verdict, s.line, s.outcome);
             }
         }
-    };
-    let Ok(text) = std::fs::read_to_string(run_dir.join("trace.jsonl")) else {
-        eprintln!("cannot read {}", run_dir.join("trace.jsonl").display());
-        return 1;
-    };
-    let records: Vec<serde_json::Value> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
+        return 0;
+    }
     if args.json {
-        println!(
-            "{}",
-            serde_json::json!({"run": run_dir.file_name().map(|n| n.to_string_lossy().into_owned()), "records": records})
-        );
+        let run_name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        println!("{}", bluemoon_cli::replay::summary_json(run_name, &records));
         return 0;
     }
-    println!("run: {}\n", run_dir.display());
-    let mut rows = Vec::new();
-    for rec in &records {
-        if rec["kind"] == "timing" {
-            let cmd = rec["cmd"].as_str().unwrap_or("?");
-            let clocks = &rec["clocks"];
-            rows.push((
-                cmd.to_string(),
-                clocks["observe"].as_f64(),
-                clocks["transport"].as_f64(),
-                clocks["infer"].as_f64(),
-                clocks["dispatch"].as_f64(),
-                clocks["app_response"].as_f64(),
-                clocks["feedback"].as_f64(),
-                rec["total_ms"].as_f64(),
-            ));
-        }
-    }
-    if rows.is_empty() {
-        println!(
-            "no timing records in this run (commands: {})",
-            records.iter().filter(|r| r["kind"] == "command").count()
-        );
-        return 0;
-    }
-    println!(
-        "{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}",
-        "command", "observe", "transport", "infer", "dispatch", "app", "feedback", "total"
-    );
-    for r in &rows {
-        let cell = |v: Option<f64>| v.map(|x| format!("{x:.1}")).unwrap_or_else(|| "-".into());
-        println!(
-            "{:<28} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8} {:>8}",
-            truncate(&r.0, 28),
-            cell(r.1),
-            cell(r.2),
-            cell(r.3),
-            cell(r.4),
-            cell(r.5),
-            cell(r.6),
-            cell(r.7)
-        );
-    }
-    let mut totals: Vec<f64> = rows.iter().filter_map(|r| r.7).collect();
-    if !totals.is_empty() {
-        totals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = totals[totals.len() / 2];
-        let p95 = totals[((totals.len() as f64 - 1.0) * 0.95).round() as usize % totals.len()];
-        println!(
-            "\n{} commands - median {med:.1} ms, p95 {p95:.1} ms",
-            totals.len()
-        );
-    }
+    println!("run: {}\n", path.display());
+    let rows = bluemoon_cli::replay::extract_timings(&records);
+    let cmd_count = records.iter().filter(|r| r["kind"] == "command").count();
+    print!("{}", bluemoon_cli::replay::render_table(&rows, cmd_count));
     0
 }
 
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
+async fn broker_cmd(args: BrokerArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let cfg = load_config(config_path.as_deref());
+    let bind = args.bind.unwrap_or_else(|| cfg.broker.bind.clone());
+    if !bluemoon_broker::is_loopback_bind(&bind) {
+        eprintln!("refusing non-loopback broker bind: {bind}");
+        return 1;
+    }
+    let token = args
+        .token
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    let max_usd = args.max_usd_per_task.unwrap_or(cfg.broker.max_usd_per_task);
+    let mut keys = std::collections::HashMap::new();
+    if let Ok(Some(k)) = bluemoon_llm::key_for(&cfg, "openrouter") {
+        keys.insert("openrouter".to_string(), k);
+    }
+    let aliases = bluemoon_broker::BrokerState::default_aliases(
+        &cfg.model.planner,
+        "http://127.0.0.1:11434/v1",
+    );
+    let state = Arc::new(bluemoon_broker::BrokerState::new(
+        token.clone(),
+        max_usd,
+        aliases,
+        keys,
+    ));
+    let Ok(listener) = tokio::net::TcpListener::bind(&bind).await else {
+        eprintln!("cannot bind broker on {bind}");
+        return 1;
+    };
+    eprintln!("bluemoon broker listening on http://{bind}/v1 (bearer token generated)");
+    let _ = axum::serve(listener, bluemoon_broker::router(state)).await;
+    0
+}
+
+async fn worker_cmd(args: WorkerArgs, config_path: Option<std::path::PathBuf>) -> i32 {
+    let cfg = load_config(config_path.as_deref());
+    let default_bind = match args.role.as_str() {
+        "computer" => "127.0.0.1:8000",
+        "cdp" => "127.0.0.1:8001",
+        _ => "127.0.0.1:8002",
+    };
+    let bind = args.bind.unwrap_or_else(|| default_bind.to_string());
+    if let Err(e) = bluemoon_worker::validate_bind(&bind, args.tls) {
+        eprintln!("{e}");
+        return 1;
+    }
+    let token = args
+        .token
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    let allow_dirs: Vec<std::path::PathBuf> = cfg
+        .terminal
+        .allow_dirs
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    let state = Arc::new(bluemoon_worker::WorkerState::new(
+        token,
+        cfg.browser.cdp_enabled,
+        cfg.browser.cdp_url.clone(),
+        bluemoon_term::TermController::new(cfg.terminal.enabled, allow_dirs),
+    ));
+    let app = match args.role.as_str() {
+        "computer" => bluemoon_worker::computer_router(state),
+        "cdp" => bluemoon_worker::cdp_router(state),
+        _ => bluemoon_worker::term_router(state),
+    };
+    let Ok(listener) = tokio::net::TcpListener::bind(&bind).await else {
+        eprintln!("cannot bind worker on {bind}");
+        return 1;
+    };
+    eprintln!("bluemoon worker ({}) listening on http://{bind}", args.role);
+    let _ = axum::serve(listener, app).await;
+    0
+}
+
+async fn pool_cmd(args: PoolArgs) -> i32 {
+    let Ok(text) = std::fs::read_to_string(&args.manifest) else {
+        eprintln!("cannot read manifest {}", args.manifest.display());
+        return 1;
+    };
+    let tasks = match bluemoon_cli::pool::parse_tasks(&text) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("bad manifest: {e}");
+            return 1;
+        }
+    };
+    let root = args
+        .state_dir
+        .unwrap_or_else(|| bluemoon_core::trace::TraceStore::default_dir().join("pool"));
+    let results = bluemoon_cli::pool::run_pool(tasks, root, args.jobs).await;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&results).unwrap_or_default()
+    );
+    if results.iter().all(|r| r.ok) {
+        0
     } else {
-        s.chars().take(n - 1).collect::<String>() + "…"
+        1
     }
 }
 
 fn bench(args: BenchArgs) -> i32 {
+    if args.all || args.json_out.is_some() || args.render.is_some() {
+        let report = bluemoon_cli::bench::run_all(args.n.max(1));
+        let json_label = args
+            .json_out
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "stdout".to_string());
+        if let Some(path) = &args.json_out {
+            if let Err(e) = bluemoon_cli::bench::write_raw_json(&report, path) {
+                eprintln!("bench write failed: {e}");
+                return 1;
+            }
+            eprintln!("wrote {}", path.display());
+        }
+        let md = bluemoon_cli::bench::render_markdown(&report, &json_label);
+        if let Some(path) = &args.render {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::write(path, &md) {
+                eprintln!("bench render failed: {e}");
+                return 1;
+            }
+            eprintln!("rendered {}", path.display());
+        }
+        print!("{md}");
+        return 0;
+    }
     println!(
         "bluemoon bench on {} - real measurements, n = {}\n",
         std::env::consts::OS,

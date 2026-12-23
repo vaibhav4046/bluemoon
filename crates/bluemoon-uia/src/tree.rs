@@ -109,6 +109,73 @@ pub fn prune(raw: Vec<RawElement>, max: usize) -> Vec<UiaElement> {
     number(kept)
 }
 
+/// Returns true when a field label looks like a password, OTP, CVV, PIN, card,
+/// seed phrase, or secret key. Used when `capture.mask_labeled_secrets` is on
+/// to mask custom/Electron controls that do not set UIA `IsPassword`.
+pub fn is_labeled_secret(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    const HARMLESS: &[&str] = &[
+        "forgot password",
+        "forgotten password",
+        "show password",
+        "hide password",
+        "reveal password",
+        "view password",
+        "search",
+        "filter",
+    ];
+    if HARMLESS.iter().any(|h| low.contains(h)) {
+        return false;
+    }
+    const PHRASES: &[&str] = &[
+        "card number",
+        "security code",
+        "verification code",
+        "one-time code",
+        "one time code",
+        "pin code",
+        "pin number",
+        "enter pin",
+        "enter your pin",
+        "enter the pin",
+        "seed phrase",
+        "recovery phrase",
+        "api key",
+        "secret key",
+        "private key",
+        "access token",
+    ];
+    if PHRASES.iter().any(|p| low.contains(p)) {
+        return true;
+    }
+    // "PIN" in capitals only: "Pin chat" is not a secret field.
+    if name
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "PIN" | "MPIN"))
+    {
+        return true;
+    }
+    const WORDS: &[&str] = &[
+        "password",
+        "passcode",
+        "passphrase",
+        "pwd",
+        "otp",
+        "2fa",
+        "cvv",
+        "cvc",
+        "mpin",
+        "iban",
+        "secret",
+        "token",
+    ];
+    low.split(|c: char| !c.is_alphanumeric())
+        .any(|w| WORDS.contains(&w))
+}
+
 /// Sorts in reading order and cuts at `max`. A password field always stays,
 /// because the picture mask needs its place.
 pub fn keep_top<T>(items: &mut Vec<T>, max: usize, element: impl Fn(&T) -> &RawElement) {
@@ -304,6 +371,23 @@ mod tests {
             .map(|i| raw("Button", &format!("B{i}"), i, i))
             .collect();
         assert_eq!(prune(many, MAX_ELEMENTS).len(), MAX_ELEMENTS);
+    }
+
+    #[test]
+    fn labeled_secret_matches_sensitive_fields_and_skips_harmless() {
+        assert!(is_labeled_secret("Password"));
+        assert!(is_labeled_secret("Enter OTP"));
+        assert!(is_labeled_secret("Card number"));
+        assert!(is_labeled_secret("CVV"));
+        assert!(is_labeled_secret("Recovery phrase"));
+        assert!(is_labeled_secret("API key"));
+        assert!(is_labeled_secret("UPI PIN"));
+        assert!(!is_labeled_secret("Forgot password?"));
+        assert!(!is_labeled_secret("Show password"));
+        assert!(!is_labeled_secret("Search passwords"));
+        assert!(!is_labeled_secret("Email"));
+        assert!(!is_labeled_secret("Pin chat"));
+        assert!(!is_labeled_secret(""));
     }
 
     #[test]

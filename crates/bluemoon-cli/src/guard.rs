@@ -102,12 +102,23 @@ impl Drop for Guard {
     }
 }
 
-/// The hooks write in one place for the whole program.
+/// Effective pointer drift tolerance from `pointer_tolerance_mode` and px knob.
+pub fn effective_tolerance_px(mode: &str, configured_px: i32) -> i32 {
+    if mode.eq_ignore_ascii_case("assistive") {
+        configured_px.max(120)
+    } else {
+        configured_px.max(1)
+    }
+}
+
+/// The hooks write in one place for the whole program. Updates deadzone live.
 fn shared_state(tolerance: i32) -> Arc<HookState> {
     static STATE: std::sync::OnceLock<Arc<HookState>> = std::sync::OnceLock::new();
-    STATE
+    let state = STATE
         .get_or_init(|| Arc::new(HookState::new(tolerance)))
-        .clone()
+        .clone();
+    state.set_deadzone_px(tolerance);
+    state
 }
 
 #[cfg(test)]

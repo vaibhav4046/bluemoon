@@ -370,6 +370,62 @@ pub fn run_checks(cfg: &bluemoon_core::config::BlueMoonConfig) -> Vec<Check> {
     out
 }
 
+/// Build a sanitized diagnostic JSON bundle (no keys, passwords, or dictated text).
+pub fn diagnostic_report(
+    cfg: &bluemoon_core::config::BlueMoonConfig,
+    checks: &[Check],
+) -> serde_json::Value {
+    let problems: Vec<String> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| format!("{}: {}", c.name, bluemoon_core::trace::redact(&c.detail)))
+        .collect();
+    let rows: Vec<serde_json::Value> = checks
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "name": c.name,
+                "ok": c.ok,
+                "detail": bluemoon_core::trace::redact(&c.detail),
+                "fix": c.fix,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "planner": cfg.model.planner,
+        "decider": cfg.model.decider,
+        "stt": cfg.model.stt,
+        "voice_language": cfg.voice.language,
+        "ready": problems.is_empty(),
+        "problems": problems,
+        "checks": rows,
+    })
+}
+
+/// Write `%APPDATA%\bluemoon\readiness.json` atomically for installer agents.
+pub fn write_readiness(
+    cfg: &bluemoon_core::config::BlueMoonConfig,
+    checks: &[Check],
+) -> Result<std::path::PathBuf, String> {
+    let dir = dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("bluemoon");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("readiness.json");
+    let tmp = dir.join(format!("readiness.tmp.{}", std::process::id()));
+    let body =
+        serde_json::to_string_pretty(&diagnostic_report(cfg, checks)).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(path)
+}
+
 /// Render the checks as text, ending with numbered fixes.
 pub fn render(checks: &[Check]) -> String {
     let mut s = String::new();

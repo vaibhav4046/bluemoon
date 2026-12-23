@@ -1,0 +1,196 @@
+{
+  "os": "windows",
+  "arch": "x86_64",
+  "runs_per_scenario": 30,
+  "rows": [
+    {
+      "what": "DSL assemble + parse (5 lines)",
+      "metric": "0.004 ms"
+    },
+    {
+      "what": "Safety Tier-1 (3 commands)",
+      "metric": "0.421 ms"
+    },
+    {
+      "what": "Risk heuristic (1 command)",
+      "metric": "0.083 ms"
+    },
+    {
+      "what": "JPEG encode 1280x720",
+      "metric": "9.73 ms"
+    },
+    {
+      "what": "Change gate (thumb + diff)",
+      "metric": "0.007 ms"
+    },
+    {
+      "what": "Input plan (click)",
+      "metric": "0.0008 ms"
+    },
+    {
+      "what": "Suite B dirty-grid reduction",
+      "metric": "87.5% (24 -> 3 frames, popup=true)"
+    },
+    {
+      "what": "Live capture (full screen)",
+      "metric": "12.1 fps, 82.4 ms/frame"
+    },
+    {
+      "what": "UIA tree (foreground window)",
+      "metric": "451.4 ms, 150 elements"
+    }
+  ],
+  "suite_a": [
+    {
+      "profile": "zero-model",
+      "scenario": "scroll",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0014,
+      "rust_overhead_p95_ms": 0.0133,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "scroll",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0014,
+      "rust_overhead_p95_ms": 0.0133,
+      "modeled_total_p50_ms": 90.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "scroll",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0014,
+      "rust_overhead_p95_ms": 0.0133,
+      "modeled_total_p50_ms": 90.0
+    },
+    {
+      "profile": "zero-model",
+      "scenario": "search",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0006,
+      "rust_overhead_p95_ms": 0.0008,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "search",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0006,
+      "rust_overhead_p95_ms": 0.0008,
+      "modeled_total_p50_ms": 1690.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "search",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0006,
+      "rust_overhead_p95_ms": 0.0008,
+      "modeled_total_p50_ms": 690.0
+    },
+    {
+      "profile": "zero-model",
+      "scenario": "answer",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0005,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "answer",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0005,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 1690.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "answer",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0005,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 690.0
+    },
+    {
+      "profile": "zero-model",
+      "scenario": "find",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "find",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 1690.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "find",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0006,
+      "modeled_total_p50_ms": 690.0
+    },
+    {
+      "profile": "zero-model",
+      "scenario": "click",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0007,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "click",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0007,
+      "modeled_total_p50_ms": 1690.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "click",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0004,
+      "rust_overhead_p95_ms": 0.0007,
+      "modeled_total_p50_ms": 690.0
+    },
+    {
+      "profile": "zero-model",
+      "scenario": "cdp_form",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0008,
+      "rust_overhead_p95_ms": 0.0009,
+      "modeled_total_p50_ms": 0.0
+    },
+    {
+      "profile": "measured-model",
+      "scenario": "cdp_form",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0008,
+      "rust_overhead_p95_ms": 0.0009,
+      "modeled_total_p50_ms": 1690.0
+    },
+    {
+      "profile": "fast-model",
+      "scenario": "cdp_form",
+      "runs": 30,
+      "rust_overhead_p50_ms": 0.0008,
+      "rust_overhead_p95_ms": 0.0009,
+      "modeled_total_p50_ms": 690.0
+    }
+  ],
+  "suite_b": {
+    "ticks": 24,
+    "baseline_frames_sent": 24,
+    "dirty_grid_frames_sent": 3,
+    "reduction_pct": 87.5,
+    "popup_detected": true
+  }
+}

@@ -138,6 +138,18 @@ pub trait DesktopControl: Send + Sync {
         None
     }
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String>;
+    fn diagnose(&self) -> Result<Value, String> {
+        Err("diagnostics are not available in this host".into())
+    }
+    fn replay(&self, _run_id: Option<&str>) -> Result<Value, String> {
+        Err("replay is not available in this host".into())
+    }
+    fn point(&self, _instruction: &str) -> Result<String, String> {
+        Err("pointer lane is not available in this host".into())
+    }
+    fn cdp(&self, _action: &str, _args: &Value) -> Result<Value, String> {
+        Err("CDP is disabled; set [browser] cdp_enabled = true".into())
+    }
 }
 
 /// All tool definitions, in MCP `tools/list` shape.
@@ -201,7 +213,7 @@ pub fn tool_definitions() -> Value {
                             "type": "object",
                             "properties": {
                                 "name": { "type": "string" },
-                                "kind": { "type": "string", "enum": ["predicate", "choice", "score"] },
+                                "kind": { "type": "string", "enum": ["choice", "score"] },
                                 "instructions": { "type": "string" },
                                 "options": { "type": "array", "items": { "type": "string" } },
                                 "levels": { "type": "integer", "minimum": 2, "maximum": 10 }
@@ -226,6 +238,47 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "mode": { "type": "string", "enum": ["dry-run", "background", "drive", "guide"] } },
                 "required": ["mode"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "bluemoon_point",
+            "description": "Ask the pointer lane to locate a visual target by short description.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "instruction": { "type": "string" } },
+                "required": ["instruction"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "bluemoon_diagnose",
+            "description": "Return sanitized readiness and diagnostic JSON (no secrets or dictated text).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "bluemoon_replay",
+            "description": "Return the 6-clock summary for a run id (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "run_id": { "type": "string" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "bluemoon_cdp",
+            "description": "Opt-in loopback Browser CDP fast lane (snapshot, navigate, click, fill, extract_text) when [browser] cdp_enabled = true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["targets", "snapshot", "navigate", "click", "fill", "scroll", "extract_text"] },
+                    "url": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "value": { "type": "string" },
+                    "expression": { "type": "string" },
+                    "dy": { "type": "integer" }
+                },
+                "required": ["action"],
                 "additionalProperties": false
             }
         }
@@ -392,6 +445,30 @@ impl Mcp {
                     .and_then(Value::as_str)
                     .ok_or("missing mode")?;
                 Ok(c.set_mode(mode)?)
+            }
+            "bluemoon_point" => {
+                let instruction = args
+                    .get("instruction")
+                    .and_then(Value::as_str)
+                    .ok_or("missing instruction")?;
+                c.point(instruction)
+            }
+            "bluemoon_diagnose" => {
+                let report = c.diagnose()?;
+                Ok(serde_json::to_string_pretty(&report).unwrap_or_default())
+            }
+            "bluemoon_replay" => {
+                let run_id = args.get("run_id").and_then(Value::as_str);
+                let report = c.replay(run_id)?;
+                Ok(serde_json::to_string_pretty(&report).unwrap_or_default())
+            }
+            "bluemoon_cdp" => {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or("missing action")?;
+                let out = c.cdp(action, args)?;
+                Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
             }
             other => Err(format!("unknown tool {other}")),
         }

@@ -1,7 +1,9 @@
 //! The capture session: a thread that grabs frames, masks excluded apps,
 //! gates on change and emits JPEG-ready frames on a channel.
 
-use bluemoon_core::frame::{downscale_bgra, encode_jpeg_bgra, mask_rects, ChangeGate, RawFrame};
+use bluemoon_core::frame::{
+    downscale_bgra, encode_jpeg_bgra, mask_rects, ChangeGate, DirtyGridGate, RawFrame,
+};
 use bluemoon_core::types::Rect;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
@@ -35,6 +37,10 @@ pub struct CaptureOptions {
     pub exclude_apps: Vec<String>,
     /// Optional Private one-app allowlist (lowercase exe name): everything outside this app is masked black.
     pub only_app: Option<String>,
+    /// Spatial dirty-grid size (8 means 8x8; 0 disables dirty-grid suppression).
+    pub dirty_grid_size: u32,
+    /// Consecutive active ticks before a repeating cell is suppressed.
+    pub dirty_grid_stable_ticks: u32,
 }
 
 impl Default for CaptureOptions {
@@ -48,6 +54,8 @@ impl Default for CaptureOptions {
             heartbeat_ms: 2000,
             exclude_apps: Vec::new(),
             only_app: None,
+            dirty_grid_size: 8,
+            dirty_grid_stable_ticks: 3,
         }
     }
 }
@@ -250,6 +258,14 @@ fn run_loop(
 ) {
     let frame_interval = std::time::Duration::from_secs_f64(1.0 / opts.fps.clamp(0.5, 60.0));
     let mut gate = ChangeGate::new(opts.change_threshold, opts.heartbeat_ms);
+    let mut dirty_gate = (opts.dirty_grid_size >= 2 && opts.change_threshold > 0.0).then(|| {
+        DirtyGridGate::new(
+            opts.dirty_grid_size,
+            opts.dirty_grid_stable_ticks,
+            4,
+            opts.heartbeat_ms,
+        )
+    });
     let mut failures = 0u32;
     let mut seq = 0u64;
 
@@ -304,7 +320,10 @@ fn run_loop(
         );
 
         let thumb = raw.thumbnail_luma(64, 36);
-        let changed = gate.should_send(&thumb, now_ms());
+        let changed = gate.should_send(&thumb, now_ms())
+            && dirty_gate
+                .as_mut()
+                .is_none_or(|dg| dg.should_send(&raw, None, now_ms()));
         if changed {
             let (tw, th) =
                 bluemoon_core::coord::fit_longest_edge(raw.width, raw.height, opts.max_edge);

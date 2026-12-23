@@ -162,6 +162,15 @@ pub struct ModelConfig {
     /// Maximum output tokens for one planner turn.
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// Start `fallback_models[0]` if primary TTFT exceeds this (ms).
+    #[serde(default = "default_hedge_ms")]
+    pub hedge_ms: u64,
+    /// Local NVIDIA Nemotron Decision endpoint (OpenAI-compatible vLLM/SGLang).
+    #[serde(default = "default_nemotron_url")]
+    pub nemotron_base_url: String,
+    /// Optional path to benchmark-ranked `model_picks.json`.
+    #[serde(default)]
+    pub model_picks_file: String,
 }
 
 fn default_planner() -> String {
@@ -181,6 +190,12 @@ fn default_timeout_s() -> u64 {
 }
 fn default_max_tokens() -> u32 {
     1024
+}
+fn default_hedge_ms() -> u64 {
+    900
+}
+fn default_nemotron_url() -> String {
+    "http://127.0.0.1:8000/v1".to_string()
 }
 
 impl Default for ModelConfig {
@@ -202,6 +217,9 @@ impl Default for ModelConfig {
             routing: RoutingMode::default(),
             timeout_s: default_timeout_s(),
             max_tokens: default_max_tokens(),
+            hedge_ms: default_hedge_ms(),
+            nemotron_base_url: default_nemotron_url(),
+            model_picks_file: String::new(),
         }
     }
 }
@@ -220,6 +238,12 @@ pub struct SafetyConfig {
     /// for a head pointer or another assistive pointer.
     #[serde(default = "default_pointer_tolerance")]
     pub pointer_tolerance_px: i32,
+    /// `"normal"` (40 px default) or `"assistive"` (120 px drift immunity).
+    #[serde(default = "default_pointer_tolerance_mode")]
+    pub pointer_tolerance_mode: String,
+    /// Drive-mode ceiling on actions per second to stop runaway loops.
+    #[serde(default = "default_max_actions_per_second")]
+    pub max_actions_per_second: u32,
     /// Milliseconds the Tier-2 risk scorer may take before we fail closed.
     #[serde(default = "default_risk_timeout")]
     pub risk_timeout_ms: u64,
@@ -231,6 +255,12 @@ fn yes() -> bool {
 fn default_pointer_tolerance() -> i32 {
     40
 }
+fn default_pointer_tolerance_mode() -> String {
+    "normal".to_string()
+}
+fn default_max_actions_per_second() -> u32 {
+    5
+}
 fn default_risk_timeout() -> u64 {
     1200
 }
@@ -241,6 +271,8 @@ impl Default for SafetyConfig {
             confirm_risky: true,
             block_destructive: true,
             pointer_tolerance_px: default_pointer_tolerance(),
+            pointer_tolerance_mode: default_pointer_tolerance_mode(),
+            max_actions_per_second: default_max_actions_per_second(),
             risk_timeout_ms: default_risk_timeout(),
         }
     }
@@ -263,6 +295,16 @@ pub struct CaptureConfig {
     /// Process names never captured (pixels masked black).
     #[serde(default)]
     pub exclude_apps: Vec<String>,
+    /// Mask Edit/ComboBox fields labeled password/OTP/CVV/PIN even when UIA
+    /// `IsPassword` is false (custom/Electron controls).
+    #[serde(default)]
+    pub mask_labeled_secrets: bool,
+    /// Spatial dirty-grid dimension (8 means 8x8 cells).
+    #[serde(default = "default_dirty_grid_size")]
+    pub dirty_grid_size: u32,
+    /// Consecutive ticks a cell must stay active before suppression begins.
+    #[serde(default = "default_dirty_grid_stable_ticks")]
+    pub dirty_grid_stable_ticks: u32,
 }
 
 fn default_max_edge() -> u32 {
@@ -277,6 +319,12 @@ fn default_change_threshold() -> f64 {
 fn default_heartbeat() -> u64 {
     2000
 }
+fn default_dirty_grid_size() -> u32 {
+    8
+}
+fn default_dirty_grid_stable_ticks() -> u32 {
+    3
+}
 
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -286,6 +334,9 @@ impl Default for CaptureConfig {
             change_threshold: default_change_threshold(),
             heartbeat_ms: default_heartbeat(),
             exclude_apps: Vec::new(),
+            mask_labeled_secrets: false,
+            dirty_grid_size: default_dirty_grid_size(),
+            dirty_grid_stable_ticks: default_dirty_grid_stable_ticks(),
         }
     }
 }
@@ -315,6 +366,9 @@ pub struct VoiceConfig {
     /// Speak the answers with the offline voice of Windows.
     #[serde(default)]
     pub speak_replies: bool,
+    /// Warm HTTP pools and UIA on speech onset or hold-key press.
+    #[serde(default = "default_true_voice")]
+    pub prewarm_on_vad: bool,
 }
 
 fn default_true_voice() -> bool {
@@ -341,8 +395,68 @@ impl Default for VoiceConfig {
             vad_threshold: default_vad_threshold(),
             guard_played_audio: true,
             speak_replies: false,
+            prewarm_on_vad: true,
         }
     }
+}
+
+/// Optional local credential-less model broker (NOCA-style `:8090`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrokerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_broker_bind")]
+    pub bind: String,
+    #[serde(default = "default_max_usd_per_task")]
+    pub max_usd_per_task: f64,
+}
+
+fn default_broker_bind() -> String {
+    "127.0.0.1:8090".to_string()
+}
+fn default_max_usd_per_task() -> f64 {
+    0.50
+}
+
+impl Default for BrokerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: default_broker_bind(),
+            max_usd_per_task: default_max_usd_per_task(),
+        }
+    }
+}
+
+/// Optional loopback Chrome DevTools Protocol fast lane (`:8001`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrowserConfig {
+    #[serde(default)]
+    pub cdp_enabled: bool,
+    #[serde(default = "default_cdp_url")]
+    pub cdp_url: String,
+}
+
+fn default_cdp_url() -> String {
+    "http://127.0.0.1:9222".to_string()
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            cdp_enabled: false,
+            cdp_url: default_cdp_url(),
+        }
+    }
+}
+
+/// Optional persistent terminal controller (`:8002`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TerminalConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_dirs: Vec<String>,
 }
 
 /// Local control server.
@@ -399,6 +513,9 @@ pub struct BlueMoonConfig {
     pub server: ServerConfig,
     pub trace: TraceConfig,
     pub memory: MemoryConfig,
+    pub broker: BrokerConfig,
+    pub browser: BrowserConfig,
+    pub terminal: TerminalConfig,
 }
 
 impl BlueMoonConfig {

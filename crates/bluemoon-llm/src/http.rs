@@ -8,7 +8,19 @@ use crate::provider::ProviderError;
 use crate::redact::scrub;
 use crate::sse::{SseBuffer, Utf8Lane};
 use futures_util::StreamExt;
+use std::sync::OnceLock;
 use tokio::sync::mpsc;
+
+/// Shared keep-alive HTTP client warmed on speech onset / hold-key down.
+pub fn shared_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .unwrap_or_default()
+    })
+}
 
 /// Stream `req`'s response, calling `extract` on every SSE data payload.
 pub async fn http_stream(

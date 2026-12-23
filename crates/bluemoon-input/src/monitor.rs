@@ -6,7 +6,7 @@
 //! key press is a takeover.
 
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The window in which a second Esc counts as "stop everything".
@@ -29,7 +29,7 @@ pub struct HookState {
     esc_last_ms: AtomicU64,
     last_mouse: Mutex<(i32, i32)>,
     /// How far the pointer may drift (assistive devices need a bigger box).
-    pub deadzone_px: i32,
+    deadzone_px: AtomicI32,
 }
 
 impl HookState {
@@ -39,8 +39,16 @@ impl HookState {
             takeover: AtomicBool::new(false),
             esc_last_ms: AtomicU64::new(u64::MAX),
             last_mouse: Mutex::new((i32::MIN, i32::MIN)),
-            deadzone_px: deadzone_px.max(1),
+            deadzone_px: AtomicI32::new(deadzone_px.max(1)),
         }
+    }
+
+    pub fn deadzone_px(&self) -> i32 {
+        self.deadzone_px.load(Ordering::SeqCst)
+    }
+
+    pub fn set_deadzone_px(&self, deadzone_px: i32) {
+        self.deadzone_px.store(deadzone_px.max(1), Ordering::SeqCst);
     }
 
     /// Record one Esc key-down at `now_ms`. Returns true if this one stops.
@@ -61,7 +69,8 @@ impl HookState {
         } else {
             let dx = i64::from(x - last.0);
             let dy = i64::from(y - last.1);
-            dx * dx + dy * dy > i64::from(self.deadzone_px) * i64::from(self.deadzone_px)
+            let dz = i64::from(self.deadzone_px());
+            dx * dx + dy * dy > dz * dz
         };
         // The start point stays, so a slow move also adds up.
         if moved || last.0 == i32::MIN {

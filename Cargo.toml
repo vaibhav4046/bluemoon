@@ -10,11 +10,15 @@ members = [
   "crates/bluemoon-voice",
   "crates/bluemoon-llm",
   "crates/bluemoon-mcp",
+  "crates/bluemoon-cdp",
+  "crates/bluemoon-term",
+  "crates/bluemoon-broker",
+  "crates/bluemoon-worker",
   "crates/bluemoon-cli",
 ]
 
 [workspace.package]
-version = "0.18.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -45,6 +49,10 @@ bluemoon-overlay = { path = "crates/bluemoon-overlay" }
 bluemoon-voice = { path = "crates/bluemoon-voice" }
 bluemoon-llm = { path = "crates/bluemoon-llm" }
 bluemoon-mcp = { path = "crates/bluemoon-mcp" }
+bluemoon-cdp = { path = "crates/bluemoon-cdp" }
+bluemoon-term = { path = "crates/bluemoon-term" }
+bluemoon-broker = { path = "crates/bluemoon-broker" }
+bluemoon-worker = { path = "crates/bluemoon-worker" }
 
 # External
 sha2 = "0.11"

@@ -57,6 +57,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+fn current_cursor() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    // SAFETY: writes into our POINT.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+fn assert_not_pointer_click(
+    button: &bluemoon_core::types::Rect,
+    before: (i32, i32),
+    at_press: (i32, i32),
+) {
+    let before_pt = bluemoon_core::types::Point::new(f64::from(before.0), f64::from(before.1));
+    let press_pt = bluemoon_core::types::Point::new(f64::from(at_press.0), f64::from(at_press.1));
+    if button.contains(before_pt) {
+        assert_eq!(
+            at_press, before,
+            "cursor moved inside the button ({before:?} -> {at_press:?}): the press came from the pointer"
+        );
+    } else {
+        assert!(
+            !button.contains(press_pt),
+            "cursor {at_press:?} was over the button {button:?}: the press came from the pointer"
+        );
+    }
+}
+
 /// A fixture window living on its own pumped thread.
 struct Fixture {
     hwnd: isize,
@@ -326,6 +355,7 @@ fn fixture_window_end_to_end_background_run() {
         Box::new(DenyAll),
     );
 
+    let before_cursor = current_cursor();
     let result = rt.block_on(brain.run("press the button in the fixture window"));
     assert_eq!(result.status, RunStatus::Done, "{result:?}");
     assert_eq!(result.summary, "fixture ok");
@@ -341,20 +371,12 @@ fn fixture_window_end_to_end_background_run() {
         "the fixture button must have been pressed"
     );
     // The press did not come from the pointer: at the moment the handler ran,
-    // the cursor was somewhere else entirely. (Comparing start/end positions
-    // would race a human moving the mouse during the run.)
+    // the cursor was either outside the button or stayed where it started.
     let at_press = CLICK_CURSOR
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .expect("handler recorded the cursor");
-    assert!(
-        !button.rect.contains(bluemoon_core::types::Point::new(
-            f64::from(at_press.0),
-            f64::from(at_press.1)
-        )),
-        "cursor {at_press:?} was over the button {:?}: the press came from the pointer",
-        button.rect
-    );
+    assert_not_pointer_click(&button.rect, before_cursor, at_press);
 
     // The canary never reached the trace either.
     let trace_text = std::fs::read_to_string(trace_dir.path().join("s_e2e").join("trace.jsonl"))
@@ -499,6 +521,7 @@ confirm_risky = true
         .to_string_lossy()
         .into_owned();
 
+    let before_cursor = current_cursor();
     let mut child = std::process::Command::new(&bin)
         .args([
             "run",
@@ -556,13 +579,7 @@ confirm_risky = true
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .expect("handler recorded the cursor");
-    assert!(
-        !button.rect.contains(bluemoon_core::types::Point::new(
-            f64::from(at_press.0),
-            f64::from(at_press.1)
-        )),
-        "the press came from the pointer, not UIA"
-    );
+    assert_not_pointer_click(&button.rect, before_cursor, at_press);
 }
 
 /// Window control really moves a real window on this machine.
