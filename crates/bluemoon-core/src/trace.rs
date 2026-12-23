@@ -105,6 +105,48 @@ impl SixClocks {
     }
 }
 
+/// Full unified 6-clock action telemetry row written to JSONL (`03_TECH_SPECS` §4).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActionTelemetry {
+    pub ts_ms: u64,
+    pub session_id: String,
+    pub turn: u32,
+    pub lane: String,
+    pub scenario: String,
+    pub model: String,
+    pub decider: String,
+    pub endpoint_ms: f64,
+    pub observe_ms: f64,
+    pub transport_ms: f64,
+    pub infer_ms: f64,
+    pub dispatch_ms: f64,
+    pub feedback_ms: f64,
+    pub planner_calls: u32,
+    pub frames_sent: u32,
+    pub tokens_in: u32,
+    pub tokens_out: u32,
+    pub usd_est: f64,
+    pub command: String,
+    pub safety_verdict: String,
+    pub success: bool,
+    pub error: Option<String>,
+}
+
+impl ActionTelemetry {
+    pub fn total_ms(&self) -> f64 {
+        self.endpoint_ms
+            + self.observe_ms
+            + self.transport_ms
+            + self.infer_ms
+            + self.dispatch_ms
+            + self.feedback_ms
+    }
+
+    pub fn ttfa_ms(&self) -> f64 {
+        self.observe_ms + self.infer_ms + self.dispatch_ms
+    }
+}
+
 /// One JSONL file per session.
 #[derive(Debug)]
 pub struct TraceStore {
@@ -170,6 +212,23 @@ impl TraceStore {
             "timing",
             json!({"cmd": cmd, "clocks": clocks.as_json(), "total_ms": clocks.total_ms(), "ttfa_ms": clocks.ttfa_ms()}),
         );
+    }
+
+    /// Record a unified 6-clock [`ActionTelemetry`] event with redacted command
+    /// and error strings.
+    pub fn record_action(&self, row: &ActionTelemetry) {
+        let mut clean = row.clone();
+        if clean.ts_ms == 0 {
+            clean.ts_ms = now_ms();
+        }
+        if clean.session_id.is_empty() {
+            clean.session_id.clone_from(&self.session);
+        }
+        clean.command = redact(&clean.command);
+        clean.error = clean.error.map(|e| redact(&e));
+        if let Ok(val) = serde_json::to_value(clean) {
+            self.record("action", val);
+        }
     }
 }
 

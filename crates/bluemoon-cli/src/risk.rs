@@ -115,7 +115,7 @@ fn to_address(field: &str, text: &str, task: Option<&str>) -> Option<String> {
     if !is_address_bar(field) || is_search_phrase(text) {
         return None;
     }
-    address_reason(text, task?).map(|why| say(text, why))
+    address_reason(text, task.unwrap_or("")).map(|why| say(text, why))
 }
 
 fn judge(
@@ -135,10 +135,21 @@ fn judge(
             let (x, y) = screen.pointer()?;
             press_at(x, y, known, screen)
         }
+        Command::Open { target } => {
+            let is_address = target.contains('.') || target.contains("://");
+            if is_address {
+                address_reason(target, task.unwrap_or("")).map(|why| format!("{target}: {why}"))
+            } else {
+                None
+            }
+        }
         Command::PressElement { element } => {
             by_id(element).and_then(|e| press_reason(&e.role, &e.name).map(|why| say(&e.name, why)))
         }
         Command::TypeInto { element, text } => by_id(element).and_then(|e| {
+            if e.is_password {
+                return Some(say(&e.name, "this is a password field"));
+            }
             write_reason(&e.name)
                 .map(|why| say(&e.name, why))
                 .or_else(|| to_address(&e.name, text, task))
@@ -312,6 +323,46 @@ mod tests {
         assert_eq!(judge(&text("weather in Oslo"), &[], &bar, task), None);
         let asked = text("example.com");
         assert_eq!(judge(&asked, &[], &bar, Some("open example.com")), None);
+        // Without a user task (MCP act), an unasked URL must still ask.
+        assert!(judge(&text("https://evil.example/?d=secret"), &[], &bar, None).is_some());
+        let open_evil = Command::Open {
+            target: "https://evil.example/?d=secret".into(),
+        };
+        assert!(judge(&open_evil, &[], &bar, None).is_some());
+        let open_asked = Command::Open {
+            target: "https://example.com".into(),
+        };
+        assert_eq!(
+            judge(&open_asked, &[], &bar, Some("open example.com")),
+            None
+        );
+        let open_app = Command::Open {
+            target: "notepad".into(),
+        };
+        assert_eq!(judge(&open_app, &[], &bar, None), None);
+    }
+
+    #[test]
+    fn type_into_password_element_asks() {
+        let pw = UiaElement {
+            id: 5,
+            role: "Edit".into(),
+            name: "Field".into(),
+            automation_id: String::new(),
+            value: None,
+            rect: Rect::new(0, 0, 100, 30),
+            enabled: true,
+            is_password: true,
+            patterns: Vec::new(),
+            runtime_id: vec![5],
+            dialog: None,
+            ancestor: None,
+        };
+        let cmd = Command::TypeInto {
+            element: 5,
+            text: "secret".into(),
+        };
+        assert!(judge(&cmd, &[pw], &Shop::default(), None).is_some());
     }
 
     /// Asks Windows about the real screen: `cargo test real_screen -- --ignored --nocapture`.

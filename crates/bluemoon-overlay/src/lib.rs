@@ -3,6 +3,7 @@
 
 pub mod flight;
 pub mod ink;
+pub mod monitors;
 #[cfg(windows)]
 mod moon_dots;
 pub mod motion;

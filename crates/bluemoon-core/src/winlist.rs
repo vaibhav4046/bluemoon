@@ -102,8 +102,9 @@ mod imp {
         unsafe { GetCurrentProcessId() }
     }
 
-    /// Every visible, non-cloaked, non-minimized top-level window.
-    pub fn list_windows() -> Vec<WindowInfo> {
+    /// Every visible, non-cloaked, non-minimized top-level window in native
+    /// top-to-bottom Z-order.
+    pub fn list_windows_zorder() -> Vec<WindowInfo> {
         let mut out: Vec<WindowInfo> = Vec::new();
         let out_ptr = &mut out as *mut Vec<WindowInfo>;
         // SAFETY: EnumWindows calls the callback synchronously; the pointer
@@ -114,6 +115,12 @@ mod imp {
                 windows::Win32::Foundation::LPARAM(out_ptr as isize),
             );
         }
+        out
+    }
+
+    /// Every visible, non-cloaked, non-minimized top-level window.
+    pub fn list_windows() -> Vec<WindowInfo> {
+        let mut out = list_windows_zorder();
         out.sort_by_key(|w| (w.rect.y, w.rect.x));
         out
     }
@@ -395,6 +402,9 @@ mod imp {
     }
     pub fn current_pid() -> u32 {
         std::process::id()
+    }
+    pub fn list_windows_zorder() -> Vec<WindowInfo> {
+        Vec::new()
     }
     pub fn list_windows() -> Vec<WindowInfo> {
         Vec::new()

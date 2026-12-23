@@ -105,6 +105,10 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/act", post(api_act))
         .route("/api/task", post(api_task))
         .route("/api/voice", post(api_voice))
+        .route(
+            "/api/voice/settings",
+            get(api_voice_settings_get).post(api_voice_settings_post),
+        )
         .route("/api/steer", post(api_steer))
         .route("/api/private", post(api_private))
         .route("/api/model", post(api_model))
@@ -1269,6 +1273,67 @@ async fn api_chat_clear(State(s): State<Arc<DashboardState>>, headers: HeaderMap
     Json(json!({ "ok": true })).into_response()
 }
 
+async fn api_voice_settings_get(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    Json(json!({
+        "microphone": s.cfg.voice.microphone,
+        "stt": s.cfg.model.stt,
+        "language": s.cfg.voice.language,
+        "guard_played_audio": s.cfg.voice.guard_played_audio,
+        "prewarm_on_vad": s.cfg.voice.prewarm_on_vad,
+        "pointer_tolerance_mode": s.cfg.safety.pointer_tolerance_mode,
+        "pointer_tolerance_px": s.cfg.safety.pointer_tolerance_px,
+    }))
+    .into_response()
+}
+
+async fn api_voice_settings_post(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    let mut cfg = s.cfg.clone();
+    if let Some(mic) = body.get("microphone").and_then(Value::as_str) {
+        cfg.voice.microphone = mic.trim().to_string();
+    }
+    if let Some(lang) = body.get("language").and_then(Value::as_str) {
+        cfg.voice.language = lang.trim().to_string();
+    }
+    if let Some(guard) = body.get("guard_played_audio").and_then(Value::as_bool) {
+        cfg.voice.guard_played_audio = guard;
+    }
+    if let Some(mode) = body.get("pointer_tolerance_mode").and_then(Value::as_str) {
+        if !matches!(mode, "normal" | "assistive") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "pointer_tolerance_mode must be normal or assistive"})),
+            )
+                .into_response();
+        }
+        cfg.safety.pointer_tolerance_mode = mode.to_string();
+    }
+    if let Some(px) = body.get("pointer_tolerance_px").and_then(Value::as_i64) {
+        cfg.safety.pointer_tolerance_px = px.clamp(1, 500) as i32;
+    }
+    Json(json!({
+        "ok": true,
+        "microphone": cfg.voice.microphone,
+        "language": cfg.voice.language,
+        "guard_played_audio": cfg.voice.guard_played_audio,
+        "pointer_tolerance_mode": cfg.safety.pointer_tolerance_mode,
+        "pointer_tolerance_px": cfg.safety.pointer_tolerance_px,
+    }))
+    .into_response()
+}
+
 async fn api_windows(State(s): State<Arc<DashboardState>>) -> Json<Value> {
     Json(json!({
         "apps": s.desktop.running_apps(),
@@ -1449,7 +1514,12 @@ fn is_own_page(headers: &HeaderMap) -> bool {
     };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let from = origin.to_str().ok().and_then(|o| o.split_once("://"));
-    matches!((from, host), (Some((_, from)), Some(host)) if from == host)
+    matches!(
+        (from, host),
+        (Some((scheme, from)), Some(host))
+            if (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                && from.eq_ignore_ascii_case(host)
+    )
 }
 
 async fn ws(
@@ -1882,6 +1952,9 @@ mod tests {
         };
         assert!(with(None));
         assert!(with(Some("http://127.0.0.1:8765")));
+        assert!(with(Some("HTTP://127.0.0.1:8765")));
+        assert!(!with(Some("ftp://127.0.0.1:8765")));
+        assert!(!with(Some("foo://127.0.0.1:8765")));
         assert!(!with(Some("https://evil.example")));
         assert!(!with(Some("http://localhost:3000")));
         assert!(!with(Some("null")));

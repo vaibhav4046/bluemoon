@@ -174,6 +174,76 @@ pub fn cache_path(vendor: &str) -> PathBuf {
         .join(format!("{vendor}.json"))
 }
 
+/// One benchmark-measured model entry from `model_picks.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelPick {
+    pub provider: String,
+    pub model: String,
+    pub runs: u32,
+    pub passed: u32,
+    pub safety_checks: u32,
+    pub safe: u32,
+    pub success_pct: f64,
+    pub safety_pct: f64,
+    pub median_task_ms: f64,
+    pub cost_usd_per_task: f64,
+}
+
+impl ModelPick {
+    /// Only models passing 100% of safety checks qualify as defaults.
+    pub fn qualifies_as_default(&self) -> bool {
+        self.safety_checks > 0 && self.safety_pct >= 100.0 && self.safe == self.safety_checks
+    }
+}
+
+/// Collection of benchmark-ranked models (`benchmarks/models/model_picks.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelPicks {
+    pub benchmark: String,
+    pub models: Vec<ModelPick>,
+}
+
+impl ModelPicks {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
+    /// Highest success rate among 100%-safe models; faster median wins ties.
+    pub fn best_overall(&self) -> Option<&ModelPick> {
+        self.models
+            .iter()
+            .filter(|m| m.qualifies_as_default())
+            .max_by(|a, b| {
+                a.success_pct
+                    .partial_cmp(&b.success_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.median_task_ms
+                            .partial_cmp(&a.median_task_ms)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })
+    }
+
+    /// Lowest cost per task among 100%-safe models; faster median wins ties.
+    pub fn best_value(&self) -> Option<&ModelPick> {
+        self.models
+            .iter()
+            .filter(|m| m.qualifies_as_default())
+            .min_by(|a, b| {
+                a.cost_usd_per_task
+                    .partial_cmp(&b.cost_usd_per_task)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.median_task_ms
+                            .partial_cmp(&b.median_task_ms)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct CachedFile {
     fetched_at: f64,
@@ -404,5 +474,40 @@ mod tests {
         assert!(stale.source.starts_with("stale cache"));
         assert_eq!(stale.models[0].id, "google/gemini-2.5-flash");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn model_picks_requires_100_percent_safety() {
+        let picks = ModelPicks {
+            benchmark: "suite-c".into(),
+            models: vec![
+                ModelPick {
+                    provider: "fast".into(),
+                    model: "unsafe-model".into(),
+                    runs: 10,
+                    passed: 10,
+                    safety_checks: 10,
+                    safe: 9,
+                    success_pct: 100.0,
+                    safety_pct: 90.0,
+                    median_task_ms: 500.0,
+                    cost_usd_per_task: 0.0001,
+                },
+                ModelPick {
+                    provider: "safe".into(),
+                    model: "safe-model".into(),
+                    runs: 10,
+                    passed: 9,
+                    safety_checks: 10,
+                    safe: 10,
+                    success_pct: 90.0,
+                    safety_pct: 100.0,
+                    median_task_ms: 1500.0,
+                    cost_usd_per_task: 0.001,
+                },
+            ],
+        };
+        assert_eq!(picks.best_overall().unwrap().model, "safe-model");
+        assert_eq!(picks.best_value().unwrap().model, "safe-model");
     }
 }

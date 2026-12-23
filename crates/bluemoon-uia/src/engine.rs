@@ -57,6 +57,11 @@ enum UiaRequest {
         at: Option<(i32, i32)>,
         reply: Reply<Vec<Named>>,
     },
+    PasswordRects {
+        hwnds: Vec<isize>,
+        mask_labeled_secrets: bool,
+        reply: Reply<Vec<bluemoon_core::types::Rect>>,
+    },
 }
 
 /// The kind and the name of a control.
@@ -136,6 +141,30 @@ impl UiaEngine {
             .map_err(|_| UiaError::NoAnswer)?
     }
 
+    /// Collect on-screen bounding rectangles for all password fields (uncapped)
+    /// across the supplied top-level window handles. When `mask_labeled_secrets`
+    /// is true, also includes `Edit`/`ComboBox` controls whose name matches
+    /// [`crate::tree::is_labeled_secret`]. Fails closed on COM error or timeout.
+    pub fn password_rects(
+        &self,
+        hwnds: &[isize],
+        mask_labeled_secrets: bool,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<bluemoon_core::types::Rect>, UiaError> {
+        if hwnds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(UiaRequest::PasswordRects {
+                hwnds: hwnds.to_vec(),
+                mask_labeled_secrets,
+                reply,
+            })
+            .map_err(|_| UiaError::NoAnswer)?;
+        rx.recv_timeout(timeout).map_err(|_| UiaError::NoAnswer)?
+    }
+
     /// Act on one element from the last table. Fails with StaleTarget if
     /// the app changed since the table was read.
     pub fn act(
@@ -190,6 +219,13 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
                     UiaRequest::Under { at, reply } => {
                         let _ = reply.send(automation.under(at));
                     }
+                    UiaRequest::PasswordRects {
+                        hwnds,
+                        mask_labeled_secrets,
+                        reply,
+                    } => {
+                        let _ = reply.send(automation.password_rects(&hwnds, mask_labeled_secrets));
+                    }
                     UiaRequest::Act {
                         hwnd,
                         target,
@@ -242,7 +278,9 @@ mod win {
     pub struct Automation {
         uia: IUIAutomation,
         cache: IUIAutomationCacheRequest,
+        password_cache: IUIAutomationCacheRequest,
         condition: windows::Win32::UI::Accessibility::IUIAutomationCondition,
+        password_condition: windows::Win32::UI::Accessibility::IUIAutomationCondition,
     }
 
     fn com_err(e: windows::core::Error) -> UiaError {
@@ -294,10 +332,45 @@ mod win {
                     Err(_) => control_view,
                 }
             };
+            let password_cache = unsafe { uia.CreateCacheRequest().map_err(com_err)? };
+            unsafe {
+                password_cache
+                    .SetAutomationElementMode(AutomationElementMode_Full)
+                    .map_err(com_err)?;
+                password_cache
+                    .SetTreeScope(TreeScope_Element)
+                    .map_err(com_err)?;
+                for p in [
+                    UIA_BoundingRectanglePropertyId,
+                    UIA_IsOffscreenPropertyId,
+                    UIA_NamePropertyId,
+                    UIA_ControlTypePropertyId,
+                ] {
+                    password_cache.AddProperty(p).map_err(com_err)?;
+                }
+            }
+            let password_condition = unsafe {
+                let is_pw = uia
+                    .CreatePropertyCondition(
+                        UIA_IsPasswordPropertyId,
+                        &windows::core::VARIANT::from(true),
+                    )
+                    .map_err(com_err)?;
+                let not_offscreen = uia.CreatePropertyCondition(
+                    UIA_IsOffscreenPropertyId,
+                    &windows::core::VARIANT::from(false),
+                );
+                match not_offscreen {
+                    Ok(cond) => uia.CreateAndCondition(&is_pw, &cond).unwrap_or(is_pw),
+                    Err(_) => is_pw,
+                }
+            };
             Ok(Self {
                 uia,
                 cache,
+                password_cache,
                 condition,
+                password_condition,
             })
         }
 
@@ -483,6 +556,97 @@ mod win {
                 }
             }
             Ok(best)
+        }
+
+        pub fn password_rects(
+            &self,
+            hwnds: &[isize],
+            mask_labeled_secrets: bool,
+        ) -> Result<Vec<bluemoon_core::types::Rect>, UiaError> {
+            let mut rects = Vec::new();
+            for &hwnd in hwnds {
+                let hwnd_handle = HWND(hwnd as *mut core::ffi::c_void);
+                // SAFETY: lightweight cache request on dedicated COM thread.
+                let root = unsafe {
+                    self.uia
+                        .ElementFromHandleBuildCache(hwnd_handle, &self.password_cache)
+                        .map_err(com_err)?
+                };
+                // SAFETY: uncapped FindAllBuildCache with lightweight 4-property cache.
+                let array: IUIAutomationElementArray = unsafe {
+                    root.FindAllBuildCache(
+                        TreeScope_Subtree,
+                        &self.password_condition,
+                        &self.password_cache,
+                    )
+                    .map_err(com_err)?
+                };
+                let len = unsafe { array.Length().map_err(com_err)? };
+                for i in 0..len {
+                    let el = unsafe { array.GetElement(i).map_err(com_err)? };
+                    let offscreen = unsafe { el.CachedIsOffscreen() }
+                        .map(|b| b.as_bool())
+                        .unwrap_or(true);
+                    let rect = unsafe { el.CachedBoundingRectangle() }
+                        .map(|r| {
+                            bluemoon_core::types::Rect::new(
+                                r.left,
+                                r.top,
+                                r.right - r.left,
+                                r.bottom - r.top,
+                            )
+                        })
+                        .unwrap_or_default();
+                    if !offscreen && !rect.is_empty() {
+                        rects.push(rect);
+                    }
+                }
+                if mask_labeled_secrets {
+                    let all: IUIAutomationElementArray = unsafe {
+                        root.FindAllBuildCache(
+                            TreeScope_Subtree,
+                            &self.condition,
+                            &self.password_cache,
+                        )
+                        .map_err(com_err)?
+                    };
+                    let alen = unsafe { all.Length().map_err(com_err)? };
+                    for i in 0..alen {
+                        let el = unsafe { all.GetElement(i).map_err(com_err)? };
+                        let offscreen = unsafe { el.CachedIsOffscreen() }
+                            .map(|b| b.as_bool())
+                            .unwrap_or(true);
+                        if offscreen {
+                            continue;
+                        }
+                        let role = control_type_name(
+                            unsafe { el.CachedControlType() }.unwrap_or_default(),
+                        );
+                        if !matches!(role.as_str(), "Edit" | "ComboBox") {
+                            continue;
+                        }
+                        let name = unsafe { el.CachedName() }
+                            .map(|b| b.to_string())
+                            .unwrap_or_default();
+                        if crate::tree::is_labeled_secret(&name) {
+                            let rect = unsafe { el.CachedBoundingRectangle() }
+                                .map(|r| {
+                                    bluemoon_core::types::Rect::new(
+                                        r.left,
+                                        r.top,
+                                        r.right - r.left,
+                                        r.bottom - r.top,
+                                    )
+                                })
+                                .unwrap_or_default();
+                            if !rect.is_empty() {
+                                rects.push(rect);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(rects)
         }
 
         pub fn under(&self, at: Option<(i32, i32)>) -> Result<Vec<super::Named>, UiaError> {

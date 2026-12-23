@@ -424,7 +424,7 @@ pub fn match_instant(
         let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
         return Some(vec![format!("open \"{escaped}\"")]);
     }
-    None
+    crate::instant_es::match_es(&t, ctx, state)
 }
 
 /// Minimal RFC-3986 percent-encoding for instant web search URLs.

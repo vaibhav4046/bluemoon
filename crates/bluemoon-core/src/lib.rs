@@ -12,6 +12,7 @@ pub mod dsl;
 pub mod frame;
 pub mod hardware;
 pub mod instant;
+pub mod instant_es;
 pub mod notes;
 pub mod protocol;
 pub mod secrets;

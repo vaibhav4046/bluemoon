@@ -119,6 +119,43 @@ fn hold_key_down(_: &[u16]) -> bool {
     false
 }
 
+/// FR-VOICE-01: When a task is actively running, ignore off-topic room
+/// chatter unless the user uses the wake word, holds the push-to-talk key,
+/// says "stop", or the decider reports confidence >= 0.75.
+pub fn addressed_to_agent(text: &str, hold_key: bool, decider_confidence: Option<f64>) -> bool {
+    if hold_key {
+        return true;
+    }
+    let low = text.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.contains("blue moon")
+        || low.contains("bluemoon")
+        || low == "stop"
+        || low == "cancel"
+        || low == "pause"
+    {
+        return true;
+    }
+    decider_confidence.is_some_and(|c| c >= 0.75)
+}
+
+/// Warm UIA and HTTP client metadata in the background on speech onset or
+/// hold-key press so turn 1 avoids cold initialization.
+pub fn prewarm(cfg: &BlueMoonConfig) {
+    if !cfg.voice.prewarm_on_vad {
+        return;
+    }
+    std::thread::spawn(|| {
+        #[cfg(windows)]
+        {
+            let _ = bluemoon_core::winlist::foreground();
+        }
+        let _ = bluemoon_llm::http::shared_client();
+    });
+}
+
 /// Watches what the PC plays. It follows a change of the output device.
 struct OutputWatch {
     capture: Option<MicCapture>,
@@ -295,7 +332,10 @@ pub fn listen(
         let mut spoke_at = Instant::now();
         for heard in rx {
             let (utterance, voiced_end, over_audio, id) = match heard {
-                Heard::Partial(u, played, id) => (u, None, played, id),
+                Heard::Partial(u, played, id) => {
+                    prewarm(&settings);
+                    (u, None, played, id)
+                }
                 Heard::Final(u, played, voiced, id, at) => {
                     spoke_at = at;
                     (u, Some(voiced), played, id)
@@ -823,6 +863,24 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distraction_gate_ignores_chatter_and_allows_steering() {
+        assert!(!addressed_to_agent(
+            "did you finish lunch?",
+            false,
+            Some(0.2)
+        ));
+        assert!(!addressed_to_agent("the coffee tastes great", false, None));
+        assert!(addressed_to_agent(
+            "Blue Moon, change to Austin",
+            false,
+            Some(0.1)
+        ));
+        assert!(addressed_to_agent("stop", false, None));
+        assert!(addressed_to_agent("change city", true, None));
+        assert!(addressed_to_agent("make it express", false, Some(0.82)));
+    }
 
     /// How well the speech model hears short commands. Put `c0.wav`, `c1.wav`
     /// and so on in `BLUEMOON_TEST_DIR`: `cargo test -- --ignored heard_live`.

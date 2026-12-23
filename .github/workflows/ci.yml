@@ -16,7 +16,7 @@ jobs:
       # sherpa-rs uses bindgen; the runner's LLVM provides libclang.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -32,8 +32,13 @@ jobs:
       - name: Bench (informational)
         run: cargo run --release -p bluemoon-cli -- bench -n 3
         continue-on-error: true
+      - name: Audit dependencies
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: bluemoon-windows-x64
           path: target/release/bluemoon.exe

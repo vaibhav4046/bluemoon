@@ -39,6 +39,23 @@ pub enum InkItem {
         text: String,
         color: String,
     },
+    /// Outline box (same geometry as `Highlight`, distinct style semantics).
+    Box {
+        rect: Rect,
+        color: String,
+    },
+    /// Axis-aligned ellipse inside `rect`.
+    Ellipse {
+        rect: Rect,
+        color: String,
+    },
+    /// Freehand pen or translucent marker stroke.
+    Stroke {
+        points: Vec<(f64, f64)>,
+        color: String,
+        width: f64,
+        alpha: f64,
+    },
     /// The companion orb: a filled disc in the state color with a ring.
     Orb {
         x: f64,
@@ -102,23 +119,111 @@ impl CompanionState {
 }
 
 impl InkItem {
+    /// Scale a normalized `0..=1000` coordinate pair into `bounds` pixels.
+    pub fn scale_norm1000(nx: f64, ny: f64, bounds: Rect) -> (f64, f64) {
+        let cx = nx.clamp(0.0, 1000.0) / 1000.0;
+        let cy = ny.clamp(0.0, 1000.0) / 1000.0;
+        (
+            f64::from(bounds.x) + cx * f64::from(bounds.width),
+            f64::from(bounds.y) + cy * f64::from(bounds.height),
+        )
+    }
+
+    /// Clip this item strictly inside `bounds`. Returns `None` for degenerate
+    /// items (e.g. zero-length arrows or fully outside rectangles).
+    pub fn clip_to_rect(self, bounds: Rect) -> Option<InkItem> {
+        let min_x = f64::from(bounds.x);
+        let min_y = f64::from(bounds.y);
+        let max_x = f64::from(bounds.x.saturating_add(bounds.width));
+        let max_y = f64::from(bounds.y.saturating_add(bounds.height));
+        let clip_rect = |r: Rect| -> Option<Rect> {
+            let x0 = r.x.max(bounds.x);
+            let y0 = r.y.max(bounds.y);
+            let x1 = r.x.saturating_add(r.width).min(bounds.x + bounds.width);
+            let y1 = r.y.saturating_add(r.height).min(bounds.y + bounds.height);
+            (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+        };
+        match self {
+            InkItem::Arrow {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+            } => {
+                let (cx1, cy1) = (x1.clamp(min_x, max_x), y1.clamp(min_y, max_y));
+                let (cx2, cy2) = (x2.clamp(min_x, max_x), y2.clamp(min_y, max_y));
+                let len = ((cx2 - cx1).powi(2) + (cy2 - cy1).powi(2)).sqrt();
+                (len >= 1.0).then_some(InkItem::Arrow {
+                    x1: cx1,
+                    y1: cy1,
+                    x2: cx2,
+                    y2: cy2,
+                    color,
+                })
+            }
+            InkItem::Circle { x, y, r, color } => (r >= 1.0).then_some(InkItem::Circle {
+                x: x.clamp(min_x, max_x),
+                y: y.clamp(min_y, max_y),
+                r: r.min((max_x - min_x).min(max_y - min_y) / 2.0),
+                color,
+            }),
+            InkItem::Highlight { rect, color } => {
+                clip_rect(rect).map(|rect| InkItem::Highlight { rect, color })
+            }
+            InkItem::Box { rect, color } => {
+                clip_rect(rect).map(|rect| InkItem::Box { rect, color })
+            }
+            InkItem::Ellipse { rect, color } => {
+                clip_rect(rect).map(|rect| InkItem::Ellipse { rect, color })
+            }
+            InkItem::Stroke {
+                points,
+                color,
+                width,
+                alpha,
+            } => {
+                let clipped: Vec<(f64, f64)> = points
+                    .into_iter()
+                    .map(|(x, y)| (x.clamp(min_x, max_x), y.clamp(min_y, max_y)))
+                    .collect();
+                (clipped.len() >= 2).then_some(InkItem::Stroke {
+                    points: clipped,
+                    color,
+                    width: width.clamp(1.0, 24.0),
+                    alpha: alpha.clamp(0.1, 1.0),
+                })
+            }
+            InkItem::Label { x, y, text, color } => Some(InkItem::Label {
+                x: x.clamp(min_x, max_x),
+                y: y.clamp(min_y, max_y),
+                text,
+                color,
+            }),
+            orb @ InkItem::Orb { .. } => Some(orb),
+        }
+    }
+
     /// Turn one DSL command into ink, if it is an ink command.
     pub fn from_command(cmd: &Command) -> Option<InkItem> {
         match cmd {
-            Command::Circle { x, y, r } => Some(InkItem::Circle {
+            Command::Circle { x, y, r } => (*r >= 1.0).then(|| InkItem::Circle {
                 x: *x,
                 y: *y,
                 r: *r,
                 color: "#4285ff".into(),
             }),
-            Command::Arrow { x1, y1, x2, y2 } => Some(InkItem::Arrow {
-                x1: *x1,
-                y1: *y1,
-                x2: *x2,
-                y2: *y2,
-                color: "#4285ff".into(),
-            }),
-            Command::Highlight { x, y, w, h } => Some(InkItem::Highlight {
+            Command::Arrow { x1, y1, x2, y2 } => {
+                let len = ((*x2 - *x1).powi(2) + (*y2 - *y1).powi(2)).sqrt();
+                (len >= 1.0).then(|| InkItem::Arrow {
+                    x1: *x1,
+                    y1: *y1,
+                    x2: *x2,
+                    y2: *y2,
+                    color: "#4285ff".into(),
+                })
+            }
+            Command::Highlight { x, y, w, h } => (*w > 0 && *h > 0).then(|| InkItem::Highlight {
                 rect: Rect::new(*x, *y, *w, *h),
                 color: "#ffb02e".into(),
             }),
@@ -260,6 +365,62 @@ mod tests {
             count: 1
         })
         .is_none());
+    }
+
+    #[test]
+    fn norm1000_scaling_clipping_and_degenerate_arrows() {
+        let bounds = Rect::new(100, 50, 1000, 500);
+        assert_eq!(
+            InkItem::scale_norm1000(500.0, 500.0, bounds),
+            (600.0, 300.0)
+        );
+        assert!(InkItem::from_command(&Command::Arrow {
+            x1: 10.0,
+            y1: 10.0,
+            x2: 10.0,
+            y2: 10.0,
+        })
+        .is_none());
+        let clipped_box = InkItem::Box {
+            rect: Rect::new(0, 0, 200, 100),
+            color: "#6FA8FF".into(),
+        }
+        .clip_to_rect(bounds)
+        .unwrap();
+        assert_eq!(
+            clipped_box,
+            InkItem::Box {
+                rect: Rect::new(100, 50, 100, 50),
+                color: "#6FA8FF".into(),
+            }
+        );
+        let outside = InkItem::Ellipse {
+            rect: Rect::new(0, 0, 10, 10),
+            color: "#6FA8FF".into(),
+        }
+        .clip_to_rect(bounds);
+        assert!(outside.is_none());
+        let pen = InkItem::Stroke {
+            points: vec![(-50.0, 0.0), (2000.0, 900.0)],
+            color: "#6FA8FF".into(),
+            width: 40.0,
+            alpha: 2.0,
+        }
+        .clip_to_rect(bounds)
+        .unwrap();
+        match pen {
+            InkItem::Stroke {
+                points,
+                width,
+                alpha,
+                ..
+            } => {
+                assert_eq!(points, vec![(100.0, 50.0), (1100.0, 550.0)]);
+                assert_eq!(width, 24.0);
+                assert_eq!(alpha, 1.0);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

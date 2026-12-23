@@ -50,11 +50,12 @@ impl LocalDesktop {
         }
         let planner = cfg.model.planner.clone();
         let (events, _) = tokio::sync::broadcast::channel(128);
+        let max_aps = cfg.safety.max_actions_per_second;
         Self {
             cfg,
             planner: Mutex::new(planner),
             mode: Mutex::new(mode),
-            executor: Mutex::new(Executor::new(mode)),
+            executor: Mutex::new(Executor::new(mode).with_max_actions_per_second(max_aps)),
             seen: Mutex::new((0.0, 0.0, 1.0)),
             uia: Mutex::new(None),
             tasks: Arc::new(Mutex::new(HashMap::new())),
@@ -138,28 +139,6 @@ impl LocalDesktop {
 }
 
 /// Write the end of a task for the chat, the dashboard and the voice loop.
-/// Black out password fields. `None` when that is not possible: no picture is
-/// better than a picture with a password.
-fn hide_secrets(
-    picture: String,
-    table: &[bluemoon_uia::UiaElement],
-    (origin, scale): ((f64, f64), f64),
-) -> Option<String> {
-    use base64::Engine as _;
-    let secrets: Vec<_> = table
-        .iter()
-        .filter(|e| e.is_password)
-        .map(|e| bluemoon_core::frame::in_picture(e.rect, origin, scale))
-        .collect();
-    if secrets.is_empty() {
-        return Some(picture);
-    }
-    let base64 = base64::engine::general_purpose::STANDARD;
-    let jpeg = base64.decode(picture).ok()?;
-    let masked = bluemoon_core::frame::mask_jpeg(&jpeg, &secrets, 75).ok()?;
-    Some(base64.encode(masked))
-}
-
 /// Can a model see the screen now? The user hides applications, and says yes to
 /// each service one time.
 #[cfg(windows)]
@@ -356,12 +335,15 @@ impl DesktopControl for LocalDesktop {
     }
 
     fn observe(&self) -> Result<Observation, String> {
-        // One frame from the real screen, then stop.
+        // One frame from the real screen with bracketed multi-HWND secret sweep.
         let mut jpeg_b64 = None;
         let mut width = None;
         let mut height = None;
-        // Where the picture is on the screen, and how much smaller it is.
         let mut place = ((0.0, 0.0), 1.0);
+        #[cfg(windows)]
+        let mut secret_rects: Option<Vec<bluemoon_core::types::Rect>> = None;
+        #[cfg(not(windows))]
+        let secret_rects: Option<Vec<bluemoon_core::types::Rect>> = None;
         #[cfg(windows)]
         {
             let opts = bluemoon_capture::CaptureOptions {
@@ -371,32 +353,76 @@ impl DesktopControl for LocalDesktop {
             };
             let session =
                 bluemoon_capture::CaptureSession::start(opts).map_err(|e| e.to_string())?;
+            let mask_labeled = self.cfg.capture.mask_labeled_secrets;
+            let excludes = &self.cfg.capture.exclude_apps;
+            let sweep = |region: bluemoon_core::types::Rect| {
+                let fg = bluemoon_core::winlist::foreground();
+                if fg
+                    .as_ref()
+                    .is_some_and(|w| crate::consent::is_hidden(&w.exe, excludes))
+                {
+                    return None;
+                }
+                let uia = self.uia()?;
+                let (inspect, excluded) = crate::frames::overlapping_hwnds(region, excludes);
+                let rects = uia
+                    .password_rects(
+                        &inspect,
+                        mask_labeled,
+                        std::time::Duration::from_millis(1500),
+                    )
+                    .ok()?;
+                Some((fg.map(|w| w.hwnd), excluded, rects))
+            };
+            let before = sweep(session.region);
             if let Some(f) = session.next_frame(std::time::Duration::from_secs(5)) {
-                use base64::Engine as _;
-                jpeg_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg));
-                width = Some(f.raw.width);
-                height = Some(f.raw.height);
-                place = ((f64::from(f.region.x), f64::from(f.region.y)), f.scale);
+                let after = sweep(f.region);
+                if let (Some((bfg, bex, mut brects)), Some((afg, aex, arects))) = (before, after) {
+                    if bfg == afg && bex == aex {
+                        use base64::Engine as _;
+                        brects.extend(arects);
+                        jpeg_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg));
+                        width = Some(f.raw.width);
+                        height = Some(f.raw.height);
+                        place = ((f64::from(f.region.x), f64::from(f.region.y)), f.scale);
+                        secret_rects = Some(brects);
+                    }
+                }
             }
         }
         let mut elements = Vec::new();
-        let mut table_now = Vec::new();
         // The picture hides these applications. Their text stays private too.
         let front = bluemoon_core::winlist::foreground()
             .filter(|w| !crate::consent::is_hidden(&w.exe, &self.cfg.capture.exclude_apps));
         if let (Some(fg), Some(uia)) = (front, self.uia()) {
             if let Ok(table) = uia.tree(fg.hwnd, 150) {
-                elements = table.iter().map(bluemoon_uia::tree::describe).collect();
-                // "#N" and the safety check of `act` need these.
-                let mut executor = self.executor.lock();
-                executor.elements.clone_from(&table);
-                executor.hwnd = Some(fg.hwnd);
-                table_now = table;
+                if bluemoon_core::winlist::foreground().map(|w| w.hwnd) == Some(fg.hwnd) {
+                    elements = table.iter().map(bluemoon_uia::tree::describe).collect();
+                    let mut executor = self.executor.lock();
+                    executor.elements.clone_from(&table);
+                    executor.hwnd = Some(fg.hwnd);
+                }
             }
         }
-        *self.seen.lock() = (place.0 .0, place.0 .1, place.1);
         if let Some(picture) = jpeg_b64.take() {
-            jpeg_b64 = hide_secrets(picture, &table_now, place);
+            use base64::Engine as _;
+            let base64 = base64::engine::general_purpose::STANDARD;
+            jpeg_b64 = base64.decode(picture).ok().and_then(|bytes| {
+                let masked = crate::frames::mask_secret_rects(
+                    &bytes,
+                    secret_rects.as_deref(),
+                    place.0,
+                    place.1,
+                    75,
+                )?;
+                Some(base64.encode(masked))
+            });
+        }
+        if jpeg_b64.is_some() {
+            *self.seen.lock() = (place.0 .0, place.0 .1, place.1);
+        } else {
+            width = None;
+            height = None;
         }
         Ok(Observation {
             jpeg_b64,
@@ -437,7 +463,8 @@ impl DesktopControl for LocalDesktop {
             if let Some(lines) =
                 bluemoon_core::instant::match_instant(text, &fast_ctx, &mut fast_state, 0)
             {
-                let mut ex = Executor::new(mode);
+                let mut ex = Executor::new(mode)
+                    .with_max_actions_per_second(self.cfg.safety.max_actions_per_second);
                 let gate = self.gate();
                 let scorer = HeuristicScorer;
                 let ctx = GateContext {
@@ -555,7 +582,10 @@ impl DesktopControl for LocalDesktop {
             // Esc two times, or the user's own mouse and keyboard, stop the task.
             let acts = matches!(mode, Mode::Drive | Mode::Background);
             let guard = acts.then(|| {
-                let tolerance = cfg.safety.pointer_tolerance_px;
+                let tolerance = crate::guard::effective_tolerance_px(
+                    &cfg.safety.pointer_tolerance_mode,
+                    cfg.safety.pointer_tolerance_px,
+                );
                 crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
             });
             // First through the real controls: quick, and each step is checked.
@@ -602,7 +632,8 @@ impl DesktopControl for LocalDesktop {
                 }
                 tracing::info!("the screen agent goes on with pictures: {message}");
             }
-            let mut executor = Executor::new(mode);
+            let mut executor =
+                Executor::new(mode).with_max_actions_per_second(cfg.safety.max_actions_per_second);
             #[cfg(windows)]
             let target_win = only_app
                 .as_deref()
@@ -629,7 +660,9 @@ impl DesktopControl for LocalDesktop {
                     Ok(session) => {
                         let uia = bluemoon_uia::UiaEngine::spawn().ok();
                         let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd)
+                            .with_exclude_apps(cfg.capture.exclude_apps.clone())
+                            .with_mask_labeled_secrets(cfg.capture.mask_labeled_secrets);
                         Box::new(if mode == Mode::Drive && only_app.is_none() {
                             frames.follow_front(cfg.capture.exclude_apps.clone())
                         } else {
@@ -930,7 +963,8 @@ impl DesktopControl for LocalDesktop {
                                 summary: format!("heard: {utterance_text}"),
                             },
                         );
-                        let mut executor = Executor::new(mode);
+                        let mut executor = Executor::new(mode)
+                            .with_max_actions_per_second(cfg.safety.max_actions_per_second);
                         #[cfg(windows)]
                         let target_win = only_app
                             .as_deref()
@@ -956,7 +990,11 @@ impl DesktopControl for LocalDesktop {
                                 Ok(session) => {
                                     let uia = bluemoon_uia::UiaEngine::spawn().ok();
                                     let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                                    let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                                    let frames = crate::brain::LiveFrames::new(session, uia, hwnd)
+                                        .with_exclude_apps(cfg.capture.exclude_apps.clone())
+                                        .with_mask_labeled_secrets(
+                                            cfg.capture.mask_labeled_secrets,
+                                        );
                                     Box::new(if mode == Mode::Drive && only_app.is_none() {
                                         frames.follow_front(cfg.capture.exclude_apps.clone())
                                     } else {
@@ -1050,7 +1088,8 @@ impl DesktopControl for LocalDesktop {
         let live_spec = spec.to_string();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().expect("live runtime");
-            let mut executor = Executor::new(mode);
+            let mut executor =
+                Executor::new(mode).with_max_actions_per_second(cfg.safety.max_actions_per_second);
             #[cfg(windows)]
             let target_win = only_app
                 .as_deref()
@@ -1076,7 +1115,9 @@ impl DesktopControl for LocalDesktop {
                     Ok(session) => {
                         let uia = bluemoon_uia::UiaEngine::spawn().ok();
                         let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd)
+                            .with_exclude_apps(cfg.capture.exclude_apps.clone())
+                            .with_mask_labeled_secrets(cfg.capture.mask_labeled_secrets);
                         Box::new(if mode == Mode::Drive && only_app.is_none() {
                             frames.follow_front(cfg.capture.exclude_apps.clone())
                         } else {
@@ -1272,11 +1313,152 @@ impl DesktopControl for LocalDesktop {
             })
             .collect())
     }
+
+    fn diagnose(&self) -> Result<serde_json::Value, String> {
+        let cfg = self.live_config();
+        let checks = crate::doctor::run_checks(&cfg);
+        let _ = crate::doctor::write_readiness(&cfg, &checks);
+        Ok(crate::doctor::diagnostic_report(&cfg, &checks))
+    }
+
+    fn replay(&self, run_id: Option<&str>) -> Result<serde_json::Value, String> {
+        let root = bluemoon_core::trace::TraceStore::default_dir();
+        let target = match run_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => root.join(id),
+            None => root,
+        };
+        let path = crate::replay::resolve_trace_path(&target)?;
+        let records = crate::replay::load_records(&path)?;
+        let name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        Ok(crate::replay::summary_json(name, &records))
+    }
+
+    fn point(&self, instruction: &str) -> Result<String, String> {
+        let inst = instruction.trim();
+        if inst.is_empty() {
+            return Err("instruction is empty".into());
+        }
+        let matches: Vec<String> = self
+            .executor
+            .lock()
+            .elements
+            .iter()
+            .filter(|e| {
+                !e.is_password
+                    && e.name
+                        .to_ascii_lowercase()
+                        .contains(&inst.to_ascii_lowercase())
+            })
+            .take(5)
+            .map(bluemoon_uia::tree::describe)
+            .collect();
+        if matches.is_empty() {
+            Err("No matching control found in the current window.".into())
+        } else {
+            Ok(matches.join("\n"))
+        }
+    }
+
+    fn cdp(&self, action: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if !self.cfg.browser.cdp_enabled {
+            return Err("CDP is disabled; set [browser] cdp_enabled = true".into());
+        }
+        let cdp_url = self.cfg.browser.cdp_url.clone();
+        bluemoon_cdp::check_loopback_url(&cdp_url).map_err(|e| e.to_string())?;
+        let action = action.to_string();
+        let args = args.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(async move {
+                let targets = bluemoon_cdp::list_targets(&cdp_url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if action == "targets" {
+                    return serde_json::to_value(targets).map_err(|e| e.to_string());
+                }
+                let first = targets
+                    .first()
+                    .ok_or_else(|| "No browser page target found.".to_string())?;
+                let mut client =
+                    bluemoon_cdp::CdpClient::new(&first.ws_url).map_err(|e| e.to_string())?;
+                match action.as_str() {
+                    "snapshot" => Ok(serde_json::json!({
+                        "snapshot": client.snapshot().await.map_err(|e| e.to_string())?
+                    })),
+                    "navigate" => {
+                        let url = args
+                            .get("url")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("missing url")?;
+                        client.navigate(url, "").await.map_err(|e| e.to_string())
+                    }
+                    "click" => {
+                        let sel = args
+                            .get("selector")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("missing selector")?;
+                        client.click_selector(sel).await.map_err(|e| e.to_string())
+                    }
+                    "fill" => {
+                        let sel = args
+                            .get("selector")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("missing selector")?;
+                        let val = args
+                            .get("value")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("missing value")?;
+                        client
+                            .fill_selector(sel, val)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }
+                    "scroll" => {
+                        let dy = args
+                            .get("dy")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(360) as i32;
+                        client.scroll(dy).await.map_err(|e| e.to_string())
+                    }
+                    "extract_text" => {
+                        let expr = args
+                            .get("expression")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("document.body.innerText");
+                        Ok(serde_json::json!({
+                            "text": client.eval_readonly(expr).await.map_err(|e| e.to_string())?
+                        }))
+                    }
+                    other => Err(format!("unknown CDP action {other}")),
+                }
+            })
+        })
+        .join()
+        .map_err(|_| "CDP worker thread panicked".to_string())?
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_secret_rects_fails_closed_without_list() {
+        let white = vec![255u8; 32 * 32 * 4];
+        let jpeg = bluemoon_core::frame::encode_jpeg_bgra(32, 32, &white, 90).unwrap();
+        assert!(crate::frames::mask_secret_rects(&jpeg, None, (0.0, 0.0), 1.0, 90).is_none());
+        let rect = bluemoon_core::types::Rect::new(0, 0, 16, 32);
+        let masked =
+            crate::frames::mask_secret_rects(&jpeg, Some(&[rect]), (0.0, 0.0), 1.0, 90).unwrap();
+        let (_, _, pixels) = bluemoon_core::frame::decode_jpeg_rgb(&masked).unwrap();
+        assert!(pixels[(16 * 32 + 4) * 3] < 30);
+    }
 
     #[test]
     fn secrets_are_not_remembered() {

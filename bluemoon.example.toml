@@ -41,6 +41,9 @@ fallback_models = []
 routing = "dual"
 timeout_s = 120
 max_tokens = 1024
+hedge_ms = 900
+nemotron_base_url = "http://127.0.0.1:8000/v1"
+model_picks_file = ""
 
 # Provider endpoints. Built-ins exist for openai, anthropic, gemini,
 # openrouter, groq, deepseek, xai, azure-openai, ollama, lmstudio, vllm,
@@ -66,6 +69,8 @@ key_env = ""
 
 [safety]
 # pointer_tolerance_px = 40  # larger for a head pointer: drift then does not stop a task
+pointer_tolerance_mode = "normal"  # "normal" | "assistive"
+max_actions_per_second = 5         # Drive-mode burst cap
 confirm_risky = true
 block_destructive = true
 risk_timeout_ms = 1200
@@ -75,6 +80,9 @@ max_edge = 1280
 jpeg_quality = 75
 change_threshold = 0.02
 heartbeat_ms = 2000
+mask_labeled_secrets = false       # true = mask OTP/CVV/PIN fields even if IsPassword is false
+dirty_grid_size = 8
+dirty_grid_stable_ticks = 3
 # Never capture these apps' windows (exe names).
 exclude_apps = ["keepassxc.exe", "1password.exe", "bitwarden.exe"]
 
@@ -84,6 +92,20 @@ push_to_talk = "rightctrl"
 language = ""
 speak_replies = false        # speak the answers with the offline Windows voice
 vad_threshold = 0.012
+prewarm_on_vad = true
+
+[broker]
+enabled = false
+bind = "127.0.0.1:8090"
+max_usd_per_task = 0.50
+
+[browser]
+cdp_enabled = false
+cdp_url = "http://127.0.0.1:9222"
+
+[terminal]
+enabled = false
+allow_dirs = []
 
 [server]
 bind = "127.0.0.1:8765"

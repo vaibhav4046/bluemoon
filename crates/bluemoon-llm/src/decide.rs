@@ -863,6 +863,142 @@ impl Decider for OpenAiDecider {
 }
 
 // ---------------------------------------------------------------------------
+// 3b. Local NVIDIA Nemotron Decision 8B (`nemotron` / `nemotron:<model>`)
+// ---------------------------------------------------------------------------
+
+/// Text-only OpenAI-compatible decision backend (vLLM / SGLang).
+/// Enforces a fail-closed local risk floor: the model can raise risk, never
+/// lower it below [`LocalDecider`].
+pub struct NemotronDecider {
+    name: String,
+    model: String,
+    base_url: String,
+    api_key: Option<String>,
+    client: reqwest::Client,
+    timeout_s: u64,
+}
+
+impl NemotronDecider {
+    pub fn new(
+        model: impl Into<String>,
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        timeout_s: u64,
+    ) -> Self {
+        let model = model.into();
+        Self {
+            name: format!("nemotron:{model}"),
+            model,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            api_key,
+            client: reqwest::Client::new(),
+            timeout_s,
+        }
+    }
+}
+
+impl Decider for NemotronDecider {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn decide<'a>(
+        &'a self,
+        questions: &'a [Question],
+        text: &'a str,
+        _images: &'a [ImageAttachment],
+        state: Option<&'a Value>,
+    ) -> DecideFuture<'a> {
+        Box::pin(async move {
+            validate_questions(questions).map_err(ProviderError::Protocol)?;
+            let floor = LocalDecider.decide(questions, text, &[], state).await?;
+            let t0 = std::time::Instant::now();
+            let q_json: Vec<Value> = questions
+                .iter()
+                .map(|q| match &q.kind {
+                    QuestionKind::Predicate => json!({
+                        "name": q.name, "type": "predicate", "instructions": q.instructions
+                    }),
+                    QuestionKind::Choice(opts) => json!({
+                        "name": q.name, "type": "choice", "instructions": q.instructions, "options": opts
+                    }),
+                    QuestionKind::Score { levels } => json!({
+                        "name": q.name, "type": "score", "instructions": q.instructions, "levels": levels
+                    }),
+                })
+                .collect();
+            let body = json!({
+                "model": self.model,
+                "temperature": 0,
+                "messages": [
+                    { "role": "system", "content": STRUCTURED_PROMPT },
+                    { "role": "user", "content": json!({ "text": text, "state": state, "questions": q_json }).to_string() }
+                ]
+            });
+            let mut req = self
+                .client
+                .post(format!("{}/chat/completions", self.base_url))
+                .timeout(std::time::Duration::from_secs(self.timeout_s.max(2)))
+                .json(&body);
+            if let Some(k) = &self.api_key {
+                req = req.bearer_auth(k);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| ProviderError::Transport(e.to_string()))?;
+            if !resp.status().is_success() {
+                return Err(ProviderError::Http {
+                    status: resp.status().as_u16(),
+                    message: "nemotron request failed".into(),
+                });
+            }
+            let val: Value = resp
+                .json()
+                .await
+                .map_err(|e| ProviderError::Protocol(e.to_string()))?;
+            let raw = val
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut answers = parse_answers(questions, raw, &self.name, elapsed)
+                .map_err(ProviderError::Protocol)?;
+            // Fail-closed floor: never return a lower risk score than offline rules.
+            for (ans, base) in answers.iter_mut().zip(floor.iter()) {
+                if ans.name == "risk" {
+                    if let (Some(a), Some(b)) = (ans.score, base.score) {
+                        if a < b {
+                            ans.score = Some(b);
+                        }
+                    }
+                }
+            }
+            Ok(answers)
+        })
+    }
+}
+
+/// Resolve normalized decider spec metadata for `nemotron` and
+/// `jev:openrouter:typesafe/jev-1.14`.
+pub fn parse_decider_spec(spec: &str) -> (&str, Option<&str>) {
+    let s = spec.trim();
+    if s == "nemotron" {
+        return ("nemotron", Some("nvidia/nemotron-3.5-decision-8b"));
+    }
+    if let Some(model) = s.strip_prefix("nemotron:") {
+        return ("nemotron", Some(model));
+    }
+    if let Some(rest) = s.strip_prefix("jev:openrouter:") {
+        return ("jev-openrouter", Some(rest));
+    }
+    if s == "jev" {
+        return ("jev", None);
+    }
+    (s, None)
+}
+
+// ---------------------------------------------------------------------------
 // 4. Deterministic FakeDecider for unit and brain tests (`fake`)
 // ---------------------------------------------------------------------------
 
@@ -1008,5 +1144,22 @@ mod tests {
             )
             .await
             .is_err());
+    }
+
+    #[test]
+    fn parses_nemotron_and_openrouter_jev_specs() {
+        assert_eq!(
+            parse_decider_spec("nemotron"),
+            ("nemotron", Some("nvidia/nemotron-3.5-decision-8b"))
+        );
+        assert_eq!(
+            parse_decider_spec("nemotron:custom-8b"),
+            ("nemotron", Some("custom-8b"))
+        );
+        assert_eq!(
+            parse_decider_spec("jev:openrouter:typesafe/jev-1.14"),
+            ("jev-openrouter", Some("typesafe/jev-1.14"))
+        );
+        assert_eq!(parse_decider_spec("local"), ("local", None));
     }
 }

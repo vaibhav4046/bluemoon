@@ -519,13 +519,18 @@ pub async fn models(
     };
     // This list of OpenRouter is public, so it proves nothing about the key.
     if id == "openrouter" {
+        if key.trim().is_empty() {
+            return Err("The service refused this key.".into());
+        }
         let proof = client.get(format!("{base}/key")).bearer_auth(&key);
         let proof = proof
             .send()
             .await
             .map_err(|_| "The service does not answer.".to_string())?;
-        if !proof.status().is_success() {
-            return Err("The service refused this key.".into());
+        match proof.status().as_u16() {
+            200..=299 => {}
+            429 => return Err("The service says: too many requests, or no credit.".into()),
+            _ => return Err("The service refused this key.".into()),
         }
     }
     let answer = request

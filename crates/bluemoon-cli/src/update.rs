@@ -16,11 +16,12 @@ pub fn is_asked(words: &str) -> bool {
     .contains(&words)
 }
 
-/// "v0.17.1" as three numbers.
+/// "v0.17.1" as three numbers. Rejects extra segments.
 fn numbers(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.trim().trim_start_matches('v').split('.');
     let mut next = || parts.next()?.parse::<u32>().ok();
-    Some((next()?, next()?, next()?))
+    let triple = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(triple)
 }
 
 fn answer(latest: &str, present: &str) -> String {
@@ -34,8 +35,7 @@ fn answer(latest: &str, present: &str) -> String {
     }
 }
 
-/// A short answer for the island and the voice.
-pub fn check() -> Result<String, String> {
+fn fetch_latest() -> Result<serde_json::Value, String> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     let body: Result<serde_json::Value, reqwest::Error> = runtime.block_on(async {
         let client = reqwest::Client::builder()
@@ -45,7 +45,18 @@ pub fn check() -> Result<String, String> {
         let reply = client.get(LATEST).send().await?.error_for_status()?;
         reply.json().await
     });
-    let body = body.map_err(|_| "I cannot reach the update page.".to_string())?;
+    body.map_err(|_| "I cannot reach the update page.".to_string())
+}
+
+/// A short answer for the island and the voice.
+pub fn check() -> Result<String, String> {
+    let body = if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(fetch_latest)
+            .join()
+            .map_err(|_| "I cannot reach the update page.".to_string())??
+    } else {
+        fetch_latest()?
+    };
     let latest = body
         .get("tag_name")
         .and_then(serde_json::Value::as_str)
@@ -64,6 +75,7 @@ mod tests {
         assert!(answer("v0.17.0", "0.17.0").contains("up to date"));
         assert!(answer("v0.16.0", "0.17.0").contains("up to date"));
         assert!(answer("nightly", "0.17.0").contains("could not read"));
+        assert!(answer("v0.18.0.1", "0.17.0").contains("could not read"));
         assert!(is_asked("check for updates"));
     }
 }

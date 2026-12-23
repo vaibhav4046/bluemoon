@@ -407,13 +407,15 @@ mod win {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SM_CXSCREEN, SM_XVIRTUALSCREEN,
         };
-        // SAFETY: reads two system metrics, no preconditions.
-        let (primary, origin) = unsafe {
-            (
-                GetSystemMetrics(SM_CXSCREEN),
-                GetSystemMetrics(SM_XVIRTUALSCREEN),
-            )
-        };
+        // SAFETY: reads system metrics, no preconditions.
+        let origin = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        if let Some(active) = crate::monitors::active_cursor_monitor() {
+            let span = crate::monitors::span_for_monitor(active.rect, origin);
+            if span > 0.0 {
+                return span;
+            }
+        }
+        let primary = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let span = (primary - 2 * origin) as f32;
         if span > 0.0 {
             span
@@ -1602,7 +1604,7 @@ mod win {
                     }
                 }
             }
-            InkItem::Highlight { rect, color: c } => {
+            InkItem::Highlight { rect, color: c } | InkItem::Box { rect, color: c } => {
                 if let Some(brush) = brush(rt, color(c, 1.0)) {
                     rt.DrawRectangle(
                         &D2D1_RECT_F {
@@ -1615,6 +1617,47 @@ mod win {
                         stroke,
                         None,
                     );
+                }
+            }
+            InkItem::Ellipse { rect, color: c } => {
+                if let Some(brush) = brush(rt, color(c, 1.0)) {
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D1_POINT_2F {
+                                x: rect.x as f32 + rect.width as f32 / 2.0,
+                                y: rect.y as f32 + rect.height as f32 / 2.0,
+                            },
+                            radiusX: rect.width as f32 / 2.0,
+                            radiusY: rect.height as f32 / 2.0,
+                        },
+                        &brush,
+                        stroke,
+                        None,
+                    );
+                }
+            }
+            InkItem::Stroke {
+                points,
+                color: c,
+                width,
+                alpha,
+            } => {
+                if let Some(brush) = brush(rt, color(c, *alpha as f32)) {
+                    for seg in points.windows(2) {
+                        rt.DrawLine(
+                            D2D1_POINT_2F {
+                                x: seg[0].0 as f32,
+                                y: seg[0].1 as f32,
+                            },
+                            D2D1_POINT_2F {
+                                x: seg[1].0 as f32,
+                                y: seg[1].1 as f32,
+                            },
+                            &brush,
+                            *width as f32,
+                            None,
+                        );
+                    }
                 }
             }
             InkItem::Label {

@@ -95,6 +95,77 @@ impl ChangeGate {
     }
 }
 
+/// Spatial dirty-grid change gate (e.g. 8x8 cells).
+///
+/// Tracks how many consecutive ticks each cell has been active. If all changed
+/// cells are repeat-animation cells (`active_ticks >= stable_ticks`) AND the
+/// UIA/DOM element-table hash has not changed, the frame is suppressed until
+/// the heartbeat expires. Any newly activated cell or element-table change
+/// immediately passes the frame through.
+#[derive(Debug)]
+pub struct DirtyGridGate {
+    grid_size: usize,
+    stable_ticks: u32,
+    cell_delta: u8,
+    heartbeat_ms: u64,
+    last_cells: Option<Vec<u8>>,
+    active_ticks: Vec<u32>,
+    last_uia_hash: Option<u64>,
+    last_sent_ms: u64,
+}
+
+impl DirtyGridGate {
+    pub fn new(grid_size: u32, stable_ticks: u32, cell_delta: u8, heartbeat_ms: u64) -> Self {
+        let g = (grid_size.clamp(2, 32)) as usize;
+        Self {
+            grid_size: g,
+            stable_ticks: stable_ticks.max(1),
+            cell_delta,
+            heartbeat_ms,
+            last_cells: None,
+            active_ticks: vec![0; g * g],
+            last_uia_hash: None,
+            last_sent_ms: 0,
+        }
+    }
+
+    pub fn grid_size(&self) -> usize {
+        self.grid_size
+    }
+
+    /// Evaluate a raw frame against the spatial heat map.
+    pub fn should_send(&mut self, frame: &RawFrame, uia_hash: Option<u64>, now_ms: u64) -> bool {
+        let g = self.grid_size as u32;
+        let cells = frame.thumbnail_luma(g, g);
+        let heartbeat_due = now_ms.saturating_sub(self.last_sent_ms) >= self.heartbeat_ms;
+        let uia_changed = uia_hash.is_some() && uia_hash != self.last_uia_hash;
+        let Some(prev) = self.last_cells.replace(cells.clone()) else {
+            self.last_uia_hash = uia_hash;
+            self.last_sent_ms = now_ms;
+            return true;
+        };
+        let mut any_changed = false;
+        let mut any_new_cell = false;
+        for (i, (&cur, &old)) in cells.iter().zip(prev.iter()).enumerate() {
+            if cur.abs_diff(old) > self.cell_delta {
+                any_changed = true;
+                self.active_ticks[i] = self.active_ticks[i].saturating_add(1);
+                if self.active_ticks[i] < self.stable_ticks {
+                    any_new_cell = true;
+                }
+            } else {
+                self.active_ticks[i] = 0;
+            }
+        }
+        let send = uia_changed || any_new_cell || (heartbeat_due && !any_changed) || heartbeat_due;
+        if send {
+            self.last_uia_hash = uia_hash;
+            self.last_sent_ms = now_ms;
+        }
+        send
+    }
+}
+
 /// Encode RGB(A) pixels as JPEG. `bgra` input; quality 1..=100.
 pub fn encode_jpeg_bgra(
     width: u32,
@@ -235,6 +306,17 @@ pub fn in_picture(rect: crate::types::Rect, origin: (f64, f64), scale: f64) -> c
     )
 }
 
+/// Decode an RGB24 JPEG into `(width, height, rgb_bytes)`.
+pub fn decode_jpeg_rgb(jpeg: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg));
+    let pixels = decoder.decode().map_err(|e| format!("bad JPEG: {e}"))?;
+    let info = decoder.info().ok_or("JPEG has no header")?;
+    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+        return Err("unsupported JPEG pixel format".into());
+    }
+    Ok((u32::from(info.width), u32::from(info.height), pixels))
+}
+
 /// Black out rectangles of a JPEG. Used for password fields: they can show the
 /// password, and no model needs it.
 pub fn mask_jpeg(
@@ -242,13 +324,7 @@ pub fn mask_jpeg(
     rects: &[crate::types::Rect],
     quality: u8,
 ) -> Result<Vec<u8>, String> {
-    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg));
-    let pixels = decoder.decode().map_err(|e| format!("bad JPEG: {e}"))?;
-    let info = decoder.info().ok_or("JPEG has no header")?;
-    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
-        return Err("unsupported JPEG pixel format".into());
-    }
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let (width, height, pixels) = decode_jpeg_rgb(jpeg)?;
     let bgra = pixels
         .chunks_exact(3)
         .flat_map(|p| [p[2], p[1], p[0], 255])
@@ -281,6 +357,44 @@ pub fn mask_rects(frame: &mut RawFrame, rects: &[crate::types::Rect]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_grid_suppresses_repeat_banner_but_sends_new_region_or_uia_change() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut gate = DirtyGridGate::new(8, 3, 4, 10_000);
+        let frame_with = |banner: u8, popup: u8| {
+            let mut bgra = vec![200u8; (w * h * 4) as usize];
+            // Top-left cell (animated banner).
+            for y in 0..8 {
+                for x in 0..8 {
+                    let idx = ((y * w + x) * 4) as usize;
+                    bgra[idx..idx + 3].copy_from_slice(&[banner, banner, banner]);
+                }
+            }
+            // Bottom-right cell (new popup).
+            for y in 56..64 {
+                for x in 56..64 {
+                    let idx = ((y * w + x) * 4) as usize;
+                    bgra[idx..idx + 3].copy_from_slice(&[popup, popup, popup]);
+                }
+            }
+            RawFrame::new(w, h, bgra)
+        };
+        let mut sent = 0u32;
+        for tick in 0..10u64 {
+            let banner = if tick % 2 == 0 { 10 } else { 240 };
+            if gate.should_send(&frame_with(banner, 200), Some(1), tick * 100) {
+                sent += 1;
+            }
+        }
+        // Frame 0 + 2 warmup ticks pass; remaining 7 repeat-banner ticks are suppressed.
+        assert!(sent <= 3, "expected <=3 sent frames, got {sent}");
+        // A new cell lighting up must send immediately.
+        assert!(gate.should_send(&frame_with(240, 20), Some(1), 1100));
+        // A UIA hash change must send immediately even with identical pixels.
+        assert!(gate.should_send(&frame_with(240, 20), Some(2), 1200));
+    }
 
     #[test]
     fn a_screen_place_follows_the_picture() {

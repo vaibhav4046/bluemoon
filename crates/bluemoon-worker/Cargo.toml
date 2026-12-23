@@ -1,0 +1,20 @@
+[package]
+name = "bluemoon-worker"
+description = "Optional bearer-authenticated target controllers (:8000 GUI, :8001 CDP, :8002 Terminal)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+bluemoon-cdp = { workspace = true }
+bluemoon-core = { workspace = true }
+bluemoon-term = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -17,30 +17,34 @@ $exe = Join-Path $dir 'bluemoon.exe'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $new = Join-Path $dir 'bluemoon.exe.new'
 
-if ($env:BLUEMOON_SOURCE) {
-    Copy-Item -LiteralPath $env:BLUEMOON_SOURCE -Destination $new -Force
-} else {
-    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'bluemoon-install' }
-    $asset = $release.assets | Where-Object name -eq 'bluemoon.exe'
-    if (-not $asset -or $asset.digest -notlike 'sha256:*') { throw 'The release has no bluemoon.exe with a SHA-256 value.' }
-    Write-Host "Downloading Blue Moon $($release.tag_name)..."
-    $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest $asset.browser_download_url -OutFile $new -UseBasicParsing
-    $got = (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ("sha256:$got" -ne $asset.digest) {
-        Remove-Item -LiteralPath $new -Force
-        throw "SHA-256 does not match. Expected $($asset.digest), got sha256:$got."
+try {
+    if ($env:BLUEMOON_SOURCE) {
+        Copy-Item -LiteralPath $env:BLUEMOON_SOURCE -Destination $new -Force
+    } else {
+        $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'bluemoon-install' }
+        $asset = $release.assets | Where-Object name -eq 'bluemoon.exe'
+        if (-not $asset -or $asset.digest -notlike 'sha256:*') { throw 'The release has no bluemoon.exe with a SHA-256 value.' }
+        Write-Host "Downloading Blue Moon $($release.tag_name)..."
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest $asset.browser_download_url -OutFile $new -UseBasicParsing
+        $got = (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ("sha256:$got" -ne $asset.digest) {
+            throw "SHA-256 does not match. Expected $($asset.digest), got sha256:$got."
+        }
+        Write-Host 'SHA-256 is correct.'
     }
-    Write-Host 'SHA-256 is correct.'
-}
 
-$running = Get-Process bluemoon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
-if ($running) {
-    $running | Stop-Process -Force
-    # The file stays locked until the program has ended.
-    $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $running = Get-Process bluemoon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+    if ($running) {
+        $running | Stop-Process -Force
+        # The file stays locked until the program has ended.
+        $running | Wait-Process -Timeout 15 -ErrorAction Stop
+    }
+    Move-Item -LiteralPath $new -Destination $exe -Force
+} catch {
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }
+    throw
 }
-Move-Item -LiteralPath $new -Destination $exe -Force
 
 if (-not $env:BLUEMOON_NO_EXTRAS) {
     if ($env:BLUEMOON_SMALL_SPEECH) {

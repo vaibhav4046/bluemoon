@@ -12,6 +12,44 @@ use bluemoon_core::Mode;
 use bluemoon_input::plan::{Held, InputOp};
 use bluemoon_uia::tree::{snap_to_element, UiaAction, UiaElement};
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Sliding 1-second action rate limiter to stop runaway bursts in Drive/Background.
+pub struct ActionRateLimiter {
+    limit_per_sec: u32,
+    timestamps: VecDeque<Instant>,
+}
+
+impl ActionRateLimiter {
+    pub fn new(limit_per_sec: u32) -> Self {
+        Self {
+            limit_per_sec: limit_per_sec.max(1),
+            timestamps: VecDeque::new(),
+        }
+    }
+
+    pub fn set_limit(&mut self, limit_per_sec: u32) {
+        self.limit_per_sec = limit_per_sec.max(1);
+    }
+
+    /// Record an action attempt if within the 1-second budget.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        let window = Duration::from_secs(1);
+        while let Some(&front) = self.timestamps.front() {
+            if now.duration_since(front) >= window {
+                self.timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.timestamps.len() as u32 >= self.limit_per_sec {
+            return false;
+        }
+        self.timestamps.push_back(now);
+        true
+    }
+}
 
 /// The result of one command.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -53,10 +91,12 @@ pub struct Executor {
     pub backend: Option<bluemoon_input::backend::DriveBackend>,
     #[cfg(windows)]
     pub uia: Option<bluemoon_uia::engine::UiaEngine>,
+    rate_limiter: ActionRateLimiter,
 }
 
 impl Executor {
     pub fn new(mode: Mode) -> Self {
+        let default_cap = if mode == Mode::Background { 10 } else { 5 };
         Self {
             mode,
             hwnd: None,
@@ -71,7 +111,16 @@ impl Executor {
             },
             #[cfg(windows)]
             uia: None,
+            rate_limiter: ActionRateLimiter::new(default_cap),
         }
+    }
+
+    /// Configure the per-second cap for Drive/Background actions.
+    pub fn with_max_actions_per_second(mut self, max_per_sec: u32) -> Self {
+        if max_per_sec > 0 {
+            self.rate_limiter.set_limit(max_per_sec);
+        }
+        self
     }
 
     /// Change the mode. Drive mode needs the input backend.
@@ -114,8 +163,22 @@ impl Executor {
         match self.mode {
             Mode::DryRun => self.plan_only(cmd),
             Mode::Guide => self.guide(cmd),
-            Mode::Background => self.background(cmd),
-            Mode::Drive => self.drive(cmd),
+            Mode::Background => {
+                if !self.rate_limiter.allow(Instant::now()) {
+                    return ExecOutcome::Refused {
+                        reason: "Action rate limit reached. Wait one second.".into(),
+                    };
+                }
+                self.background(cmd)
+            }
+            Mode::Drive => {
+                if !self.rate_limiter.allow(Instant::now()) {
+                    return ExecOutcome::Refused {
+                        reason: "Action rate limit reached. Wait one second.".into(),
+                    };
+                }
+                self.drive(cmd)
+            }
         }
     }
 
@@ -701,6 +764,16 @@ pub fn button(s: &str) -> MouseButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limiter_caps_bursts_and_recovers_after_one_second() {
+        let mut lim = ActionRateLimiter::new(2);
+        let t0 = Instant::now();
+        assert!(lim.allow(t0));
+        assert!(lim.allow(t0 + Duration::from_millis(100)));
+        assert!(!lim.allow(t0 + Duration::from_millis(200)));
+        assert!(lim.allow(t0 + Duration::from_millis(1050)));
+    }
 
     #[cfg(windows)]
     #[test]
