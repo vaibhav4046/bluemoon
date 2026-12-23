@@ -86,6 +86,14 @@ impl Executor {
     }
 
     /// Start the UIA engine if the platform allows it.
+    /// Background mode acts through UI Automation.
+    pub fn add_uia(&mut self) {
+        #[cfg(windows)]
+        if self.uia.is_none() {
+            self.uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
+        }
+    }
+
     pub fn with_uia(mut self) -> Self {
         #[cfg(windows)]
         {
@@ -558,6 +566,14 @@ fn shell_open(target: &str) -> Result<(), String> {
 /// standard browser.
 #[cfg(windows)]
 fn browser_in_front() -> Option<String> {
+    let front = bluemoon_core::winlist::foreground()?;
+    is_browser(&front.exe)
+        .then(|| bluemoon_core::winlist::exe_path(front.pid))
+        .flatten()
+}
+
+/// True for the program of a web browser.
+pub fn is_browser(exe: &str) -> bool {
     const BROWSERS: &[&str] = &[
         "chrome.exe",
         "msedge.exe",
@@ -566,11 +582,7 @@ fn browser_in_front() -> Option<String> {
         "opera.exe",
         "vivaldi.exe",
     ];
-    let front = bluemoon_core::winlist::foreground()?;
-    BROWSERS
-        .contains(&front.exe.as_str())
-        .then(|| bluemoon_core::winlist::exe_path(front.pid))
-        .flatten()
+    BROWSERS.contains(&exe)
 }
 
 #[cfg(windows)]

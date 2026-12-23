@@ -8,8 +8,6 @@ use std::time::{Duration, Instant};
 
 use bluemoon_input::monitor::{HookState, UserMonitor, UserSignal};
 
-/// A bump of the table moves the pointer less than this.
-const DEADZONE_PX: i32 = 40;
 /// Time between two looks. A person does not notice it.
 const LOOK: Duration = Duration::from_millis(15);
 
@@ -57,8 +55,9 @@ pub struct Guard {
 
 impl Guard {
     /// Set `stop` when the user stops the task or takes over.
-    pub fn watch(stop: Arc<AtomicBool>, stops_on_input: bool) -> Self {
-        let state = shared_state();
+    /// `tolerance` is how far the pointer can drift with no effect.
+    pub fn watch(stop: Arc<AtomicBool>, stops_on_input: bool, tolerance: i32) -> Self {
+        let state = shared_state(tolerance);
         state.reset();
         let done = Arc::new(AtomicBool::new(false));
         let why = Arc::new(Mutex::new(None));
@@ -104,10 +103,10 @@ impl Drop for Guard {
 }
 
 /// The hooks write in one place for the whole program.
-fn shared_state() -> Arc<HookState> {
+fn shared_state(tolerance: i32) -> Arc<HookState> {
     static STATE: std::sync::OnceLock<Arc<HookState>> = std::sync::OnceLock::new();
     STATE
-        .get_or_init(|| Arc::new(HookState::new(DEADZONE_PX)))
+        .get_or_init(|| Arc::new(HookState::new(tolerance)))
         .clone()
 }
 
@@ -127,11 +126,11 @@ mod tests {
     fn a_signal_sets_the_stop_flag_quickly() {
         // First: a click on the answer of a dialog is not a takeover.
         let stop = Arc::new(AtomicBool::new(false));
-        let guard = Guard::watch(stop.clone(), true);
+        let guard = Guard::watch(stop.clone(), true, 40);
         std::thread::sleep(Duration::from_millis(300));
         if guard.why().is_none() {
             while_asking(|| {
-                shared_state().on_user_click();
+                shared_state(40).on_user_click();
                 std::thread::sleep(Duration::from_millis(100));
             });
             assert!(!stop.load(Ordering::SeqCst));
@@ -141,10 +140,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
 
         let stop = Arc::new(AtomicBool::new(false));
-        let guard = Guard::watch(stop.clone(), true);
+        let guard = Guard::watch(stop.clone(), true, 40);
         std::thread::sleep(Duration::from_millis(300));
         assert!(!stop.load(Ordering::SeqCst) || guard.why().is_some());
-        shared_state().on_user_key();
+        shared_state(40).on_user_key();
         std::thread::sleep(Duration::from_millis(100));
         assert!(stop.load(Ordering::SeqCst));
         assert!(guard.why().is_some());

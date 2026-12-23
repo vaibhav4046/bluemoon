@@ -1441,7 +1441,25 @@ async fn api_mode(
 }
 
 /// Live updates over WebSocket: the status snapshot every 2 s.
-async fn ws(ws: WebSocketUpgrade, State(s): State<Arc<DashboardState>>) -> Response {
+/// A browser names the page that opens a socket. Any website can try, so only
+/// this page is permitted. Programs on this PC send no name.
+fn is_own_page(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let from = origin.to_str().ok().and_then(|o| o.split_once("://"));
+    matches!((from, host), (Some((_, from)), Some(host)) if from == host)
+}
+
+async fn ws(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(s): State<Arc<DashboardState>>,
+) -> Response {
+    if !is_own_page(&headers) {
+        return (StatusCode::FORBIDDEN, "Open this page from Blue Moon.").into_response();
+    }
     ws.on_upgrade(move |socket| ws_loop(socket, s))
 }
 
@@ -1850,6 +1868,23 @@ mod tests {
             let answer = router(state(dir.path())).oneshot(request).await.unwrap();
             assert_eq!(answer.status(), status, "{host}");
         }
+    }
+
+    #[test]
+    fn another_website_gets_no_events() {
+        let with = |origin: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, "127.0.0.1:8765".parse().unwrap());
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+            is_own_page(&headers)
+        };
+        assert!(with(None));
+        assert!(with(Some("http://127.0.0.1:8765")));
+        assert!(!with(Some("https://evil.example")));
+        assert!(!with(Some("http://localhost:3000")));
+        assert!(!with(Some("null")));
     }
 
     #[tokio::test]

@@ -105,10 +105,17 @@ pub fn prune(raw: Vec<RawElement>, max: usize) -> Vec<UiaElement> {
         .into_iter()
         .filter(|e| !e.offscreen && !e.rect.is_empty() && is_actionable(&e.role))
         .collect();
-    kept.sort_by_key(|e| (e.rect.y, e.rect.x));
-    let cap = max.min(MAX_ELEMENTS);
-    kept.truncate(cap);
+    keep_top(&mut kept, max, |e| e);
     number(kept)
+}
+
+/// Sorts in reading order and cuts at `max`. A password field always stays,
+/// because the picture mask needs its place.
+pub fn keep_top<T>(items: &mut Vec<T>, max: usize, element: impl Fn(&T) -> &RawElement) {
+    let place = |t: &T| (element(t).rect.y, element(t).rect.x);
+    items.sort_by_key(|t| (!element(t).is_password, place(t)));
+    items.truncate(max.min(MAX_ELEMENTS));
+    items.sort_by_key(place);
 }
 
 /// The text a planner reads for one element:
@@ -297,6 +304,19 @@ mod tests {
             .map(|i| raw("Button", &format!("B{i}"), i, i))
             .collect();
         assert_eq!(prune(many, MAX_ELEMENTS).len(), MAX_ELEMENTS);
+    }
+
+    #[test]
+    fn a_password_field_below_the_cap_stays() {
+        let mut many: Vec<RawElement> = (0..300)
+            .map(|i| raw("Button", &format!("B{i}"), i, i))
+            .collect();
+        let mut pw = raw("Edit", "Password", 0, 900);
+        pw.is_password = true;
+        many.push(pw);
+        let table = prune(many, MAX_ELEMENTS);
+        assert_eq!(table.len(), MAX_ELEMENTS);
+        assert_eq!(table[MAX_ELEMENTS - 1].name, "Password");
     }
 
     #[test]

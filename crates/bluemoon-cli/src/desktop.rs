@@ -23,6 +23,8 @@ pub struct LocalDesktop {
     planner: Mutex<String>,
     mode: Mutex<Mode>,
     executor: Mutex<Executor>,
+    /// Where the last picture of `observe` is on the screen, and its scale.
+    seen: Mutex<(f64, f64, f64)>,
     uia: Mutex<Option<Arc<bluemoon_uia::UiaEngine>>>,
     tasks: Arc<Mutex<HashMap<u64, TaskState>>>,
     stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
@@ -53,6 +55,7 @@ impl LocalDesktop {
             planner: Mutex::new(planner),
             mode: Mutex::new(mode),
             executor: Mutex::new(Executor::new(mode)),
+            seen: Mutex::new((0.0, 0.0, 1.0)),
             uia: Mutex::new(None),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             stops: Mutex::new(HashMap::new()),
@@ -135,6 +138,28 @@ impl LocalDesktop {
 }
 
 /// Write the end of a task for the chat, the dashboard and the voice loop.
+/// Black out password fields. `None` when that is not possible: no picture is
+/// better than a picture with a password.
+fn hide_secrets(
+    picture: String,
+    table: &[bluemoon_uia::UiaElement],
+    (origin, scale): ((f64, f64), f64),
+) -> Option<String> {
+    use base64::Engine as _;
+    let secrets: Vec<_> = table
+        .iter()
+        .filter(|e| e.is_password)
+        .map(|e| bluemoon_core::frame::in_picture(e.rect, origin, scale))
+        .collect();
+    if secrets.is_empty() {
+        return Some(picture);
+    }
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let jpeg = base64.decode(picture).ok()?;
+    let masked = bluemoon_core::frame::mask_jpeg(&jpeg, &secrets, 75).ok()?;
+    Some(base64.encode(masked))
+}
+
 /// Can a model see the screen now? The user hides applications, and says yes to
 /// each service one time.
 #[cfg(windows)]
@@ -231,6 +256,55 @@ impl LocalDesktop {
     }
 }
 
+impl LocalDesktop {
+    /// Each command goes through the safety gate, then runs.
+    fn run_commands(
+        &self,
+        lines: &[String],
+        commands: Vec<bluemoon_core::dsl::Command>,
+    ) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        let mode = *self.mode.lock();
+        let ctx = GateContext {
+            platform: "windows".into(),
+            mode,
+            foreground: None,
+        };
+        let gate = self.gate();
+        let scorer: Arc<dyn RiskScorer> = Arc::new(HeuristicScorer);
+        if mode == Mode::Background {
+            self.executor.lock().add_uia();
+        }
+        for (line, cmd) in lines.iter().zip(commands) {
+            // Synchronous by design: Tier-1 rules plus the offline heuristic
+            // risk judge. The MCP bridge never blocks on a network model.
+            let verdict = gate
+                .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
+                .verdict;
+            let known = self.executor.lock().elements.clone();
+            let verdict = match (verdict, crate::risk::of(&cmd, mode, &known, None)) {
+                (Verdict::Allow, Some(reason)) => Verdict::Confirm { reason },
+                (verdict, _) => verdict,
+            };
+            match verdict {
+                Verdict::Allow => {
+                    let outcome = self.executor.lock().execute(&cmd);
+                    out.push(format!("{line} -> {}", outcome.summary()));
+                }
+                Verdict::Confirm { reason } => {
+                    out.push(format!(
+                        "{line} -> needs the user's confirmation ({reason}); denied (no UI here)"
+                    ));
+                }
+                Verdict::Block { reason } => {
+                    out.push(format!("{line} -> blocked ({reason})"));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl DesktopControl for LocalDesktop {
     fn dictation(&self) -> String {
         match self.dictation.lock().0.as_str() {
@@ -286,6 +360,8 @@ impl DesktopControl for LocalDesktop {
         let mut jpeg_b64 = None;
         let mut width = None;
         let mut height = None;
+        // Where the picture is on the screen, and how much smaller it is.
+        let mut place = ((0.0, 0.0), 1.0);
         #[cfg(windows)]
         {
             let opts = bluemoon_capture::CaptureOptions {
@@ -300,16 +376,27 @@ impl DesktopControl for LocalDesktop {
                 jpeg_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg));
                 width = Some(f.raw.width);
                 height = Some(f.raw.height);
+                place = ((f64::from(f.region.x), f64::from(f.region.y)), f.scale);
             }
         }
         let mut elements = Vec::new();
+        let mut table_now = Vec::new();
         // The picture hides these applications. Their text stays private too.
         let front = bluemoon_core::winlist::foreground()
             .filter(|w| !crate::consent::is_hidden(&w.exe, &self.cfg.capture.exclude_apps));
         if let (Some(fg), Some(uia)) = (front, self.uia()) {
             if let Ok(table) = uia.tree(fg.hwnd, 150) {
                 elements = table.iter().map(bluemoon_uia::tree::describe).collect();
+                // "#N" and the safety check of `act` need these.
+                let mut executor = self.executor.lock();
+                executor.elements.clone_from(&table);
+                executor.hwnd = Some(fg.hwnd);
+                table_now = table;
             }
+        }
+        *self.seen.lock() = (place.0 .0, place.0 .1, place.1);
+        if let Some(picture) = jpeg_b64.take() {
+            jpeg_b64 = hide_secrets(picture, &table_now, place);
         }
         Ok(Observation {
             jpeg_b64,
@@ -362,9 +449,17 @@ impl DesktopControl for LocalDesktop {
                 let mut out = Vec::new();
                 for line in &lines {
                     if let Ok(cmd) = parse_command(line) {
-                        let verdict = gate
+                        let mut verdict = gate
                             .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
                             .verdict;
+                        // With the island, these are the words of the user.
+                        // Without it, an MCP client sent them.
+                        #[cfg(windows)]
+                        if verdict == Verdict::Allow && self.overlay.lock().is_none() {
+                            if let Some(reason) = crate::risk::of(&cmd, mode, &ex.elements, None) {
+                                verdict = Verdict::Confirm { reason };
+                            }
+                        }
                         match verdict {
                             Verdict::Allow => {
                                 #[cfg(windows)]
@@ -452,9 +547,17 @@ impl DesktopControl for LocalDesktop {
                 finish_task(&tasks, &chat, &events, id, "stopped", why);
                 return;
             }
+            // The stop button of the island stops this task.
+            #[cfg(windows)]
+            if let Some(ov) = &overlay {
+                ov.set_stop_flag(stop.clone());
+            }
             // Esc two times, or the user's own mouse and keyboard, stop the task.
             let acts = matches!(mode, Mode::Drive | Mode::Background);
-            let guard = acts.then(|| crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive));
+            let guard = acts.then(|| {
+                let tolerance = cfg.safety.pointer_tolerance_px;
+                crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
+            });
             // First through the real controls: quick, and each step is checked.
             #[cfg(windows)]
             if use_hands {
@@ -526,7 +629,12 @@ impl DesktopControl for LocalDesktop {
                     Ok(session) => {
                         let uia = bluemoon_uia::UiaEngine::spawn().ok();
                         let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                        Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
+                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                        Box::new(if mode == Mode::Drive && only_app.is_none() {
+                            frames.follow_front(cfg.capture.exclude_apps.clone())
+                        } else {
+                            frames
+                        })
                     }
                     Err(_) => Box::new(crate::brain::NoFrames),
                 }
@@ -649,44 +757,23 @@ impl DesktopControl for LocalDesktop {
         Ok(self.tasks.lock().values().cloned().collect())
     }
 
-    fn act(&self, lines: &[String]) -> Result<Vec<String>, String> {
-        let mut out = Vec::new();
-        let mode = *self.mode.lock();
-        let ctx = GateContext {
-            platform: "windows".into(),
-            mode,
-            foreground: None,
-        };
-        let gate = self.gate();
-        let scorer: Arc<dyn RiskScorer> = Arc::new(HeuristicScorer);
+    fn act_on_picture(&self, lines: &[String]) -> Result<Vec<String>, String> {
+        let place = *self.seen.lock();
+        let mut scaled = Vec::with_capacity(lines.len());
         for line in lines {
             let cmd = parse_command(line).map_err(|e| format!("{line:?}: {e}"))?;
-            // Synchronous by design: Tier-1 rules plus the offline heuristic
-            // risk judge. The MCP bridge never blocks on a network model.
-            let verdict = gate
-                .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
-                .verdict;
-            let known = self.executor.lock().elements.clone();
-            let verdict = match (verdict, crate::risk::of(&cmd, mode, &known)) {
-                (Verdict::Allow, Some(reason)) => Verdict::Confirm { reason },
-                (verdict, _) => verdict,
-            };
-            match verdict {
-                Verdict::Allow => {
-                    let outcome = self.executor.lock().execute(&cmd);
-                    out.push(format!("{line} -> {}", outcome.summary()));
-                }
-                Verdict::Confirm { reason } => {
-                    out.push(format!(
-                        "{line} -> needs the user's confirmation ({reason}); denied (no UI here)"
-                    ));
-                }
-                Verdict::Block { reason } => {
-                    out.push(format!("{line} -> blocked ({reason})"));
-                }
-            }
+            scaled.push(crate::brain::scale_command_to_desktop(cmd, place));
         }
-        Ok(out)
+        self.run_commands(lines, scaled)
+    }
+
+    fn act(&self, lines: &[String]) -> Result<Vec<String>, String> {
+        // Read all lines first: a bad line 2 must not leave line 1 done.
+        let commands = lines
+            .iter()
+            .map(|line| parse_command(line).map_err(|e| format!("{line:?}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.run_commands(lines, commands)
     }
 
     fn stop(&self) -> Result<(), String> {
@@ -869,7 +956,12 @@ impl DesktopControl for LocalDesktop {
                                 Ok(session) => {
                                     let uia = bluemoon_uia::UiaEngine::spawn().ok();
                                     let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                                    Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
+                                    let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                                    Box::new(if mode == Mode::Drive && only_app.is_none() {
+                                        frames.follow_front(cfg.capture.exclude_apps.clone())
+                                    } else {
+                                        frames
+                                    })
                                 }
                                 Err(_) => Box::new(crate::brain::NoFrames),
                             }
@@ -984,7 +1076,12 @@ impl DesktopControl for LocalDesktop {
                     Ok(session) => {
                         let uia = bluemoon_uia::UiaEngine::spawn().ok();
                         let hwnd = target_win.as_ref().map(|w| w.hwnd);
-                        Box::new(crate::brain::LiveFrames::new(session, uia, hwnd))
+                        let frames = crate::brain::LiveFrames::new(session, uia, hwnd);
+                        Box::new(if mode == Mode::Drive && only_app.is_none() {
+                            frames.follow_front(cfg.capture.exclude_apps.clone())
+                        } else {
+                            frames
+                        })
                     }
                     Err(_) => Box::new(crate::brain::NoFrames),
                 }
@@ -1116,6 +1213,14 @@ impl DesktopControl for LocalDesktop {
     }
 
     fn decide(&self, questions: &[DecisionQuestion]) -> Result<Vec<DecisionAnswer>, String> {
+        let is_guess =
+            |q: &DecisionQuestion| !matches!(q.kind.as_deref(), Some("choice" | "score"));
+        if questions.iter().any(is_guess) {
+            return Err(
+                "I cannot answer a yes or no question here. Use bluemoon_observe and judge it."
+                    .into(),
+            );
+        }
         Ok(questions
             .iter()
             .map(|q| {

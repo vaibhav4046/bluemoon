@@ -11,12 +11,16 @@ Repository: https://github.com/vaibhav4046/bluemoon
 - Live dictation: words appear while you speak. The sentence is corrected when you stop.
 - Text cursor and editing: "go left three words", "select line", "undo that".
 - Click by name or by number.
+- Start with Windows by voice. It is off at the start.
+- "Check for updates" asks GitHub for the newest version number. It downloads nothing.
 - A screen agent for long tasks.
 - Models: Claude Code sign-in (`claude-code:<model>`), local servers, or API keys.
 - An MCP server, so that other AI applications can control Blue Moon.
 
 ## Safety
 - "Confirm" is necessary before it closes a window or clicks Send or Delete.
+- It asks before it opens a web address that you did not say.
+- Password fields are black in each screen picture that a model gets.
 - Sound that the PC plays cannot give hands-free commands.
 - A rule gate examines each agent command. It does not examine dictation.
 - Press Esc two times to stop all tasks.

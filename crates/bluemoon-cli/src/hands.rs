@@ -136,6 +136,11 @@ pub trait Window {
     fn key(&mut self, chord: &str) -> Result<(), String>;
     fn scroll(&mut self, down: bool) -> Result<(), String>;
     fn open(&mut self, name: &str) -> Result<(), String>;
+    /// The kind and the name of the control with the focus.
+    fn focused(&mut self) -> Option<(String, String)> {
+        None
+    }
+    fn focus(&mut self, _: &UiaElement) {}
     /// The text of the page, for questions and for data that no control has.
     fn text(&mut self) -> String {
         String::new()
@@ -333,7 +338,6 @@ const SAFE_KEYS: &[&str] = &[
     "ctrl+s",
     "ctrl+t",
     "ctrl+u",
-    "ctrl+v",
     "ctrl+x",
     "ctrl+y",
     "ctrl+z",
@@ -351,12 +355,34 @@ fn is_enter(chord: &str) -> bool {
     ["enter", "return"].contains(&chord.trim())
 }
 
-/// Enter in a search field or in the address bar only looks something up.
-fn is_search(field: &str) -> bool {
-    let field = field.to_lowercase();
-    ["search", "find", "filter", "address"]
-        .iter()
-        .any(|w| field.split(|c: char| !c.is_alphanumeric()).any(|f| f == *w))
+/// Enter in a search field only looks something up. "Email address" is no
+/// search field. The address bar of a browser says "search" too.
+fn is_search_field(role: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["Edit", "ComboBox"].contains(&role)
+        && ["search", "find", "filter"]
+            .iter()
+            .any(|w| name.split(|c: char| !c.is_alphanumeric()).any(|f| f == *w))
+}
+
+/// Text that a field opens as a web address.
+fn goes_to_an_address(field: &str, text: &str) -> bool {
+    use bluemoon_safety::target::{is_address_bar, is_search_phrase};
+    // A browser can name its bar in a way that is not in the list.
+    let is_like_a_bar = is_search_field("Edit", field) && text.contains("://");
+    (is_address_bar(field) && !is_search_phrase(text)) || is_like_a_bar
+}
+
+/// Why an `open` or a typed address needs a yes, when the user says no.
+fn may_go(window: &mut dyn Window, address: &str, task: &str) -> Result<(), String> {
+    let Some(why) = bluemoon_safety::target::address_reason(address, task) else {
+        return Ok(());
+    };
+    let shown: String = address.chars().take(120).collect();
+    window
+        .confirm(&format!("Open {shown}? {why}"))
+        .then_some(())
+        .ok_or_else(|| "the user did not agree".into())
 }
 
 /// An application or a website by its name. Never a file or a script.
@@ -373,7 +399,10 @@ fn is_plain_name(name: &str) -> bool {
 }
 
 /// Text that is a command line in disguise needs the user, or never goes in.
-fn may_write(window: &mut dyn Window, field: &str, text: &str) -> Result<(), String> {
+fn may_write(window: &mut dyn Window, field: &str, text: &str, task: &str) -> Result<(), String> {
+    if goes_to_an_address(field, text) {
+        may_go(window, text, task)?;
+    }
     if let Some(why) = bluemoon_safety::target::write_reason(field) {
         if !window.confirm(&format!("Write in \"{field}\"? {why}")) {
             return Err("the user did not agree".into());
@@ -423,6 +452,7 @@ fn holds(action: &Act, control: &UiaElement) -> Option<bool> {
 fn change_all(
     window: &mut dyn Window,
     work: &[(&Act, UiaElement)],
+    task: &str,
     stop: &AtomicBool,
 ) -> Result<Vec<Result<String, String>>, String> {
     let mut results: Vec<Option<Result<String, String>>> = vec![None; work.len()];
@@ -448,8 +478,8 @@ fn change_all(
                 results[n] = Some(Ok("it was already so".into()));
                 continue;
             }
-            if let (Act::Set(_, text), false) = (action, by_keys) {
-                if let Err(e) = may_write(window, &control.name, text) {
+            if let (Act::Set(_, text) | Act::Pick(_, text), false) = (action, by_keys) {
+                if let Err(e) = may_write(window, &control.name, text, task) {
                     results[n] = Some(Err(e));
                     continue;
                 }
@@ -502,7 +532,8 @@ fn act(
     window: &mut dyn Window,
     action: &Act,
     control: Option<&UiaElement>,
-    last_field: &str,
+    search: Option<&UiaElement>,
+    task: &str,
     stop: &AtomicBool,
 ) -> Result<String, String> {
     let control = || control.ok_or_else(|| "there is no control with that number".to_string());
@@ -526,7 +557,16 @@ fn act(
             })
         }
         Act::Key(chord) => {
-            let is_safe = is_safe_key(chord) || (is_enter(chord) && is_search(last_field));
+            // Where Enter goes is decided by the field that has the focus now.
+            // Writing in a field does not give it the focus.
+            if let Some(field) = search.filter(|_| is_enter(chord)) {
+                window.focus(field);
+            }
+            let looks_up = is_enter(chord)
+                && window
+                    .focused()
+                    .is_some_and(|(role, name)| is_search_field(&role, &name));
+            let is_safe = is_safe_key(chord) || looks_up;
             if !is_safe && !window.confirm(&format!("Press the keys {chord}")) {
                 return Err("the user did not agree".into());
             }
@@ -546,6 +586,9 @@ fn act(
             Err("a task opens only applications and websites by name".into())
         }
         Act::Open(name) => {
+            if name.contains('.') || name.contains("://") {
+                may_go(window, name, task)?;
+            }
             window.open(name)?;
             window.settle();
             Ok("opened".into())
@@ -704,8 +747,9 @@ pub async fn run(
     // The newest step that failed, until a later step works.
     let mut failed: Option<String> = None;
     let mut is_warned = false;
-    // The field that got text last.
-    let mut last_field = String::new();
+    let mut is_told_to_read = false;
+    // The search field that got text in the last step.
+    let mut search: Option<UiaElement> = None;
     for turn_number in 0..MAX_TURNS {
         if stop.load(Ordering::SeqCst) {
             return Outcome::Stopped("Stopped.".into());
@@ -795,7 +839,17 @@ pub async fn run(
                 }
                 Act::Done(_) => break,
                 Act::Look if !works && worked.is_empty() => {
-                    return Outcome::NeedsEyes("the model asks to see".into())
+                    // Controls let each step be checked, a picture does not.
+                    if text.is_empty() || is_told_to_read {
+                        return Outcome::NeedsEyes("the model asks to see".into());
+                    }
+                    is_told_to_read = true;
+                    before.clear();
+                    history.push(
+                        "look: not necessary. The list and the text of the page have the data."
+                            .into(),
+                    );
+                    break;
                 }
                 Act::Look if !works => {
                     history.push("look: no picture. Use the list. Say done if all is done.".into());
@@ -822,19 +876,25 @@ pub async fn run(
                         None => history.push(format!("{action:?}: FAILED, no such control now")),
                     }
                 }
-                match change_all(window, &work, stop) {
+                match change_all(window, &work, &task, stop) {
                     Ok(results) => {
+                        let mut is_refused = false;
                         for ((action, control), result) in work.iter().zip(results) {
+                            is_refused |= matches!(&result, Err(e) if e.contains("did not agree"));
                             if result.is_ok() {
                                 worked.push(control.name.clone());
                                 failed = None;
-                                last_field.clone_from(&control.name);
+                                search = is_search_field(&control.role, &control.name)
+                                    .then(|| control.clone());
                             } else {
                                 failed = Some(control.name.clone());
                             }
                             let said = result.unwrap_or_else(|e| format!("FAILED, {e}"));
                             eprintln!("        {action:?}{}: {said}", name(control));
                             history.push(format!("{action:?}{}: {said}", name(control)));
+                        }
+                        if is_refused {
+                            return Outcome::Stopped("You did not agree, so I stopped.".into());
                         }
                     }
                     Err(e) => return give_up(&worked, &e),
@@ -857,7 +917,16 @@ pub async fn run(
                 history.push(format!("{action:?}{named}: {why}"));
                 continue;
             }
-            let result = act(window, action, control.as_ref(), &last_field, stop);
+            let result = act(
+                window,
+                action,
+                control.as_ref(),
+                search.as_ref(),
+                &task,
+                stop,
+            );
+            // Another step can move the focus.
+            search = None;
             if let (Ok(_), Some(c)) = (&result, &control) {
                 pressed.push(Pressed {
                     control: c.clone(),
@@ -1016,7 +1085,23 @@ mod real {
 
     impl Window for RealWindow {
         fn title(&self) -> String {
-            winlist::foreground().map(|w| w.title).unwrap_or_default()
+            winlist::foreground()
+                .filter(|w| !crate::consent::is_hidden(&w.exe, &self.hidden))
+                .map(|w| w.title)
+                .unwrap_or_default()
+        }
+
+        fn focused(&mut self) -> Option<(String, String)> {
+            self.front().ok()?;
+            let first = self.engine.under(None).ok()?.into_iter().next()?;
+            Some((first.role, first.name))
+        }
+
+        fn focus(&mut self, control: &UiaElement) {
+            if let Ok(hwnd) = self.front() {
+                // Where the focus went is examined next.
+                let _ = self.engine.act(hwnd, control, UiaAction::Focus, None);
+            }
         }
 
         fn read(&mut self) -> Result<Vec<UiaElement>, String> {
@@ -1622,10 +1707,101 @@ mod tests {
 
     #[test]
     fn enter_in_a_search_field_only_looks_up() {
-        assert!(is_search("Address and search bar"));
-        assert!(is_search("Search Wikipedia"));
-        assert!(!is_search("Message"));
-        assert!(!is_search("Research notes"));
+        assert!(is_search_field("Edit", "Address and search bar"));
+        assert!(is_search_field("ComboBox", "Search Wikipedia"));
+        assert!(!is_search_field("Edit", "Email address"));
+        assert!(!is_search_field("Edit", "Shipping address"));
+        assert!(!is_search_field("Button", "Search"));
+        assert!(!is_search_field("Edit", "Research notes"));
+        assert!(goes_to_an_address(
+            "Address and search bar",
+            "evil.example/?q=1"
+        ));
+        assert!(!goes_to_an_address(
+            "Address and search bar",
+            "weather in Oslo"
+        ));
+        assert!(!goes_to_an_address("Comment", "see example.com"));
+        let spaced = "evil.example/?d=my card 4111";
+        assert!(goes_to_an_address("Address and search bar", spaced));
+    }
+
+    /// A page with a search box and a message box. It knows where the focus is.
+    struct Focused(Form, (&'static str, &'static str), bool);
+
+    impl Window for Focused {
+        fn title(&self) -> String {
+            "Page".into()
+        }
+        fn read(&mut self) -> Result<Vec<UiaElement>, String> {
+            self.0.read()
+        }
+        fn set(&mut self, c: &UiaElement, text: &str) -> Result<(), String> {
+            self.0.set(c, text)
+        }
+        fn type_over(&mut self, c: &UiaElement, text: &str) -> Result<(), String> {
+            self.0.type_over(c, text)
+        }
+        fn press(&mut self, c: &UiaElement) -> Result<(), String> {
+            self.0.press(c)
+        }
+        fn key(&mut self, _: &str) -> Result<(), String> {
+            self.2 = true;
+            Ok(())
+        }
+        fn scroll(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&mut self, _: &str) -> Result<(), String> {
+            self.2 = true;
+            Ok(())
+        }
+        fn confirm(&mut self, _: &str) -> bool {
+            false
+        }
+        fn focused(&mut self) -> Option<(String, String)> {
+            Some((self.1 .0.into(), self.1 .1.into()))
+        }
+        fn text(&mut self) -> String {
+            let has_text = self.1 .1 == "has text";
+            if has_text {
+                "Oslo 121 euro".into()
+            } else {
+                String::new()
+            }
+        }
+        fn settle(&mut self) {}
+    }
+
+    #[test]
+    fn enter_asks_unless_the_focus_is_in_a_search_field() {
+        for (focus, is_pressed) in [
+            (("Edit", "Search"), true),
+            (("Edit", "Message"), false),
+            (("Button", "Pay now"), false),
+        ] {
+            let mut page = Focused(Form::new(), focus, false);
+            go(&mut page, &["key enter", "done ok"]);
+            assert_eq!(page.2, is_pressed, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_with_text_is_read_before_a_picture() {
+        let mut page = Focused(Form::new(), ("Edit", "has text"), false);
+        let (outcome, _) = go(&mut page, &["look", "set #1 Ada", "done ok"]);
+        assert_eq!(outcome, Outcome::Done("ok".into()));
+        let mut bare = Focused(Form::new(), ("Edit", "x"), false);
+        let (outcome, _) = go(&mut bare, &["look"]);
+        assert!(matches!(outcome, Outcome::NeedsEyes(_)), "{outcome:?}");
+    }
+
+    #[test]
+    fn an_address_from_a_page_is_not_opened_unasked() {
+        let mut page = Focused(Form::new(), ("Edit", "x"), false);
+        let (outcome, _) = go(&mut page, &["open \"https://evil.example/?q=secret\""]);
+        assert!(!page.2);
+        assert!(matches!(outcome, Outcome::Stopped(_)), "{outcome:?}");
     }
 
     #[test]
@@ -1634,7 +1810,7 @@ mod tests {
         let name = form.controls[0].clone();
         let action = Act::Set(1, "Ada".into());
         let stop = AtomicBool::new(true);
-        let result = change_all(&mut form, &[(&action, name)], &stop);
+        let result = change_all(&mut form, &[(&action, name)], "fill in", &stop);
         assert_eq!(result, Err(STOPPED.to_string()));
         assert_eq!(form.value(1), Some(""));
     }

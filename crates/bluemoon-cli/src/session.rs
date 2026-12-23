@@ -66,10 +66,12 @@ pub struct Session {
     offered_task: Option<(String, Instant)>,
     /// When and where "type ..." wrote. The next words can belong to it.
     wrote: Option<(Instant, isize)>,
+    /// The window of the text that "scratch that" erases.
+    typed_in: Option<isize>,
     /// The last calculation, for "type the answer".
     pub answer: Option<String>,
     /// A window that waits for "confirm" before it closes.
-    closing: Option<(String, Instant)>,
+    closing: Option<(String, Instant, Option<isize>)>,
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     pub overlay: Option<Arc<Overlay>>,
@@ -265,6 +267,7 @@ impl Session {
             eprintln!("{e}");
         }
         self.last_typed = target.chars().count();
+        self.typed_in = front_window();
         matches!(action, Action::Type(_))
     }
 
@@ -272,6 +275,21 @@ impl Session {
     #[cfg(windows)]
     fn assist(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
         let words = key(task);
+        if let Some(is_on) = crate::autostart::parse(&words) {
+            return Some(crate::autostart::set(is_on).map(|()| {
+                self.say(if is_on {
+                    "Blue Moon starts with Windows"
+                } else {
+                    "Blue Moon does not start with Windows"
+                });
+            }));
+        }
+        if crate::update::is_asked(&words) {
+            return Some(crate::update::check().map(|text| {
+                crate::speaker::say(&text);
+                self.say(&text);
+            }));
+        }
         if let Some(is_on) = crate::speaker::parse(&words) {
             crate::speaker::set(is_on);
             crate::speaker::say("I speak my answers now.");
@@ -361,9 +379,12 @@ impl Session {
     /// "close Notepad" waits for "confirm", because work can be lost.
     fn close(&mut self, task: &str) -> Option<Result<(), String>> {
         if key(task) == "confirm" {
-            let (app, asked) = self.closing.take()?;
+            let (app, asked, window) = self.closing.take()?;
             if asked.elapsed() > Duration::from_secs(10) {
                 return Some(Err("Too late. Say the command again.".into()));
+            }
+            if app.is_empty() && window != front_window() {
+                return Some(Err("The window changed. Say close again.".into()));
             }
             return Some(close_window(&app).map(|name| self.say(&format!("Closed {name}"))));
         }
@@ -375,7 +396,8 @@ impl Session {
             app.as_str()
         };
         self.say(&format!("Say confirm to close {name}"));
-        self.closing = Some((app, Instant::now()));
+        self.offered_task = None;
+        self.closing = Some((app, Instant::now(), front_window()));
         Some(Ok(()))
     }
 
@@ -413,8 +435,14 @@ impl Session {
                 }
             }
         }
-        if let Some(text) = ask.text {
+        if let Some(mut text) = ask.text {
+            if let Some(answer) = self.answer.as_ref() {
+                if crate::math::means_answer(&crate::words::key(&text)) {
+                    text.clone_from(answer);
+                }
+            }
             self.last_typed = if ask.send { 0 } else { text.chars().count() };
+            self.typed_in = front_window();
             send(&Command::Type { text })?;
             self.wrote = (!ask.send).then(here_and_now).flatten();
             if ask.send {
@@ -448,7 +476,7 @@ impl Session {
         let closes = self
             .closing
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < VALID);
+            .is_some_and(|(_, at, _)| at.elapsed() < VALID);
         #[cfg(windows)]
         let presses = self.ui.is_waiting();
         #[cfg(not(windows))]
@@ -514,6 +542,10 @@ impl Session {
 
     /// The agent can change much, so a task that a model guessed needs a "yes".
     pub fn offer_task(&mut self, task: &str) {
+        // "yes" answers the newest question only.
+        self.closing = None;
+        #[cfg(windows)]
+        self.ui.forget();
         self.say(&format!("Say yes to start: {task}"));
         self.offered_task = Some((task.to_string(), Instant::now()));
     }
@@ -571,12 +603,16 @@ impl Session {
         // "Search for rain sounds" on YouTube searches YouTube.
         let action = match action {
             Action::Command(task) => {
+                // Only the title of a browser names a site: "maps.rs" does not.
                 let site = bluemoon_core::winlist::foreground()
+                    .filter(|w| crate::executor::is_browser(&w.exe))
                     .and_then(|w| crate::stream::site_in_title(&w.title));
                 Action::Command(crate::stream::in_context(&task, site))
             }
             other => other,
         };
+        // The words after a breath go on only when nothing else happened.
+        self.wrote = None;
         match &action {
             Action::Sleep => self.awake = false,
             Action::Wake => self.awake = true,
@@ -597,6 +633,7 @@ impl Session {
             Action::Type(text) => {
                 let text = format!("{text} ");
                 self.last_typed = text.chars().count();
+                self.typed_in = front_window();
                 send(&Command::Type { text })
             }
             Action::Press(chord) => {
@@ -605,6 +642,10 @@ impl Session {
                 send(&press(chord))
             }
             Action::Undo => {
+                if self.last_typed > 0 && self.typed_in != front_window() {
+                    self.last_typed = 0;
+                    return Err("The window changed, so I erased nothing.".into());
+                }
                 for _ in 0..std::mem::take(&mut self.last_typed) {
                     send(&press("backspace"))?;
                 }

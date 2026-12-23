@@ -101,9 +101,25 @@ fn number(words: &[&str]) -> Option<(f64, usize)> {
     Some((total + part, used))
 }
 
+/// "6x7" and "6 x 7" mean times. The "x" in "six" is a letter.
+fn lone_x(text: &str) -> String {
+    let letters: Vec<char> = text.chars().collect();
+    let fits = |c: Option<&char>| c.is_none_or(|c| c.is_ascii_digit() || c.is_whitespace());
+    let mut out = String::new();
+    for (i, c) in letters.iter().enumerate() {
+        let before = i.checked_sub(1).and_then(|i| letters.get(i));
+        if *c == 'x' && fits(before) && fits(letters.get(i + 1)) {
+            out.push_str(" times ");
+        } else {
+            out.push(*c);
+        }
+    }
+    out
+}
+
 fn tokens(text: &str) -> Option<Vec<Token>> {
-    let spaced = text
-        .replace(['*', '×', 'x'], " times ")
+    let spaced = lone_x(text)
+        .replace(['*', '×'], " times ")
         .replace(['/', '÷'], " over ")
         .replace('+', " plus ")
         .replace('%', " percent ")
@@ -137,25 +153,32 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
     Some(out)
 }
 
-/// Times and over come before plus and minus.
+/// Times and over come before plus and minus. "200 plus 10 percent" adds a
+/// tenth of 200.
 fn value(tokens: &[Token]) -> Option<f64> {
     let mut items = tokens.iter().copied().peekable();
-    let mut take = || -> Option<(f64, Option<Token>)> {
+    // A number, what follows it, and whether it stands alone with "percent".
+    let mut take = || -> Option<(f64, Option<Token>, bool)> {
         let Token::Number(mut n) = items.next()? else {
             return None;
         };
+        let mut is_percent = false;
         loop {
             match items.next() {
                 Some(Token::Squared) => n *= n,
-                Some(Token::Percent) => n /= 100.0,
-                other => return Some((n, other)),
+                Some(Token::Percent) => {
+                    n /= 100.0;
+                    is_percent = true;
+                }
+                other => return Some((n, other, is_percent)),
             }
         }
     };
     let (mut sum, mut sign) = (0.0, 1.0);
-    let (mut product, mut then) = take()?;
+    // "50 percent plus 50 percent" adds two halves.
+    let (mut product, mut then, starts_with_percent) = take()?;
     while let Some(operator) = then {
-        let (n, next) = take()?;
+        let (n, next, is_percent) = take()?;
         match operator {
             Token::Times => product *= n,
             Token::Over if n == 0.0 => return None,
@@ -164,7 +187,9 @@ fn value(tokens: &[Token]) -> Option<f64> {
             Token::Plus | Token::Minus => {
                 sum += sign * product;
                 sign = if operator == Token::Plus { 1.0 } else { -1.0 };
-                product = n;
+                let ends = matches!(next, None | Some(Token::Plus | Token::Minus));
+                let of_sum = is_percent && ends && !starts_with_percent;
+                product = if of_sum { sum * n } else { n };
             }
             _ => return None,
         }
@@ -208,6 +233,17 @@ pub fn answer(spoken: &str) -> Option<String> {
         .map(show)
 }
 
+/// True for words that ask about numbers, also when there is no answer.
+pub fn is_question(spoken: &str) -> bool {
+    let said = spoken.trim().to_lowercase();
+    ASKS.iter().any(|a| said.starts_with(a))
+}
+
+/// The words for the last result inside "type ...".
+pub fn means_answer(words: &str) -> bool {
+    ["the answer", "the result", "that number"].contains(&words)
+}
+
 /// "type the answer" writes the last result.
 pub fn wants_answer(words: &str) -> bool {
     [
@@ -238,6 +274,12 @@ mod tests {
             ("what is 3 thousand times 4", "12,000"),
             ("10 minus 12", "-2"),
             ("10% of 50", "5"),
+            ("What is six times seven?", "42"),
+            ("6x7", "42"),
+            ("what is 200 plus 10 percent", "220"),
+            ("200 minus 10 percent", "180"),
+            ("50 times 10 percent", "5"),
+            ("what is 50 percent plus 50 percent", "1"),
         ] {
             assert_eq!(answer(said).as_deref(), Some(right), "{said}");
         }

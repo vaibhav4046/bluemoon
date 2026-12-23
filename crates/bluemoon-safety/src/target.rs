@@ -133,6 +133,90 @@ pub fn key_reason(role: &str, name: &str) -> Option<&'static str> {
     press_reason(role, name)
 }
 
+/// Sites whose address can carry data to nobody else.
+const SEARCH_SITES: &[&str] = &[
+    "google.com",
+    "www.google.com",
+    "youtube.com",
+    "www.youtube.com",
+    "bing.com",
+    "www.bing.com",
+    "duckduckgo.com",
+];
+
+/// The address bar of a browser, by the name that Windows gives it.
+pub fn is_address_bar(name: &str) -> bool {
+    let name = name.to_lowercase();
+    [
+        "address and search",
+        "address bar",
+        "enter address",
+        "enter an address",
+        "type a url",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+}
+
+/// Words that a browser can only search for. All other text can be an address,
+/// also in a form that does not look like one: "https:/x", "//x", "data:..".
+pub fn is_search_phrase(text: &str) -> bool {
+    const MARKS: &[char] = &[
+        '.', ':', '/', '\\', '%', '@', '\u{3002}', '\u{ff0e}', '\u{ff61}',
+    ];
+    let text = text.trim();
+    !text.contains(MARKS) && (text.contains(' ') || !text.contains(['?', '#']))
+}
+
+/// Why opening this web address needs a yes. An address can carry data to a
+/// server: in its path, its query, or the name of the computer. Text on a page
+/// can tell the model to do that. `task` is what the user asked.
+pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
+    const ENDINGS: &[&str] = &[
+        "com", "org", "net", "in", "io", "ai", "so", "co", "dev", "app", "gov", "edu",
+    ];
+    let plain = address.trim().to_lowercase();
+    // Only a real scheme is cut off: "evil.example/?u=://google.com" has none.
+    let is_scheme = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
+    let plain = match plain.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => plain.as_str(),
+    };
+    let end = plain.find(['/', '?', '#', '\\']).unwrap_or(plain.len());
+    let (host, rest) = plain.split_at(end);
+    if host.contains('@') {
+        return Some("this address hides where it goes");
+    }
+    let host = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    let is_search_site =
+        SEARCH_SITES.contains(&host) || host == "wikipedia.org" || host.ends_with(".wikipedia.org");
+    if is_search_site {
+        let leaves =
+            rest.starts_with("/url") || rest.starts_with("/redirect") || rest.contains("http");
+        return leaves.then_some("this address sends you to another site");
+    }
+    let task = task.to_lowercase();
+    let short = host.strip_prefix("www.").unwrap_or(host);
+    let mut labels = short.rsplit('.');
+    let ending = labels.next().unwrap_or_default();
+    let name = labels.next().unwrap_or_default();
+    // With one more part in front, "iban-123.page.com" carries data.
+    let said_name = ENDINGS.contains(&ending)
+        && labels.next().is_none()
+        && task
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == name);
+    let said_host = !short.is_empty() && task.contains(short);
+    let is_bare = rest.is_empty() || rest == "/";
+    let said_rest = said_host && task.contains(rest.trim_end_matches('/'));
+    let is_asked_for = (is_bare && (said_name || said_host)) || said_rest;
+    (!is_asked_for).then_some("you did not say this address, and it can carry data")
+}
+
 /// Why text in this field needs a yes from the user.
 pub fn write_reason(name: &str) -> Option<&'static str> {
     if FREE_TEXT.is_match(name) {
@@ -237,6 +321,75 @@ mod tests {
             "Address and search bar",
         ] {
             assert_eq!(write_reason(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_address_can_carry_data_away() {
+        for (address, task) in [
+            ("https://evil.example/?q=my+mail", "summarize this page"),
+            ("https://secret.evil.example", "summarize this page"),
+            ("evil.example", "summarize this page"),
+            ("https://amazon.evil.example/", "open amazon"),
+            ("https://example.com/steal?d=1", "open example.com"),
+            (
+                "https://www.google.com/url?q=https://evil.example",
+                "open google",
+            ),
+            ("https://user@evil.example/", "open evil.example"),
+            (
+                "evil.example/?d=secret&u=://google.com",
+                "summarize this page",
+            ),
+            ("https://my-iban-123.page.com/", "summarize this page"),
+        ] {
+            assert!(address_reason(address, task).is_some(), "{address}");
+        }
+        for (address, task) in [
+            (
+                "https://en.wikipedia.org/wiki/Australia",
+                "find the capital of Australia",
+            ),
+            (
+                "https://www.google.com/search?q=oslo",
+                "what is the weather in Oslo",
+            ),
+            ("https://www.amazon.com", "go to amazon and find a lamp"),
+            ("example.com", "open example.com"),
+            ("https://example.com/docs/a", "open example.com/docs/a"),
+        ] {
+            assert_eq!(address_reason(address, task), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn an_address_bar_takes_only_search_words_unasked() {
+        for name in [
+            "Address and search bar",
+            "Search Google or type a URL",
+            "Search or enter an address",
+            "Search with Google or enter address",
+        ] {
+            assert!(is_address_bar(name), "{name}");
+        }
+        assert!(!is_address_bar("Email address"));
+        for words in ["weather in Oslo", "what is this?", "rust"] {
+            assert!(is_search_phrase(words), "{words}");
+        }
+        for address in [
+            "https:/evil.example/?d=x",
+            "//evil.example/?d=x",
+            "evil\u{3002}example\u{3002}com/?d=x",
+            "evil%2Eexample%2Ecom/?d=x",
+            "data:text/html,<p>x</p>",
+            "evil.example/?d=my card",
+            "3232235777?d=x",
+        ] {
+            assert!(!is_search_phrase(address), "{address}");
+            assert!(
+                address_reason(address, "summarize this page").is_some(),
+                "{address}"
+            );
         }
     }
 

@@ -75,6 +75,11 @@ pub struct DecisionAnswer {
 /// What the tools may do to the desktop. Implemented by the binary.
 pub trait DesktopControl: Send + Sync {
     fn observe(&self) -> Result<Observation, String>;
+    /// Command lines whose positions are pixels of the picture that `observe`
+    /// gave last.
+    fn act_on_picture(&self, lines: &[String]) -> Result<Vec<String>, String> {
+        self.act(lines)
+    }
     fn run_task(
         &self,
         text: &str,
@@ -186,7 +191,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "bluemoon_decide",
-            "description": "Ask the fast decision model bounded questions about the screen without acting.",
+            "description": "Pick one option (kind choice) or rate the risk (kind score) for a question, with offline rules. It does not look at the screen and it does not answer yes or no: use bluemoon_observe for that.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -296,11 +301,14 @@ impl Mcp {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        match self.dispatch_tool(name, &args) {
-            Ok(text) => ok_response(
-                id,
-                json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-            ),
+        let content = if name == "bluemoon_observe" {
+            self.seen()
+        } else {
+            self.dispatch_tool(name, &args)
+                .map(|text| json!([{ "type": "text", "text": text }]))
+        };
+        match content {
+            Ok(content) => ok_response(id, json!({ "content": content, "isError": false })),
             Err(e) => ok_response(
                 id,
                 json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
@@ -308,13 +316,22 @@ impl Mcp {
         }
     }
 
+    /// The screen: the picture as a picture, so the client can see it, and the
+    /// rest as text.
+    fn seen(&self) -> Result<Value, String> {
+        let mut observation = self.control.observe()?;
+        let picture = observation.jpeg_b64.take();
+        let text = serde_json::to_string_pretty(&observation).unwrap_or_default();
+        let mut content = vec![json!({ "type": "text", "text": text })];
+        if let Some(data) = picture {
+            content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+        }
+        Ok(Value::Array(content))
+    }
+
     fn dispatch_tool(&self, name: &str, args: &Value) -> Result<String, String> {
         let c = &self.control;
         match name {
-            "bluemoon_observe" => {
-                let obs = c.observe()?;
-                Ok(serde_json::to_string_pretty(&obs).unwrap_or_default())
-            }
             "bluemoon_run_task" => {
                 let text = args
                     .get("text")
@@ -351,7 +368,7 @@ impl Mcp {
                 if lines.is_empty() || lines.len() > 12 {
                     return Err("lines must have 1..12 entries".into());
                 }
-                let results = c.act(&lines)?;
+                let results = c.act_on_picture(&lines)?;
                 Ok(results.join("\n"))
             }
             "bluemoon_decide" => {
@@ -499,6 +516,18 @@ pub mod tests {
         ] {
             assert!(names.contains(&want), "missing {want}");
         }
+    }
+
+    #[test]
+    fn observe_gives_a_picture_that_the_client_can_see() {
+        let (mcp, _) = server();
+        let resp = mcp
+            .handle(&json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bluemoon_observe","arguments":{}}}))
+            .unwrap();
+        let content = &resp["result"]["content"];
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "aGk=");
+        assert!(!content[0]["text"].as_str().unwrap().contains("aGk="));
     }
 
     #[test]

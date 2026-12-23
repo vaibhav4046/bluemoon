@@ -82,14 +82,8 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
     if verb == "ask" && is_one_of(rest.first(), &["it"]) {
         rest = &rest[1..];
     }
-    if is_one_of(
-        rest.first(),
-        if verb == "ask" {
-            &["to", "that"]
-        } else {
-            &["that"]
-        },
-    ) {
+    // "type that sounds good" types all three words.
+    if verb == "ask" && is_one_of(rest.first(), &["to", "that"]) {
         rest = &rest[1..];
     }
     let text = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
@@ -215,6 +209,17 @@ pub fn parse(spoken: &str) -> Option<Compose> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_keeps_the_word_that() {
+        is(
+            "type that sounds good",
+            None,
+            Some("that sounds good"),
+            false,
+            false,
+        );
+    }
 
     fn is(spoken: &str, app: Option<&str>, text: Option<&str>, send: bool, dictate: bool) {
         assert_eq!(

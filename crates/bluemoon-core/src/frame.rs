@@ -216,6 +216,52 @@ pub fn downscale_bgra(frame: &RawFrame, target_w: u32, target_h: u32) -> RawFram
     RawFrame::new(target_w, target_h, out)
 }
 
+/// A rectangle on the screen as a rectangle in a picture that starts at
+/// `origin` and has `scale` screen pixels for one picture pixel.
+pub fn in_picture(rect: crate::types::Rect, origin: (f64, f64), scale: f64) -> crate::types::Rect {
+    let scale = if scale.is_finite() && scale > 0.01 {
+        scale
+    } else {
+        1.0
+    };
+    let start = |v: i32, origin: f64| ((f64::from(v) - origin) / scale).floor() as i32;
+    let end = |v: i32, origin: f64| ((f64::from(v) - origin) / scale).ceil() as i32;
+    let (x, y) = (start(rect.x, origin.0), start(rect.y, origin.1));
+    crate::types::Rect::new(
+        x,
+        y,
+        end(rect.x + rect.width, origin.0) - x,
+        end(rect.y + rect.height, origin.1) - y,
+    )
+}
+
+/// Black out rectangles of a JPEG. Used for password fields: they can show the
+/// password, and no model needs it.
+pub fn mask_jpeg(
+    jpeg: &[u8],
+    rects: &[crate::types::Rect],
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg));
+    let pixels = decoder.decode().map_err(|e| format!("bad JPEG: {e}"))?;
+    let info = decoder.info().ok_or("JPEG has no header")?;
+    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+        return Err("unsupported JPEG pixel format".into());
+    }
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let bgra = pixels
+        .chunks_exact(3)
+        .flat_map(|p| [p[2], p[1], p[0], 255])
+        .collect();
+    let mut frame = RawFrame {
+        width,
+        height,
+        bgra,
+    };
+    mask_rects(&mut frame, rects);
+    encode_jpeg_bgra(width, height, &frame.bgra, quality)
+}
+
 /// Paint solid black over rectangles - the privacy mask for excluded apps.
 pub fn mask_rects(frame: &mut RawFrame, rects: &[crate::types::Rect]) {
     for r in rects {
@@ -235,6 +281,33 @@ pub fn mask_rects(frame: &mut RawFrame, rects: &[crate::types::Rect]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_place_follows_the_picture() {
+        let field = crate::types::Rect::new(900, 300, 150, 30);
+        // A screen of 1920 in a picture of 1280.
+        assert_eq!(
+            in_picture(field, (0.0, 0.0), 1.5),
+            crate::types::Rect::new(600, 200, 100, 20)
+        );
+        // A monitor to the left of the main one.
+        assert_eq!(
+            in_picture(field, (-1920.0, 0.0), 1.0),
+            crate::types::Rect::new(2820, 300, 150, 30)
+        );
+    }
+
+    #[test]
+    fn a_password_field_goes_black() {
+        let white = vec![255u8; 64 * 64 * 4];
+        let jpeg = encode_jpeg_bgra(64, 64, &white, 90).unwrap();
+        let hidden = mask_jpeg(&jpeg, &[crate::types::Rect::new(0, 0, 32, 64)], 90).unwrap();
+        let pixels = jpeg_decoder::Decoder::new(std::io::Cursor::new(hidden))
+            .decode()
+            .unwrap();
+        let at = |x: usize| pixels[(32 * 64 + x) * 3];
+        assert!(at(8) < 30 && at(56) > 225, "{} {}", at(8), at(56));
+    }
 
     fn solid(w: u32, h: u32, px: [u8; 4]) -> RawFrame {
         RawFrame::new(
