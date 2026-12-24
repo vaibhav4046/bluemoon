@@ -529,6 +529,15 @@ fn is_typed_again(
         })
 }
 
+/// True when a window that came late carries the name of what the agent
+/// opened: a file that was double-clicked, or an application.
+fn is_what_it_opened(name: &str, since: Duration, title: &str, exe: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    since < OPEN_RESULT
+        && name.chars().count() >= 3
+        && (title.to_lowercase().contains(&name) || exe.to_lowercase().contains(&name))
+}
+
 /// True when the chord needs a yes. Enter and Space alone depend on what they
 /// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
@@ -1532,6 +1541,8 @@ mod real {
         acted: Option<Instant>,
         /// When the agent opened a web address.
         opened: Option<Instant>,
+        /// The file or application that the agent opened last, and when.
+        launched: Option<(String, Instant)>,
     }
 
     fn line(text: &str) -> Result<(), String> {
@@ -1550,6 +1561,7 @@ mod real {
                 hidden,
                 acted: None,
                 opened: None,
+                launched: None,
                 asks: true,
             })
         }
@@ -1572,7 +1584,9 @@ mod real {
                     self.acted.map(|at| at.elapsed()),
                     self.opened.map(|at| at.elapsed()),
                     crate::executor::is_browser(&window.exe),
-                );
+                ) || self.launched.as_ref().is_some_and(|(name, at)| {
+                    is_what_it_opened(name, at.elapsed(), &window.title, &window.exe)
+                });
                 if !is_result {
                     // Which window, and how late: without this nobody can tell
                     // a popup from a page that opened after OWN_RESULT.
@@ -1698,6 +1712,7 @@ mod real {
         fn double(&mut self, control: &UiaElement) -> Result<(), String> {
             self.front()?;
             self.note();
+            self.launched = Some((control.name.clone(), Instant::now()));
             let at = control.rect.center();
             line(&format!("double {:.0} {:.0}", at.x, at.y))
         }
@@ -1738,7 +1753,9 @@ mod real {
 
         fn open(&mut self, name: &str) -> Result<(), String> {
             self.note();
-            self.opened = name.starts_with("http").then(Instant::now);
+            let is_address = name.starts_with("http");
+            self.opened = is_address.then(Instant::now);
+            self.launched = (!is_address).then(|| (name.to_string(), Instant::now()));
             let mut executor = crate::executor::Executor::new(bluemoon_core::Mode::Drive);
             let command = bluemoon_core::dsl::Command::Open {
                 target: name.into(),
@@ -2691,6 +2708,37 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_opens_late_is_known_by_the_name_that_was_opened() {
+        let soon = Duration::from_secs(8);
+        assert!(is_what_it_opened(
+            "prices",
+            soon,
+            "prices.csv - Notepad",
+            "notepad.exe"
+        ));
+        assert!(is_what_it_opened(
+            "Blender",
+            soon,
+            "(Unsaved)",
+            "blender.exe"
+        ));
+        assert!(!is_what_it_opened(
+            "prices",
+            soon,
+            "Chat - Messages",
+            "teams.exe"
+        ));
+        assert!(!is_what_it_opened("a", soon, "a b c", "a.exe"));
+        let long = Duration::from_secs(30);
+        assert!(!is_what_it_opened(
+            "prices",
+            long,
+            "prices.csv - Notepad",
+            "notepad.exe"
+        ));
+    }
 
     fn focus(role: &str, name: &str) -> Option<(String, String)> {
         Some((role.into(), name.into()))
