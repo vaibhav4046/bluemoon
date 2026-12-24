@@ -79,8 +79,21 @@ A task passes when the address bar matches each pattern. The browser is Chrome w
 No task signs in, buys or deletes, so these runs turn the confirmation questions off.
 Two tasks submit the public Selenium test form.
 The PC must be free. The run starts after 45 seconds without input.
-This short list does not compare Blue Moon with other agents.
+This short list does not compare Blue Moon with other agents in general.
+
+To run the same tasks with [Freefall](https://github.com/walidboulanouar/freefall), install it with its
+`local-stt` extra and the `whisper:small` speech model, then use `web.py freefall`. `bridge.py` gives it
+the same model that Blue Moon uses. `FREEFALL_DIR` names its folder.
+
+## Hearing
+
+```powershell
+uv run --no-project python bmb.py hear "Microsoft David Desktop" badmic
+```
+
+The last word can be `clean`, `noise20`, `noise10`, `noise5`, `quiet`, `phone` or `badmic`.
+`bmb.py hear me` records your own voice and scores it.
 
 ## Not covered yet
 
-Mail and chat, sign-ins, games, design websites, human voices, noise, and long tasks that cross programs.
+Mail and chat, sign-ins, games, design websites, human voices, accents, and long tasks that cross programs.

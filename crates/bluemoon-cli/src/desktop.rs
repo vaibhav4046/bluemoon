@@ -45,9 +45,6 @@ impl LocalDesktop {
     pub fn new(cfg: BlueMoonConfig) -> Self {
         let mode = Mode::DryRun;
         bluemoon_mcp::accounts::prepare(&cfg);
-        if cfg.voice.speak_replies {
-            crate::speaker::set(true);
-        }
         let planner = cfg.model.planner.clone();
         let (events, _) = tokio::sync::broadcast::channel(128);
         let max_aps = cfg.safety.max_actions_per_second;
@@ -187,7 +184,6 @@ fn finish_task(
     message: String,
 ) {
     const KEEP: usize = 24;
-    crate::speaker::say(&message);
     // Not on the standard output: that is the data channel of the MCP server.
     eprintln!("        {status}: {message}");
     let entry = serde_json::json!({
@@ -881,7 +877,7 @@ impl DesktopControl for LocalDesktop {
         let overlay = self.overlay.lock().clone();
 
         // If no dedicated realtime WebSocket model is configured, run native
-        // continuous hands-free voice loop (WASAPI VAD -> STT -> Planner -> TTS)
+        // continuous hands-free voice loop (WASAPI VAD -> STT -> Planner)
         // so Live Voice works with ANY BYOM model out of the box.
         if spec.is_empty() {
             let planner_spec = self.planner.lock().clone();
@@ -910,7 +906,6 @@ impl DesktopControl for LocalDesktop {
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
                 let provider: Arc<dyn bluemoon_llm::ModelProvider> = Arc::from(provider);
-                let tts = bluemoon_voice::tts::WindowsTts::start().ok();
                 let mic = bluemoon_voice::MicCapture::start().ok();
                 let mut vad = mic
                     .as_ref()
@@ -1076,11 +1071,6 @@ impl DesktopControl for LocalDesktop {
                         if let Some(t) = tasks.lock().get_mut(&id) {
                             t.status = format!("{:?}", res.status).to_ascii_lowercase();
                             t.summary = summary.clone();
-                        }
-                        if let Some(speaker) = &tts {
-                            if !summary.is_empty() && summary != "instant command" {
-                                let _ = speaker.speak_blocking(&summary);
-                            }
                         }
                         #[cfg(windows)]
                         if let Some(ov) = &overlay {

@@ -1167,11 +1167,10 @@ async function loadApps() {
       const ns = speechRes.native_stt?.available
         ? `Windows SAPI STT ready (${speechRes.native_stt.recognizer})`
         : `Windows SAPI STT: ${speechRes.native_stt?.reason || "unavailable"}`;
-      const vc = Array.isArray(speechRes.voices) ? speechRes.voices.length : 0;
       const lm = Array.isArray(speechRes.local_models)
         ? speechRes.local_models.filter((m) => m.installed).length
         : 0;
-      $("#speech-summary").textContent = `${ns} · ${vc} offline TTS voice(s) · ${lm}/4 local ONNX speech models installed`;
+      $("#speech-summary").textContent = `${ns} · ${lm}/4 local ONNX speech models installed`;
     }
     const apps = $("#apps-list");
     apps.replaceChildren(

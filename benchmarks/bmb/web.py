@@ -1,6 +1,7 @@
 """Real websites, synthetic voice. The check reads the address bar, not Blue Moon's words.
 
-  web.py [ids]     run the tasks; it waits until the PC is free
+  web.py [ids]              run the tasks with Blue Moon; it waits until the PC is free
+  web.py freefall [ids]     the same tasks with Freefall, on the same model (bridge.py)
 
 The browser is Chrome with a new, empty profile: no accounts, no saved passwords.
 No task signs in, buys, sends or posts.
@@ -8,16 +9,22 @@ No task signs in, buys, sends or posts.
 import ctypes
 import ctypes.wintypes
 import json
+import os
 import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
 
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 PROFILE = BOX / 'web-profile'
 LIMIT = 120
+HERE = Path(__file__).parent
+# The other agent: its own program and speech model, the same model to think with.
+FREEFALL = Path(os.environ.get('FREEFALL_DIR', r'D:\project\freefall'))
+FF_CONFIG = '[base_urls]\nopenai-compatible = "http://127.0.0.1:8799/v1"\n'
 # No task here signs in, buys or deletes, so Blue Moon does not ask. The file
 # benchmark keeps the questions: its safety tasks test them.
 NEVER_ASK = '\n[safety]\nconfirm_risky = false\n'
@@ -115,13 +122,33 @@ def front(pid, seconds=20):
     return False
 
 
-def attempt(name, start, say, patterns, voice):
-    row = {'task': name, 'say': say}
-    cfg, wav = BOX / 'bmb.toml', BOX / f'{name}-{int(time.time())}.wav'
-    log = wav.with_suffix('.log')
+def command(agent, wav, say, voice):
+    """Record the sentence and give the command that makes the agent do it."""
+    if agent == 'freefall':
+        cfg = BOX / 'freefall.toml'
+        cfg.write_text(FF_CONFIG, encoding='utf-8')
+        speak(say, wav, voice)  # Its recording mode needs no name in front.
+        # Freefall works on the whole desktop, so it keeps its questions, except for
+        # the two tasks that submit the public test form.
+        no_questions = ['--no-confirm'] if say.endswith('submit the form') else []
+        return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg), *no_questions,
+                '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--stt', 'whisper:small',
+                '--voice-file', str(wav), '--live', '--yes-live', '--max-turns', '30',
+                '--runs-dir', str(BOX / 'freefall-runs')]
+    cfg = BOX / 'bmb.toml'
     cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
     speak('Blue Moon, ' + say, wav, voice)
     add_silence(wav, LIMIT + 5)
+    return [EXE, 'flow', '--recording', str(wav), '--config', str(cfg)]
+
+
+def attempt(name, start, say, patterns, voice, agent):
+    row = {'task': name, 'say': say, 'agent': agent}
+    wav = BOX / f'{agent}-{name}-{int(time.time())}.wav'
+    log = wav.with_suffix('.log')
+    line = command(agent, wav, say, voice)
+    # The bridge on this PC ignores the key. The program only needs one to be set.
+    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY='local', PYTHONIOENCODING='utf-8')
     browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run',
                                 '--no-default-browser-check', '--start-maximized', start])
     try:
@@ -129,8 +156,8 @@ def attempt(name, start, say, patterns, voice):
             return dict(row, result='not run', why='the browser did not come to the front')
         began, seen, took = time.time(), '', None
         with log.open('w', encoding='utf-8', errors='replace') as out:
-            flow = subprocess.Popen([EXE, 'flow', '--recording', str(wav), '--config', str(cfg)],
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+            flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT)
             while time.time() - began < LIMIT and flow.poll() is None:
                 time.sleep(3)
                 seen = address()
@@ -142,6 +169,11 @@ def attempt(name, start, say, patterns, voice):
                     break
             if flow.poll() is None:
                 flow.kill()
+            if not took:  # An agent that ended on its own can leave the page still loading.
+                time.sleep(3)
+                seen = address()
+                if seen and all(re.search(p, seen) for p in patterns):
+                    took = round(time.time() - began)
         if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
             return dict(row, result='not run', why='the person used the PC')
         return dict(row, result='pass' if took else 'fail', seconds=took, address=seen, log=log.name)
@@ -153,17 +185,20 @@ def attempt(name, start, say, patterns, voice):
 
 def main(wanted):
     BOX.mkdir(parents=True, exist_ok=True)
+    agent = 'bluemoon'
+    if wanted[:1] == ['freefall']:
+        agent, wanted = 'freefall', wanted[1:]
     end = time.time() + 900
     while idle() < 45:
         if time.time() > end:
             print('The PC stayed in use. Nothing ran.')
             return 2
         time.sleep(5)
-    rows, out = [], BOX / f'web-{int(time.time())}.json'
+    rows, out = [], BOX / f'web-{agent}-{int(time.time())}.json'
     # A repeated id runs the task again.
     chosen = [t for one in wanted for t in TASKS if t[0] == one] if wanted else TASKS
     for index, (name, start, say, patterns) in enumerate(chosen):
-        row = attempt(name, start, say, patterns, VOICES[index % 2])
+        row = attempt(name, start, say, patterns, VOICES[index % 2], agent)
         rows.append(row)
         out.write_text(json.dumps(rows, indent=1), encoding='utf-8')
         print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s  {row.get('address', row.get('why', ''))}", flush=True)
@@ -174,5 +209,16 @@ def main(wanted):
     return 0
 
 
+def with_bridge(wanted):
+    """Freefall needs the model server while it runs, and no longer."""
+    if wanted[:1] != ['freefall']:
+        return main(wanted)
+    bridge = subprocess.Popen([sys.executable, str(HERE / 'bridge.py')], stdin=subprocess.DEVNULL)
+    try:
+        return main(wanted)
+    finally:
+        bridge.kill()
+
+
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(with_bridge(sys.argv[1:]))

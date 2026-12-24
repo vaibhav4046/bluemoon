@@ -159,7 +159,6 @@ You do not need the mouse. These commands use no model.
 | "Remember that I use Brave for work" | Tells the screen agent a fact about you |
 | "Check for updates" | Asks GitHub for the newest version number. It downloads nothing. |
 | "Start with Windows", "Do not start with Windows" | Switches the start at login on or off. It is off at the start. |
-| "Speak your answers", "Stop speaking" | Switches the offline voice on or off. It is off at the start. |
 | "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
 | "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |

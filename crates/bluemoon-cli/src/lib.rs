@@ -28,7 +28,6 @@ pub mod resolve;
 pub mod risk;
 pub mod router;
 pub mod session;
-pub mod speaker;
 pub mod start;
 pub mod stream;
 pub mod tidy;

@@ -1681,7 +1681,6 @@ mod real {
             }
             self.overlay.as_ref().is_some_and(|ov| {
                 let question = ModalRequest::new(what, "Say yes or no.");
-                crate::speaker::say(what);
                 crate::guard::while_asking(|| ov.ask_modal(question, CONFIRM_TIME))
             })
         }

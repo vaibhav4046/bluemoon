@@ -433,14 +433,12 @@ async fn api_local_models() -> Json<Value> {
 
 async fn api_speech() -> Json<Value> {
     let recognizer = bluemoon_voice::recognizer_available();
-    let voices = bluemoon_voice::list_voices();
     let local_models = bluemoon_voice::local_speech::list_models();
     Json(json!({
         "native_stt": match recognizer {
             Ok(name) => json!({ "available": true, "recognizer": name }),
             Err(reason) => json!({ "available": false, "reason": reason }),
         },
-        "voices": voices,
         "local_models": local_models,
     }))
 }

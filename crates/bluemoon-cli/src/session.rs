@@ -305,19 +305,8 @@ impl Session {
         }
         if crate::update::is_asked(&words) {
             return Some(crate::update::check().map(|text| {
-                crate::speaker::say(&text);
                 self.say(&text);
             }));
-        }
-        if let Some(is_on) = crate::speaker::parse(&words) {
-            crate::speaker::set(is_on);
-            crate::speaker::say("I speak my answers now.");
-            self.say(if is_on {
-                "I speak my answers"
-            } else {
-                "I am quiet"
-            });
-            return Some(Ok(()));
         }
         match crate::captions::parse(&words) {
             Some(crate::captions::Ask::Stop) => {
@@ -770,10 +759,7 @@ impl Session {
                 }
                 Ok(())
             }
-            Action::Stop => {
-                crate::speaker::stop();
-                desktop.stop()
-            }
+            Action::Stop => desktop.stop(),
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
         }
     }

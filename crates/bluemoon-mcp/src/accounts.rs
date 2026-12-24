@@ -817,7 +817,7 @@ mod tests {
     fn voice_settings_are_saved_and_other_keys_stay() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bluemoon.toml");
-        let old = "# mine\n[model]\nplanner = \"a:b\" # old\n\n[providers.own]\nbase_url = \"https://ai.example.com/v1\"\napi_key_env = \"MY_KEY\"\n\n[voice]\nspeak_replies = true\n";
+        let old = "# mine\n[model]\nplanner = \"a:b\" # old\n\n[providers.own]\nbase_url = \"https://ai.example.com/v1\"\napi_key_env = \"MY_KEY\"\n\n[voice]\nprewarm_on_vad = false\n";
         std::fs::write(&file, old).unwrap();
         let changes = serde_json::json!({
             "microphone": "head \"set\"", "language": "de", "guard_played_audio": true,
@@ -831,7 +831,7 @@ mod tests {
         let cfg = BlueMoonConfig::parse(&new).unwrap();
         assert_eq!(cfg.voice.microphone, "head \"set\"");
         assert_eq!(cfg.voice.language, "de");
-        assert!(cfg.voice.guard_played_audio && cfg.voice.speak_replies);
+        assert!(cfg.voice.guard_played_audio && !cfg.voice.prewarm_on_vad);
         assert_eq!(cfg.safety.pointer_tolerance_mode, "assistive");
         assert_eq!(cfg.safety.pointer_tolerance_px, 80);
 

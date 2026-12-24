@@ -8,7 +8,6 @@ pub mod mic;
 pub mod mic_volume;
 pub mod native_stt;
 pub mod stt;
-pub mod tts;
 pub mod vad;
 pub mod wav;
 
@@ -20,6 +19,5 @@ pub use stt::{
     clean_transcript, normalize_language, probe_local, resolve_stt, DeepSeekStt, GeminiStt,
     MockStt, OpenAiCompatStt, SttError, SttProvider,
 };
-pub use tts::{list_voices, Speaker, WindowsTts};
-pub use vad::{rms_dbfs, silero, Detector, EnergyVad, VadEvent};
+pub use vad::{rms_dbfs, silero, Detector, EnergyVad, Gain, VadEvent};
 pub use wav::{read_wav, read_wav_bytes, write_wav, write_wav_bytes, WavError};

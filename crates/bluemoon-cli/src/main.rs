@@ -60,9 +60,7 @@ enum Cmd {
     Replay(ReplayArgs),
     /// Write a starter bluemoon.toml
     Init,
-    /// Speak a sentence with the offline Windows voice (no network, no key)
-    Say(SayArgs),
-    /// Set a reminder that waits, then prints and speaks it
+    /// Set a reminder that waits, then prints it
     Timer(TimerArgs),
     /// Web search and print the top results
     Search(SearchArgs),
@@ -302,21 +300,6 @@ struct ReplayArgs {
 }
 
 #[derive(clap::Args)]
-struct SayArgs {
-    /// List installed Windows offline SAPI voices
-    #[arg(long)]
-    list_voices: bool,
-    /// Substring of voice name to select
-    #[arg(long)]
-    voice: Option<String>,
-    /// Speaking rate adjustment (-10..=10)
-    #[arg(long, default_value_t = 0)]
-    rate: i32,
-    /// The sentence to speak
-    text: Option<String>,
-}
-
-#[derive(clap::Args)]
 struct VoiceArgs {
     /// dry-run (default), background, drive or guide
     #[arg(long, default_value = "dry-run")]
@@ -407,9 +390,6 @@ struct RunArgs {
     /// Do not capture the screen (plan from text only)
     #[arg(long)]
     no_capture: bool,
-    /// Speak the outcome out loud with the offline Windows voice
-    #[arg(long)]
-    speak: bool,
     /// Show the Direct2D companion overlay and confirm risky actions on-screen
     #[arg(long)]
     overlay: bool,
@@ -581,7 +561,6 @@ fn main() {
                 Cmd::Serve(args) => Box::pin(serve(args, config)),
                 Cmd::Notes(args) => Box::pin(async move { notes(args) }),
                 Cmd::Replay(args) => Box::pin(async move { replay(args) }),
-                Cmd::Say(args) => Box::pin(async move { say(args) }),
                 Cmd::Timer(args) => Box::pin(async move { timer(args).await }),
                 Cmd::Search(args) => Box::pin(async move { search(args).await }),
                 Cmd::Transcribe(args) => Box::pin(transcribe(args, config)),
@@ -921,9 +900,6 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         result.summary,
         result.turns
     );
-    if args.speak {
-        speak_outcome(result.status, &result.summary, result.error.as_deref());
-    }
     match result.status {
         RunStatus::Done => 0,
         RunStatus::Error => 1,
@@ -952,59 +928,7 @@ fn status_word(s: RunStatus) -> &'static str {
     }
 }
 
-/// Speak the outcome out loud. Best effort: a machine with no voice prints a
-/// one-line note and the exit code is unaffected.
-fn speak_outcome(status: RunStatus, summary: &str, error: Option<&str>) {
-    let sentence = match status {
-        RunStatus::Done => format!("Done. {summary}"),
-        RunStatus::Error => format!("Something went wrong. {}", error.unwrap_or(summary)),
-        RunStatus::Stopped => "Stopped.".to_string(),
-        _ => format!("{}: {summary}", status_word(status)),
-    };
-    match bluemoon_voice::tts::WindowsTts::start() {
-        Ok(tts) => {
-            if let Err(e) = tts.speak_blocking(&sentence) {
-                eprintln!("speech: {e}");
-            }
-        }
-        Err(e) => eprintln!("speech: {e}"),
-    }
-}
-
-/// `bluemoon say`: the offline Windows SAPI voice, on demand.
-fn say(args: SayArgs) -> i32 {
-    if args.list_voices {
-        let voices = bluemoon_voice::list_voices();
-        if voices.is_empty() {
-            println!("no Windows SAPI voices installed");
-        } else {
-            for v in voices {
-                println!("{v}");
-            }
-        }
-        return 0;
-    }
-    let Some(text) = args.text else {
-        eprintln!("provide text to speak or pass --list-voices");
-        return 2;
-    };
-    let tts = match bluemoon_voice::tts::WindowsTts::start_with_options(args.voice, args.rate) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("speech: {e}");
-            return 1;
-        }
-    };
-    match tts.speak_blocking(&text) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("speech: {e}");
-            1
-        }
-    }
-}
-
-/// `bluemoon timer 5m "tea"`: wait, then print and speak the reminder.
+/// `bluemoon timer 5m "tea"`: wait, then print the reminder.
 async fn timer(args: TimerArgs) -> i32 {
     let ms = match bluemoon_core::timer::parse_duration(&args.duration) {
         Ok(ms) => ms,
@@ -1024,14 +948,6 @@ async fn timer(args: TimerArgs) -> i32 {
     );
     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     println!("timer done: {label}");
-    match bluemoon_voice::tts::WindowsTts::start() {
-        Ok(tts) => {
-            if let Err(e) = tts.speak_blocking(&format!("Reminder. {label}")) {
-                eprintln!("speech: {e}");
-            }
-        }
-        Err(e) => eprintln!("speech: {e}"),
-    }
     0
 }
 
@@ -1268,7 +1184,6 @@ async fn voice(args: VoiceArgs, config_path: Option<std::path::PathBuf>) -> i32 
             max_turns: 6,
             yes: false,
             no_capture: args.no_capture,
-            speak: false,
             overlay: false,
             live: false,
         },
@@ -1345,7 +1260,6 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
     match args.op.unwrap_or(SpeechModelOp::List) {
         SpeechModelOp::List | SpeechModelOp::Status => {
             let native = bluemoon_voice::recognizer_available();
-            let voices = bluemoon_voice::list_voices();
             let models = local_speech::list_models();
             if args.json {
                 println!(
@@ -1353,7 +1267,6 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
                     serde_json::json!({
                         "native_stt": native.clone().ok(),
                         "native_stt_error": native.err(),
-                        "voices": voices,
                         "models": models,
                     })
                 );
@@ -1364,7 +1277,6 @@ async fn speech_model_cmd(args: SpeechModelArgs) -> i32 {
                         .as_deref()
                         .unwrap_or("not installed (install a Windows Speech pack)")
                 );
-                println!("Windows offline SAPI TTS voices: {}", voices.len());
                 println!(
                     "\nPinned Freefall ONNX Speech Models ({}):",
                     local_speech::models_root().display()

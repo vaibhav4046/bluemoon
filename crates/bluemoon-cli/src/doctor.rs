@@ -144,25 +144,16 @@ pub fn run_checks(cfg: &bluemoon_core::config::BlueMoonConfig) -> Vec<Check> {
         }),
     }
 
-    // Native Windows Speech (offline SAPI TTS voices + SAPI STT recognizer).
-    let voices = bluemoon_voice::list_voices();
+    // The recognizer of Windows. The local speech model is the usual choice.
     let reco = bluemoon_voice::recognizer_available();
     out.push(Check {
         name: "Windows Speech",
-        ok: !voices.is_empty() || reco.is_ok(),
+        ok: true,
         detail: format!(
-            "{} SAPI voice(s); offline recognizer: {}",
-            voices.len(),
+            "offline recognizer (optional): {}",
             reco.as_deref().unwrap_or("not installed")
         ),
-        fix: if voices.is_empty() && reco.is_err() {
-            Some(
-                "Install a Windows Speech language pack in Settings > Time & language > Speech."
-                    .into(),
-            )
-        } else {
-            None
-        },
+        fix: None,
     });
 
     // Models: check Planner, Decider, Grounder, STT, Live, and Dexter Pointer.

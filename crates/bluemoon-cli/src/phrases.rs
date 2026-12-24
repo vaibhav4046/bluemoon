@@ -135,7 +135,6 @@ fn is_instant(words: &str) -> bool {
         || crate::edit::keys(words).is_some()
         || close_target(words).is_some()
         || crate::captions::parse(words).is_some()
-        || crate::speaker::parse(words).is_some()
         || crate::autostart::parse(words).is_some()
         || crate::update::is_asked(words)
         || file_ask(words).is_some()
@@ -211,8 +210,7 @@ pub fn yes_or_no(words: &str) -> Option<bool> {
 /// Commands that a video may give without harm: at worst it pauses itself. The
 /// user needs them exactly while something plays.
 pub fn is_safe_over_sound(words: &str) -> bool {
-    let is_harmless =
-        crate::captions::parse(words).is_some() || crate::speaker::parse(words) == Some(false);
+    let is_harmless = crate::captions::parse(words).is_some();
     if words.starts_with("volume ") || is_harmless {
         return true;
     }

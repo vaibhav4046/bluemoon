@@ -263,7 +263,6 @@ fn is_direct_rule(task: &str) -> bool {
         || crate::edit::tabs(task).is_some()
         || crate::autostart::parse(&k).is_some()
         || crate::update::is_asked(&k)
-        || crate::speaker::parse(&k).is_some()
         || crate::captions::parse(&k).is_some()
         || is_guide(&k)
         || file_ask(task).is_some()
@@ -573,7 +572,6 @@ pub fn listen(
             if let Some(answer) = ours.as_deref().and_then(crate::math::answer) {
                 println!("        = {answer}");
                 session.say(&format!("= {answer}"));
-                crate::speaker::say(&answer);
                 session.answer = Some(answer);
                 spoken_to = Instant::now();
                 continue;
@@ -972,6 +970,7 @@ pub fn listen(
         .with_detector(detector)
         .with_hangover_ms(HANGOVER_MS);
     let mut held: Vec<i16> = Vec::new();
+    let mut gain = bluemoon_voice::Gain::default();
     let keys = hold_keys(&cfg.voice.push_to_talk);
     let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
     // A held key proves that a person speaks, so hold mode needs no guard.
@@ -993,7 +992,10 @@ pub fn listen(
         };
         vad.set_hangover_ms(usual.max(f64::from(pause.load(Ordering::SeqCst))));
         let mut so_far: Option<Vec<i16>> = None;
-        let chunk = mic.next_chunk(Duration::from_millis(100));
+        let chunk = mic.next_chunk(Duration::from_millis(100)).map(|mut c| {
+            gain.raise(&mut c);
+            c
+        });
         if let Some(watch) = &mut speaker {
             if watch.playing() {
                 playing += 1;

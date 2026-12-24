@@ -1,13 +1,17 @@
 """BlueMoon-Bench 1: a strict, execution-checked benchmark.
 
   bmb.py selftest                prove each check (no screen, no Blue Moon)
-  bmb.py hear [voice]            word error rate and delay (no screen actions)
+  bmb.py hear [voice] [noise]    word error rate and delay (no screen actions)
+  bmb.py hear me                 record your own voice, then score it
   bmb.py run [--seed N] [ids]    real tasks on the screen; the PC must be free
   bmb.py score results.json      the score
 """
+import array
 import ctypes
 import json
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -132,13 +136,67 @@ def errors(said, heard):
     return row[-1]
 
 
-def hear(voice):
+# Signal to noise in dB, or an FFmpeg filter. 'badmic' is a telephone band at a low volume.
+PHONE = 'highpass=f=300,lowpass=f=3400'
+CONDITIONS = {'clean': None, 'noise20': 20, 'noise10': 10, 'noise5': 5,
+              'quiet': 'volume=0.1', 'phone': PHONE, 'badmic': PHONE + ',volume=0.1'}
+
+
+def degrade(wav, condition):
+    """Change a recording as a noisy room or a poor microphone does."""
+    ratio = CONDITIONS[condition]
+    if ratio is None:
+        return wav
+    if isinstance(ratio, str):
+        out = wav.with_name(f'{condition}.wav')
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(wav), '-af', ratio, '-ar', '16000',
+                        '-c:a', 'pcm_s16le', str(out)], check=True, stdin=subprocess.DEVNULL)
+        return out
+    with wave.open(str(wav), 'rb') as source:
+        kind, sound = source.getparams(), array.array('h', source.readframes(source.getnframes()))
+    # The level of the words only: the pauses would make the noise too weak.
+    loud = [s for s in sound if abs(s) > 500]
+    noise = math.sqrt(sum(s * s for s in loud) / len(loud)) / 10 ** (ratio / 20)
+    rng = random.Random(1)
+    for i, s in enumerate(sound):
+        sound[i] = max(-32768, min(32767, s + int(rng.gauss(0, noise))))
+    out = wav.with_name(f'{condition}.wav')
+    with wave.open(str(out), 'wb') as target:
+        target.setparams(kind)
+        target.writeframes(sound.tobytes())
+    return out
+
+
+def record(wav):
+    """Record the person from the first microphone until they press q."""
+    listing = subprocess.run(['ffmpeg', '-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', check=False).stderr
+    mics = re.findall(r'"([^"]+)" \(audio\)', listing)
+    if not mics:
+        sys.exit('No microphone found.')
+    print(f'Microphone: {mics[0]}\n\nRead each line. Wait two seconds after each line.\n'
+          'Press q when you finish. The recording stays on this PC.\n')
+    print('\n'.join(['Blue Moon, dictation mode', *SENTENCES]) + '\n')
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'dshow', '-i', f'audio={mics[0]}',
+                    '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', str(wav)], check=True)
+    add_silence(wav, 3)
+
+
+def hear(voice, condition='clean'):
+    """`voice` is an installed voice, or 'me' to record the person."""
     home = Path(tempfile.mkdtemp(prefix='bmb-hear-'))
     (home / 'bmb.toml').write_text(CONFIG, encoding='utf-8')
-    wav = home / 'all.wav'
-    # Dictation mode keeps each sentence as text.
-    speak('Blue Moon, dictation mode\n' + '\n'.join(SENTENCES), wav, voice)
-    env = dict(os.environ, APPDATA=str(home), BLUEMOON_CLAUDE_BIN=shutil.which('claude.cmd') or 'claude')
+    if voice == 'me':
+        BOX.mkdir(parents=True, exist_ok=True)
+        wav = BOX / f'me-{int(time.time())}.wav'
+        record(wav)
+        print(f'Recording: {wav}')
+    else:
+        wav = home / 'all.wav'
+        # Dictation mode keeps each sentence as text.
+        speak('Blue Moon, dictation mode\n' + '\n'.join(SENTENCES), wav, voice)
+        wav = degrade(wav, condition)
+    env =dict(os.environ, APPDATA=str(home), BLUEMOON_CLAUDE_BIN=shutil.which('claude.cmd') or 'claude')
     out = subprocess.run([EXE, 'flow', '--dry-run', '--no-overlay', '--config', str(home / 'bmb.toml'),
                           '--recording', str(wav)], env=env, capture_output=True, text=True, encoding='utf-8',
                          errors='replace', stdin=subprocess.DEVNULL, timeout=900, check=False).stdout
@@ -156,7 +214,7 @@ def hear(voice):
         if n:
             misses.append((said, best[1]))
     delays = sorted(ms for ms, _ in heard)
-    print(f'{voice}: word error rate {100 * wrong / total:.1f} %, {exact} of {len(SENTENCES)} sentences exact')
+    print(f'{voice}, {condition}: word error rate {100 * wrong / total:.1f} %, {exact} of {len(SENTENCES)} sentences exact')
     if delays:
         print(f'  delay after the last word: p50 {delays[len(delays) // 2]} ms, '
               f'p95 {delays[int(len(delays) * .95)]} ms, {len(delays)} sentences')
@@ -338,7 +396,7 @@ if __name__ == '__main__':
     if command == 'selftest':
         sys.exit(selftest())
     elif command == 'hear':
-        hear(rest[0] if rest else VOICES[0])
+        hear(*rest[:2] if rest else [VOICES[0]])
     elif command == 'run':
         sys.exit(run(rest))
     elif command == 'score':
