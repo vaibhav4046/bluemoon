@@ -476,6 +476,23 @@ fn is_harmless_key(chord: &str) -> bool {
     HARMLESS_KEYS.contains(&plain.as_str())
 }
 
+/// A window that comes to the front in this time after a step of the agent is
+/// the result of that step.
+const OWN_RESULT: Duration = Duration::from_secs(3);
+/// A browser that has to start can take this long to show an address.
+const OPEN_RESULT: Duration = Duration::from_secs(20);
+
+/// True when a window that came to the front is the result of the agent's own
+/// step. A browser shows an address late on a slow PC.
+fn is_own_result(
+    since_step: Option<Duration>,
+    since_open: Option<Duration>,
+    is_browser: bool,
+) -> bool {
+    since_step.is_some_and(|d| d < OWN_RESULT)
+        || is_browser && since_open.is_some_and(|d| d < OPEN_RESULT)
+}
+
 /// True when the chord needs a yes. Enter and Space alone depend on what they
 /// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
@@ -1460,11 +1477,9 @@ mod real {
         hidden: Vec<String>,
         /// When the agent did its last step. Its own step can open a window.
         acted: Option<Instant>,
+        /// When the agent opened a web address.
+        opened: Option<Instant>,
     }
-
-    /// A window that comes to the front in this time after a step of the agent
-    /// is the result of that step.
-    const OWN_RESULT: Duration = Duration::from_secs(3);
 
     fn line(text: &str) -> Result<(), String> {
         let command = parse_command(text).map_err(|e| format!("{e}"))?;
@@ -1481,6 +1496,7 @@ mod real {
                 home,
                 hidden,
                 acted: None,
+                opened: None,
                 asks: true,
             })
         }
@@ -1499,7 +1515,11 @@ mod real {
             }
             let now = window.hwnd;
             if now != self.home {
-                let is_result = self.acted.is_some_and(|at| at.elapsed() < OWN_RESULT);
+                let is_result = is_own_result(
+                    self.acted.map(|at| at.elapsed()),
+                    self.opened.map(|at| at.elapsed()),
+                    crate::executor::is_browser(&window.exe),
+                );
                 if !is_result {
                     // Which window, and how late: without this nobody can tell
                     // a popup from a page that opened after OWN_RESULT.
@@ -1511,6 +1531,8 @@ mod real {
                     return Err(WINDOW_CHANGED.into());
                 }
                 self.home = now;
+                // One address gives one window.
+                self.opened = None;
             }
             Ok(now)
         }
@@ -1663,6 +1685,7 @@ mod real {
 
         fn open(&mut self, name: &str) -> Result<(), String> {
             self.note();
+            self.opened = name.starts_with("http").then(Instant::now);
             let mut executor = crate::executor::Executor::new(bluemoon_core::Mode::Drive);
             let command = bluemoon_core::dsl::Command::Open {
                 target: name.into(),
@@ -2615,6 +2638,21 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn a_browser_that_opens_late_is_still_the_agents_own_window() {
+        let soon = Some(Duration::from_secs(1));
+        let late = Some(Duration::from_secs(8));
+        let long = Some(Duration::from_secs(30));
+        assert!(is_own_result(soon, None, false));
+        assert!(is_own_result(late, late, true));
+        assert!(
+            !is_own_result(late, late, false),
+            "another program is not the result"
+        );
+        assert!(!is_own_result(late, None, true), "no address was opened");
+        assert!(!is_own_result(long, long, true));
+    }
 
     #[test]
     fn a_key_that_is_not_known_to_be_harmless_asks() {

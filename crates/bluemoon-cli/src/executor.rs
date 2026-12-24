@@ -710,7 +710,15 @@ fn open_target(target: &str) -> ExecOutcome {
         let is_web = launch.starts_with("https://") && !launch.contains(['"', ' ']);
         let browser = is_web.then(browser_in_front).flatten();
         let started = match &browser {
-            Some(browser) => shell_open_with(browser, Some(&launch)),
+            Some(browser) => {
+                // A browser that runs with its own profile folder gets the address
+                // there only when the same arguments come with it.
+                let argument = match std::env::var("BLUEMOON_BROWSER_ARGS") {
+                    Ok(extra) if !extra.trim().is_empty() => format!("{extra} {launch}"),
+                    _ => launch.clone(),
+                };
+                shell_open_with(browser, Some(&argument))
+            }
             None => shell_open(&launch),
         };
         match started {

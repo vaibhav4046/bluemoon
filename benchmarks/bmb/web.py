@@ -112,7 +112,8 @@ def front(pid, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
         for h in windows(pid):
-            u.keybd_event(0, 0, 2, 0)
+            u.keybd_event(0x12, 0, 0, 0)  # A tap of Alt lets this program move a window to the front.
+            u.keybd_event(0x12, 0, 2, 0)
             u.ShowWindow(ctypes.c_void_p(h), 3)
             u.SetForegroundWindow(ctypes.c_void_p(h))
             time.sleep(2)
@@ -122,18 +123,26 @@ def front(pid, seconds=20):
     return False
 
 
+def close_leftovers():
+    """A test browser that stayed open takes each new start, and then no new window comes."""
+    script = ('Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'" | '
+              f"Where-Object {{ $_.CommandLine -like '*{PROFILE}*' }} | "
+              'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }')
+    subprocess.run(['powershell', '-NoProfile', '-Command', script], stdin=subprocess.DEVNULL,
+                   check=False, timeout=90)
+
+
 def command(agent, wav, say, voice):
     """Record the sentence and give the command that makes the agent do it."""
     if agent == 'freefall':
         cfg = BOX / 'freefall.toml'
         cfg.write_text(FF_CONFIG, encoding='utf-8')
-        speak(say, wav, voice)  # Its recording mode needs no name in front.
-        # Freefall works on the whole desktop, so it keeps its questions, except for
-        # the two tasks that submit the public test form.
-        no_questions = ['--no-confirm'] if say.endswith('submit the form') else []
-        return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg), *no_questions,
-                '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--stt', 'whisper:small',
-                '--voice-file', str(wav), '--live', '--yes-live', '--max-turns', '30',
+        # The sentence goes in as text: a perfect transcript with no delay. Its recommended
+        # speech model cannot be installed now, so its hearing is not judged here.
+        # No questions, as for Blue Moon.
+        return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg),
+                '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--text', say,
+                '--live', '--yes-live', '--no-confirm', '--max-turns', '30',
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
     cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
@@ -148,8 +157,11 @@ def attempt(name, start, say, patterns, voice, agent):
     log = wav.with_suffix('.log')
     line = command(agent, wav, say, voice)
     # The bridge on this PC ignores the key. The program only needs one to be set.
-    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY='local', PYTHONIOENCODING='utf-8')
-    browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run',
+    # An address that Blue Moon opens must land in the test profile, not in the profile of the person.
+    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY='local', PYTHONIOENCODING='utf-8',
+               BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
+    close_leftovers()
+    browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
                                 '--no-default-browser-check', '--start-maximized', start])
     try:
         if not front(browser.pid):

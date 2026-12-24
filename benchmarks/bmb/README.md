@@ -81,9 +81,9 @@ Two tasks submit the public Selenium test form.
 The PC must be free. The run starts after 45 seconds without input.
 This short list does not compare Blue Moon with other agents in general.
 
-To run the same tasks with [Freefall](https://github.com/walidboulanouar/freefall), install it with its
-`local-stt` extra and the `whisper:small` speech model, then use `web.py freefall`. `bridge.py` gives it
-the same model that Blue Moon uses. `FREEFALL_DIR` names its folder.
+To run the same tasks with [Freefall](https://github.com/walidboulanouar/freefall), install it and
+use `web.py freefall`. `bridge.py` gives it the same model that Blue Moon uses. Freefall gets each
+sentence as text, so these runs do not compare hearing. `FREEFALL_DIR` names its folder.
 
 ## Hearing
 

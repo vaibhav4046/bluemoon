@@ -49,6 +49,7 @@ just type in the hello, where my cursor is there, just the hello, not the full w
 All right, and go to new conversation -> click New conversation\n\
 find my invoice and rename it -> TASK\n\
 open the documentation for the Python print function -> TASK\n\
+look up the word serendipity in the Cambridge dictionary -> TASK\n\
 I think lunch was great -> NONE";
 
 /// Live desktop and conversation context passed to the intent model.

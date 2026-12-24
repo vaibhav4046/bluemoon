@@ -346,8 +346,10 @@ def run(argv):
     if idle() < 20:
         print('The PC is in use. Run again when it is free.')
         return 2
+    # A quick pass for a fix. The score needs both voices.
+    voices = VOICES[:1] if '--one-voice' in argv else VOICES
     for task in [t for t in TASKS if not wanted or t.id in wanted]:
-        for voice in VOICES:
+        for voice in voices:
             row = attempt(task, seed, voice)
             rows.append(row)
             print(f"{row['result']:8} {task.id} {voice.split()[1]}", flush=True)
