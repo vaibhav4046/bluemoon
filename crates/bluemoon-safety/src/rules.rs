@@ -176,6 +176,7 @@ static GLOBAL_ONLY_COMBOS: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
 /// treated as a command line and matched against [`DESTRUCTIVE`].
 static SHELL_APPS: &[&str] = &[
     "cmd",
+    "command prompt",
     "powershell",
     "pwsh",
     "windowsterminal",

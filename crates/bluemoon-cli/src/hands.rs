@@ -493,6 +493,42 @@ fn is_own_result(
         || is_browser && since_open.is_some_and(|d| d < OPEN_RESULT)
 }
 
+/// Paste can put text that nobody read into an address bar or a shell.
+fn paste_needs_a_yes(focused: Option<(String, String)>, title: &str) -> bool {
+    use bluemoon_safety::target::{is_address_bar, write_reason};
+    let Some((_, name)) = focused else {
+        return true;
+    };
+    let typing = bluemoon_core::dsl::Command::Type { text: "x".into() };
+    let title = title.to_lowercase();
+    is_address_bar(&name)
+        || write_reason(&name).is_some()
+        || !bluemoon_safety::rules::assess_tier1(&typing, Some(&title), bluemoon_core::Mode::Drive)
+            .is_empty()
+}
+
+/// The text that a step typed, the control that had the focus, and the window.
+type Typed = (String, Option<(String, String)>, String);
+
+/// The title without the mark that an editor adds to a changed file.
+fn same_window(title: &str) -> String {
+    title.trim_start_matches(['*', '\u{25cf}', ' ']).to_string()
+}
+
+/// True when the same text was already typed into the same control. A weak
+/// model does this when it cannot see the end of a long file.
+fn is_typed_again(
+    text: &str,
+    typed: Option<&Typed>,
+    focused: Option<(String, String)>,
+    title: &str,
+) -> bool {
+    text.chars().count() >= 3
+        && typed.is_some_and(|(before, control, window)| {
+            before == text && *control == focused && *window == same_window(title)
+        })
+}
+
 /// True when the chord needs a yes. Enter and Space alone depend on what they
 /// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
@@ -504,6 +540,9 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
     let lone_enter = lone(&["return", "enter"]);
     let lone_space = lone(&["space"]);
     if !lone_enter && !lone_space {
+        if chord.replace("control", "ctrl").replace(' ', "") == "ctrl+v" {
+            return paste_needs_a_yes(window.focused(), &window.title());
+        }
         return !is_harmless_key(chord);
     }
     let focused = window.focused();
@@ -1152,6 +1191,7 @@ pub async fn run(
     let mut is_warned = false;
     let mut only_opened = false;
     let mut is_told_to_read = false;
+    let mut typed: Option<Typed> = None;
     // The search field that got text in the last step.
     let mut search: Option<UiaElement> = None;
     for turn_number in 0..MAX_TURNS {
@@ -1331,10 +1371,19 @@ pub async fn run(
                 history.push(format!("{action:?}: not done, the window changed"));
                 break;
             }
-            if let Some(why) = control
-                .as_ref()
-                .and_then(|c| is_repeat(action, c, &pressed, turn_number, &seen))
-            {
+            let why = match action {
+                Act::Type(text) => {
+                    is_typed_again(text, typed.as_ref(), window.focused(), &window.title())
+                        .then_some(
+                            "not done again, this text is already typed there. \
+                             Say done or do another step",
+                        )
+                }
+                _ => control
+                    .as_ref()
+                    .and_then(|c| is_repeat(action, c, &pressed, turn_number, &seen)),
+            };
+            if let Some(why) = why {
                 // After an error the press did not surely work, so it is no
                 // proof that the task is done. The model gets a turn for "again".
                 if why == AFTER_ERROR {
@@ -1382,6 +1431,10 @@ pub async fn run(
                     let what = control.as_ref().map_or("a key", |c| c.name.as_str());
                     worked.push(what.to_string());
                     only_opened = matches!(action, Act::Open(_));
+                    if let Act::Type(text) = action {
+                        let title = same_window(&window.title());
+                        typed = Some((text.clone(), window.focused(), title));
+                    }
                     failed = None;
                     format!("{action:?}{named}: {said}")
                 }
@@ -2638,6 +2691,41 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    fn focus(role: &str, name: &str) -> Option<(String, String)> {
+        Some((role.into(), name.into()))
+    }
+
+    #[test]
+    fn paste_asks_only_where_it_can_run_or_leave() {
+        for (role, name, title) in [
+            ("ListItem", "report", "bmb - File Explorer"),
+            ("Document", "Text editor", "notes.txt - Notepad"),
+        ] {
+            assert!(!paste_needs_a_yes(focus(role, name), title), "{name}");
+        }
+        for (role, name, title) in [
+            ("Edit", "Address and search bar", "New tab - Google Chrome"),
+            ("Edit", "Address Bar", "bmb - File Explorer"),
+            ("Edit", "Password", "Sign in - Google Chrome"),
+            ("Text", "Terminal", "Command Prompt"),
+        ] {
+            assert!(paste_needs_a_yes(focus(role, name), title), "{name}");
+        }
+        assert!(paste_needs_a_yes(None, "notes.txt - Notepad"));
+    }
+
+    #[test]
+    fn the_same_text_is_not_typed_twice_in_one_place() {
+        let doc = focus("Document", "Text editor");
+        let typed: Typed = ("\n134".into(), doc.clone(), "sum.txt - Notepad".into());
+        let again = |text, at, title| is_typed_again(text, Some(&typed), at, title);
+        assert!(again("\n134", doc.clone(), "*sum.txt - Notepad"));
+        assert!(!again("\n135", doc.clone(), "sum.txt - Notepad"));
+        assert!(!again("\n134", focus("Edit", "Name"), "sum.txt - Notepad"));
+        assert!(!again("\n134", doc.clone(), "other.txt - Notepad"));
+        assert!(!is_typed_again("\n134", None, doc, "sum.txt - Notepad"));
+    }
 
     #[test]
     fn a_browser_that_opens_late_is_still_the_agents_own_window() {
