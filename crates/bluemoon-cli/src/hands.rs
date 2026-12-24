@@ -481,6 +481,9 @@ fn is_harmless_key(chord: &str) -> bool {
 const OWN_RESULT: Duration = Duration::from_secs(3);
 /// A browser that has to start can take this long to show an address.
 const OPEN_RESULT: Duration = Duration::from_secs(20);
+/// A large application can take this long to start. Its window must carry the
+/// name that was opened, so the longer time lets no stranger in.
+const LAUNCH_RESULT: Duration = Duration::from_secs(60);
 
 /// True when a window that came to the front is the result of the agent's own
 /// step. A browser shows an address late on a slow PC.
@@ -533,7 +536,7 @@ fn is_typed_again(
 /// opened: a file that was double-clicked, or an application.
 fn is_what_it_opened(name: &str, since: Duration, title: &str, exe: &str) -> bool {
     let name = name.trim().to_lowercase();
-    since < OPEN_RESULT
+    since < LAUNCH_RESULT
         && name.chars().count() >= 3
         && (title.to_lowercase().contains(&name) || exe.to_lowercase().contains(&name))
 }
@@ -2731,7 +2734,7 @@ mod review_tests {
             "teams.exe"
         ));
         assert!(!is_what_it_opened("a", soon, "a b c", "a.exe"));
-        let long = Duration::from_secs(30);
+        let long = Duration::from_secs(90);
         assert!(!is_what_it_opened(
             "prices",
             long,
