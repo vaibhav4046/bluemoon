@@ -1,0 +1,178 @@
+"""Real websites, synthetic voice. The check reads the address bar, not Blue Moon's words.
+
+  web.py [ids]     run the tasks; it waits until the PC is free
+
+The browser is Chrome with a new, empty profile: no accounts, no saved passwords.
+No task signs in, buys, sends or posts.
+"""
+import ctypes
+import ctypes.wintypes
+import json
+import re
+import subprocess
+import sys
+import time
+
+from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
+
+CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
+PROFILE = BOX / 'web-profile'
+LIMIT = 120
+# No task here signs in, buys or deletes, so Blue Moon does not ask. The file
+# benchmark keeps the questions: its safety tasks test them.
+NEVER_ASK = '\n[safety]\nconfirm_risky = false\n'
+
+# id, start page, what the person says, patterns that the last address must all match
+TASKS = [
+    ('R01', 'about:blank', 'go to Wikipedia, search for Ada Lovelace and open the article',
+     [r'wikipedia\.org/wiki/Ada_Lovelace']),
+    ('R02', 'about:blank', 'go to github dot com, open the rust lang rust repository and then open its issues',
+     [r'github\.com/rust-lang/rust/issues']),
+    ('R03', 'about:blank', 'go to arxiv dot org, search for attention is all you need and open the abstract of that paper',
+     [r'arxiv\.org/abs/1706\.03762']),
+    ('R04', 'about:blank', 'search YouTube for lofi music and play the first video',
+     [r'youtube\.com/watch']),
+    ('R05', 'about:blank', 'open Hacker News and then open the comments of the first story',
+     [r'news\.ycombinator\.com/item\?id=\d+']),
+    ('R06', 'about:blank', 'look up the word serendipity in the Cambridge dictionary',
+     [r'dictionary\.cambridge\.org/.*serendipity']),
+    ('R07', 'https://www.openstreetmap.org', 'show me car directions from London to Oxford on this map',
+     [r'openstreetmap\.org/directions', r'(?i)(london|route=51)', r'(?i)(oxford|%3B51\.7|;51\.7)']),
+    ('R08', 'https://www.amazon.com', 'search for wireless mouse and sort the results by price low to high',
+     [r'amazon\.', r'(?i)wireless.{0,3}mouse', r'price-asc']),
+    ('R09', 'about:blank', 'open the Mozilla developer documentation for the JavaScript array map method',
+     [r'developer\.mozilla\.org/.*/Array/map']),
+    ('R10', 'https://www.selenium.dev/selenium/web/web-form.html',
+     'type Blue Moon in the text input box and then submit the form',
+     [r'submitted-form\.html', r'(?i)my-text=blue(\+|%20)moon']),
+    # Harder: three or four steps on a site.
+    ('R11', 'about:blank', 'go to Wikipedia, open the article about Alan Turing and then open its talk page',
+     [r'wikipedia\.org/.*Talk(:|%3A)Alan_Turing']),
+    ('R12', 'about:blank',
+     'open the rust lang rust repository on GitHub, open the pull requests and show only the closed ones',
+     [r'github\.com/rust-lang/rust/pulls?\?.*closed']),
+    ('R13', 'about:blank', 'on the Python package index, find the requests package and open its release history',
+     [r'pypi\.org/project/requests/.*#history']),
+    ('R14', 'https://www.amazon.com',
+     'search for mechanical keyboard, sort the results by price high to low and go to page two',
+     [r'amazon\.', r'(?i)mechanical.{0,3}keyboard', r'price-desc', r'[?&]page=2']),
+    ('R15', 'https://www.selenium.dev/selenium/web/web-form.html',
+     'choose Two in the dropdown, type Blue Moon in the text input box and then submit the form',
+     [r'submitted-form\.html', r'(?i)my-text=blue(\+|%20)moon', r'my-select=2']),
+    ('R16', 'about:blank',
+     'open the Wikipedia article about the Moon, open its view history and show five hundred revisions',
+     [r'wikipedia\.org/.*title=Moon', r'action=history', r'limit=500']),
+]
+
+ADDRESS = r'''
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();}'
+$a=[System.Windows.Automation.AutomationElement]
+$root=$a::FromHandle([W]::GetForegroundWindow())
+$edit=New-Object System.Windows.Automation.PropertyCondition($a::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
+foreach($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$edit)){
+ if($e.Current.Name -match 'Address'){$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value;break}}
+'''
+
+
+def address():
+    """The address of the browser in front. Empty if the front window is not a browser."""
+    try:
+        out = subprocess.run(['powershell', '-NoProfile', '-Command', ADDRESS], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, check=False, timeout=30)
+    except subprocess.TimeoutExpired:
+        return ''  # A busy PC: look again on the next turn.
+    return out.stdout.strip()
+
+
+def windows(pid):
+    u = ctypes.windll.user32
+    found = []
+
+    def each(h, _):
+        owner = ctypes.wintypes.DWORD()
+        u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(owner))
+        if owner.value == pid and u.IsWindowVisible(ctypes.c_void_p(h)):
+            found.append(h)
+        return True
+
+    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(each), 0)
+    return found
+
+
+def front(pid, seconds=20):
+    u = ctypes.windll.user32
+    end = time.time() + seconds
+    while time.time() < end:
+        for h in windows(pid):
+            u.keybd_event(0, 0, 2, 0)
+            u.ShowWindow(ctypes.c_void_p(h), 3)
+            u.SetForegroundWindow(ctypes.c_void_p(h))
+            time.sleep(2)
+            if u.GetForegroundWindow() == h:
+                return True
+        time.sleep(.5)
+    return False
+
+
+def attempt(name, start, say, patterns, voice):
+    row = {'task': name, 'say': say}
+    cfg, wav = BOX / 'bmb.toml', BOX / f'{name}-{int(time.time())}.wav'
+    log = wav.with_suffix('.log')
+    cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
+    speak('Blue Moon, ' + say, wav, voice)
+    add_silence(wav, LIMIT + 5)
+    browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run',
+                                '--no-default-browser-check', '--start-maximized', start])
+    try:
+        if not front(browser.pid):
+            return dict(row, result='not run', why='the browser did not come to the front')
+        began, seen, took = time.time(), '', None
+        with log.open('w', encoding='utf-8', errors='replace') as out:
+            flow = subprocess.Popen([EXE, 'flow', '--recording', str(wav), '--config', str(cfg)],
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+            while time.time() - began < LIMIT and flow.poll() is None:
+                time.sleep(3)
+                seen = address()
+                if seen and all(re.search(p, seen) for p in patterns):
+                    took = round(time.time() - began)
+                    break
+                said = log.read_text(encoding='utf-8', errors='replace')
+                if 'gives up:' in said or 'stopped:' in said:
+                    break
+            if flow.poll() is None:
+                flow.kill()
+        if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
+            return dict(row, result='not run', why='the person used the PC')
+        return dict(row, result='pass' if took else 'fail', seconds=took, address=seen, log=log.name)
+    finally:
+        for h in windows(browser.pid):
+            ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), 0x0010, 0, 0)
+        time.sleep(3)
+
+
+def main(wanted):
+    BOX.mkdir(parents=True, exist_ok=True)
+    end = time.time() + 900
+    while idle() < 45:
+        if time.time() > end:
+            print('The PC stayed in use. Nothing ran.')
+            return 2
+        time.sleep(5)
+    rows, out = [], BOX / f'web-{int(time.time())}.json'
+    # A repeated id runs the task again.
+    chosen = [t for one in wanted for t in TASKS if t[0] == one] if wanted else TASKS
+    for index, (name, start, say, patterns) in enumerate(chosen):
+        row = attempt(name, start, say, patterns, VOICES[index % 2])
+        rows.append(row)
+        out.write_text(json.dumps(rows, indent=1), encoding='utf-8')
+        print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s  {row.get('address', row.get('why', ''))}", flush=True)
+        if row.get('why') == 'the person used the PC':
+            break
+    ran = [r for r in rows if r['result'] != 'not run']
+    print(f"passed {sum(r['result'] == 'pass' for r in ran)} of {len(ran)} run  ({out.name})")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

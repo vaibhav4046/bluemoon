@@ -95,6 +95,20 @@ pub fn looks_like_type_instruction(text: &str) -> bool {
     // "in the hello", "type hello in the chat box": a place, not text.
     let words: Vec<&str> = low.split_whitespace().collect();
     let n = words.len();
+    // "... in the name box and then submit the form": a second step.
+    let at = |i: usize| words.get(i).map_or("", |w| w.trim_matches([',', '.']));
+    let has_second_step = (0..n).any(|i| {
+        let submits = ["and", "then"].contains(&at(i)) && at(i + 1) == "submit";
+        let place = ["in", "into"].contains(&at(i))
+            && at(i + 1) == "the"
+            && (i + 2..i + 6).any(|end| {
+                ["box", "field"].contains(&at(end)) && ["", "and", "then"].contains(&at(end + 1))
+            });
+        submits || place
+    });
+    if has_second_step {
+        return true;
+    }
     // "in the morning" is text. "in the box" is not.
     let is_in_the_one = n == 3
         && words[0] == "in"

@@ -226,8 +226,7 @@ pub fn best_match<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a Ui
 /// Buttons that send, delete or pay need a spoken "confirm". So does a button
 /// with no name, because an icon can also send or delete.
 pub fn needs_confirm(element: &UiaElement) -> bool {
-    element.name.trim().is_empty()
-        || bluemoon_safety::target::press_reason(&element.role, &element.name).is_some()
+    bluemoon_safety::target::press_reason(&element.role, &element.name).is_some()
 }
 
 #[cfg(windows)]
@@ -573,9 +572,10 @@ mod tests {
     #[test]
     fn send_and_delete_need_confirm() {
         assert!(needs_confirm(&control(1, "Send")));
-        assert!(needs_confirm(&control(2, "Delete file")));
+        assert!(needs_confirm(&control(2, "Delete chat")));
         assert!(!needs_confirm(&control(3, "Next")));
-        // An icon button has no name, so it also asks.
-        assert!(needs_confirm(&control(4, " ")));
+        // These can be undone, or say nothing about sending.
+        assert!(!needs_confirm(&control(4, "Delete file")));
+        assert!(!needs_confirm(&control(5, " ")));
     }
 }

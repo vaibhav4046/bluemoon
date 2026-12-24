@@ -215,6 +215,8 @@ fn finish_task(
 pub(crate) fn safe_to_remember(request: &str) -> bool {
     const SECRETS: &[&str] = &[
         "password", "passcode", "pin", "otp", "secret", "token", "key", "cvv", "card",
+        // A learned sentence runs again later: it must not destroy.
+        "delete", "remove", "erase",
     ];
     let risky = bluemoon_safety::scorer::HeuristicScorer::risk_of(request).0
         >= bluemoon_safety::gate::RISK_THRESHOLD;
@@ -505,7 +507,10 @@ impl DesktopControl for LocalDesktop {
                         // With the island, these are the words of the user.
                         // Without it, an MCP client sent them.
                         #[cfg(windows)]
-                        if verdict == Verdict::Allow && self.overlay.lock().is_none() {
+                        if verdict == Verdict::Allow
+                            && self.cfg.safety.confirm_risky
+                            && self.overlay.lock().is_none()
+                        {
                             if let Some(reason) = crate::risk::of(&cmd, mode, &ex.elements, None) {
                                 verdict = Verdict::Confirm { reason };
                             }
@@ -632,7 +637,9 @@ impl DesktopControl for LocalDesktop {
                     ));
                 }
                 let hidden = cfg.capture.exclude_apps.clone();
+                let asks = cfg.safety.confirm_risky;
                 let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
+                    window.asks = asks;
                     rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
                 });
                 let (status, message) = match outcome {

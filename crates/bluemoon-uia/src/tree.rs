@@ -195,6 +195,8 @@ pub fn describe(e: &UiaElement) -> String {
     if let Some(v) = &e.value {
         if !v.is_empty() {
             let v: String = v.chars().take(MAX_VALUE_CHARS).collect();
+            // Line breaks stay visible, or a rewrite joins the lines.
+            let v = v.replace("\r\n", "\n").replace(['\r', '\n'], "\\n");
             out.push_str(&format!(" = \"{}\"", v.replace('"', "'")));
         }
     }
@@ -258,6 +260,10 @@ pub enum UiaAction {
     Press,
     /// Put keyboard focus there.
     Focus,
+    /// Select it, without opening it.
+    Select,
+    /// Select it too: the others stay selected.
+    AddSelect,
     /// Set a text value.
     SetValue,
 }
@@ -268,6 +274,7 @@ pub enum ActPlan {
     Invoke,
     Toggle,
     Select,
+    AddSelect,
     Expand,
     SetValue,
     Focus,
@@ -299,6 +306,11 @@ pub fn plan_act(e: &UiaElement, action: UiaAction) -> ActPlan {
             }
         }
         UiaAction::Focus => ActPlan::Focus,
+        UiaAction::Select if has("selection") => ActPlan::Select,
+        UiaAction::AddSelect if has("selection") => ActPlan::AddSelect,
+        UiaAction::Select | UiaAction::AddSelect => ActPlan::Impossible {
+            reason: "it cannot be selected",
+        },
         UiaAction::Press => {
             if has("invoke") {
                 ActPlan::Invoke
@@ -454,6 +466,14 @@ mod tests {
         e.patterns = vec![];
         assert!(matches!(
             plan_act(&e, UiaAction::Press),
+            ActPlan::Impossible { .. }
+        ));
+        // A file has "invoke" (open) and "selection": Select never opens it.
+        e.patterns = vec!["invoke".into(), "selection".into()];
+        assert_eq!(plan_act(&e, UiaAction::Select), ActPlan::Select);
+        e.patterns = vec!["invoke".into()];
+        assert!(matches!(
+            plan_act(&e, UiaAction::Select),
             ActPlan::Impossible { .. }
         ));
     }

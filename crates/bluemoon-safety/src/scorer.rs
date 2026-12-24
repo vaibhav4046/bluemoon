@@ -42,7 +42,7 @@ pub trait RiskScorer: Send + Sync {
 /// Words that mean "this cannot be undone": spelled-out inflections only.
 static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|eras(?:e|es|ing|ure)|trash(?:es|ing)?|permanently|uninstall(?:s|ing)?|format|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|unsubscrib(?:e|es|ing)|sign(?:s|ing)?\s*in|log(?:s|ging)?\s*in|logins?|resend(?:s|ing)?|cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+        r"(?i)\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|(?:delet|remov|clos)\w*\s+(?:my\s+|the\s+|your\s+)?accounts?|delet\w*\s+(?:all|everything|(?:this\s+|the\s+|my\s+)?(?:chats?|conversations?|messages?|posts?|repositor(?:y|ies)|projects?|databases?))|empty\s+(?:the\s+)?(?:recycle bin|trash|bin)|delet\w*\s+forever|eras(?:e|es|ing|ure)|permanently|register(?:s|ing)?|sign(?:s|ing)?\s*up|format|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|unsubscrib(?:e|es|ing)|sign(?:s|ing)?\s*in|log(?:s|ging)?\s*in|logins?|resend(?:s|ing)?|cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
     )
     .expect("static regex")
 });
@@ -50,7 +50,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
 /// Softer verbs: a mid-level score.
 static MILD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b",
+        r"(?i)\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit|delete|remove)\b",
     )
     .expect("static regex")
 });
@@ -112,7 +112,8 @@ mod tests {
     fn risky_words_score_top() {
         for text in [
             "send the email",
-            "delete these files",
+            "delete the chat",
+            "delete everything",
             "pay now",
             "enter the password",
             "checkout",

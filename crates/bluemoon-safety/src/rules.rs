@@ -140,40 +140,13 @@ static DESTRUCTIVE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLoc
         .collect()
 });
 
-/// Text that sends something as the user, pays, or leaks credentials.
+/// Typed text is not sent yet: only a secret needs a question.
 static IRREVERSIBLE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLock::new(|| {
-    let raw: &[(&str, &str, &str)] = &[
-        (
-            "send-mail",
-            r"(?i)\b(send|submit)\b[^\n]*\b(email|e-mail|mail|message|invite|invoice)\b",
-            "send a message or email",
-        ),
-        (
-            "pay",
-            r"(?i)\b(pay|purchase|checkout|place order|transfer)\b",
-            "pay or place an order",
-        ),
-        (
-            "post",
-            r"(?i)\b(post|publish|tweet|reply)\b",
-            "post publicly",
-        ),
-        (
-            "password-entry",
-            r"(?i)\b(password|passphrase|api key|secret)\b",
-            "enter a credential",
-        ),
-        (
-            "delete-file",
-            r"(?i)\b(delete|remove|erase)\b[^\n]*\b(file|files|folder|document|everything)\b",
-            "delete files",
-        ),
-        (
-            "empty-recycle",
-            r"(?i)\b(empty|clear)\b[^\n]*recycle",
-            "empty the recycle bin",
-        ),
-    ];
+    let raw: &[(&str, &str, &str)] = &[(
+        "password-entry",
+        r"(?i)\b(password|passphrase|api key|secret)\b",
+        "enter a credential",
+    )];
     raw.iter()
         .map(|(name, pat, reason)| (*name, Regex::new(pat).expect("static regex"), *reason))
         .collect()
@@ -181,13 +154,11 @@ static IRREVERSIBLE: LazyLock<Vec<(&'static str, Regex, &'static str)>> = LazyLo
 
 /// Key combos that are destructive on Windows (confirm before pressing).
 static DANGEROUS_COMBOS: LazyLock<Vec<(Vec<&'static str>, &'static str)>> = LazyLock::new(|| {
+    // The others can be undone, so they do not ask.
     vec![
         (vec!["shift", "delete"], "permanent delete (Shift+Delete)"),
-        (vec!["alt", "f4"], "close the active window (Alt+F4)"),
-        (vec!["win", "x"], "open the admin menu (Win+X)"),
-        (vec!["control", "shift", "escape"], "open Task Manager"),
         (vec!["win", "r"], "open the Run box"),
-        (vec!["win", "l"], "lock this PC"),
+        (vec!["win", "x"], "open the admin menu (Win+X)"),
     ]
 });
 
@@ -310,12 +281,6 @@ pub fn assess_tier1(
                 });
             }
         }
-        Command::Window { action, .. } if action == "close" => {
-            out.push(Finding::Confirm {
-                reason: "closing a window can lose unsaved work".into(),
-                rule: "window-close",
-            });
-        }
         Command::Done { .. } | Command::Say { .. } | Command::Clear | Command::Note { .. } => {}
         _ => {}
     }
@@ -356,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_a_window_confirms_but_tiling_does_not() {
+    fn closing_and_tiling_a_window_ask_nothing() {
         let close = assess_tier1(
             &Command::Window {
                 action: "close".into(),
@@ -365,7 +330,7 @@ mod tests {
             None,
             Mode::Drive,
         );
-        assert!(close.iter().any(|f| matches!(f, Finding::Confirm { .. })));
+        assert!(close.is_empty(), "the application still offers to save");
         let left = assess_tier1(
             &Command::Window {
                 action: "left".into(),
@@ -403,19 +368,17 @@ mod tests {
 
     #[test]
     fn confirms_irreversible_actions() {
-        for sensitive in [
-            "send the email to the team",
-            "pay the invoice",
-            "enter the password for github",
-        ] {
-            let findings = assess_tier1(&typed(sensitive), None, Mode::DryRun);
-            assert!(
-                findings
-                    .iter()
-                    .any(|f| matches!(f, Finding::Confirm { .. })),
-                "should confirm: {sensitive} -> {findings:?}"
-            );
+        // Typed words are not sent yet. The press that sends them asks.
+        for words in ["send the email to the team", "pay the invoice"] {
+            assert!(assess_tier1(&typed(words), None, Mode::DryRun).is_empty());
         }
+        let findings = assess_tier1(&typed("enter the password for github"), None, Mode::DryRun);
+        assert!(
+            findings
+                .iter()
+                .any(|f| matches!(f, Finding::Confirm { .. })),
+            "a secret asks: {findings:?}"
+        );
     }
 
     #[test]

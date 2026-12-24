@@ -28,7 +28,8 @@ zoom in (text is too small)\nzoom out (text is too big)\nreset zoom\n\
 volume up (too quiet)\nvolume down (too loud)\nmute (no sound at all)\n\
 pause (stop or start music or a video)\nnext track (skip this song)\nprevious track\n\
 minimize\nmaximize (this window as big as possible)\nsnap left\nsnap right\n\
-show desktop (hide all windows)\ntake a screenshot\nfullscreen\nsearch for <words>\n\
+show desktop (hide all windows)\ntake a screenshot\nfullscreen\n\
+search for <words> (only when the sentence asks to search, not to open a result or a page)\n\
 type <words> (ONLY the exact text to type at the cursor; strip instructions like \"where my cursor is\", \"just\", \"not the full words\")\n\
 click <name of a button or link>\nshow numbers\nselect all\ncopy\npaste\nundo\nredo\nsave\n\
 go to the end\ndelete word\ndictation mode\nopen <app> and type <words>\n\
@@ -47,6 +48,7 @@ Cursor is there, just type hello -> type hello\n\
 just type in the hello, where my cursor is there, just the hello, not the full words -> type hello\n\
 All right, and go to new conversation -> click New conversation\n\
 find my invoice and rename it -> TASK\n\
+open the documentation for the Python print function -> TASK\n\
 I think lunch was great -> NONE";
 
 /// Live desktop and conversation context passed to the intent model.

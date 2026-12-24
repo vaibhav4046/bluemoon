@@ -554,7 +554,7 @@ pub fn listen(
                     continue;
                 }
             }
-            // The same answer to "Say confirm to close ...".
+            // The same answer to "Say confirm to click ...".
             match answer.and_then(|yes| session.answered(yes)) {
                 Some("") => {
                     session.say("Nothing changed.");
@@ -660,7 +660,8 @@ pub fn listen(
                 // The other words get the usual way: memory, then a model.
                 let is_named = words_for_us(&text, false).is_some();
                 text = unknown.join(" and ");
-                if is_named && !session.control.load(Ordering::SeqCst) {
+                // The name covers the whole sentence, so the rest keeps it in all modes.
+                if is_named {
                     text = format!("Blue Moon, {text}");
                 }
             }

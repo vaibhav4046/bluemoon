@@ -11,6 +11,8 @@ pub struct Compose {
     pub text: Option<String>,
     /// Press Enter after the text.
     pub send: bool,
+    /// Save the file after the text.
+    pub save: bool,
     /// Type the next sentences as dictation.
     pub dictate: bool,
 }
@@ -79,6 +81,24 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
             break;
         }
     }
+    // "type ..., then save the file": the order after the comma is not text.
+    let mut save = false;
+    for ending in [
+        &["then", "save", "the", "file"][..],
+        &["and", "save", "the", "file"],
+        &["then", "save", "it"],
+        &["and", "save", "it"],
+        &["then", "save"],
+    ] {
+        let Some(at) = rest.len().checked_sub(ending.len()).filter(|&at| at > 0) else {
+            continue;
+        };
+        let after_stop = rest[at - 1].0.ends_with([',', '.']);
+        if after_stop && starts(&rest[at..], ending) {
+            (rest, save) = (&rest[..at], true);
+            break;
+        }
+    }
     if verb == "ask" && is_one_of(rest.first(), &["it"]) {
         rest = &rest[1..];
     }
@@ -88,10 +108,16 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
     }
     let text = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
     let text = without_quotes(&text);
+    let text = if save {
+        text.trim_end_matches(',').to_string()
+    } else {
+        text
+    };
     let dictate = text.is_empty();
     Compose {
         app,
         send: send && !dictate,
+        save,
         text: (!dictate).then_some(text),
         dictate,
     }
@@ -116,6 +142,16 @@ fn is_a_job(rest: &[Word]) -> bool {
         "review",
         "poem",
         "story",
+        "function",
+        "script",
+        "code",
+        "program",
+        "class",
+        "method",
+        "list",
+        "table",
+        "paragraph",
+        "note",
     ];
     // The recognizer can drop "a": "write mail to Sam".
     let is_to_someone = rest.len() > 2 && KINDS.contains(&rest[0].1.as_str()) && rest[1].1 == "to";
@@ -190,13 +226,18 @@ pub fn parse(spoken: &str) -> Option<Compose> {
                 .contains(&app.len())
                 .then(|| finish(Some(name(app)), &w[at].1, &w[at + 1..]));
         }
+        // "github.com" keeps a dot inside the word. A full stop does not.
+        let is_address = |said: &str| said.trim_end_matches(['.', ',', '?', '!']).contains('.');
         let plain = go_to
             && (1..=3).contains(&w.len())
-            && !w.iter().any(|x| NOT_APPS.contains(&x.1.as_str()));
+            && !w
+                .iter()
+                .any(|x| NOT_APPS.contains(&x.1.as_str()) || is_address(x.0));
         return plain.then(|| Compose {
             app: Some(name(w)),
             text: None,
             send: false,
+            save: false,
             dictate: false,
         });
     }
@@ -234,6 +275,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn save_after_typing_is_an_order_and_code_is_a_job() {
+        let ask = parse("type the harbor is near the meadow, then save the file").unwrap();
+        assert_eq!(ask.text.as_deref(), Some("the harbor is near the meadow"));
+        assert!(ask.save && !ask.send);
+        let ask = parse("type I will work hard and save it").unwrap();
+        assert!(!ask.save, "no comma, so all words are text");
+        assert!(is_job("write a Python function called add, then save"));
+        assert!(is_job(
+            "write a list with three lines, river, falcon, and water"
+        ));
+    }
+
+    #[test]
     fn a_writing_job_is_known_at_once() {
         assert!(is_job("write a mail to Sam that says I am late"));
         assert!(is_job("Write mail to Sam."));
@@ -258,6 +312,7 @@ mod tests {
                 app: app.map(str::to_string),
                 text: text.map(str::to_string),
                 send,
+                save: false,
                 dictate,
             }),
             "{spoken:?}"
@@ -370,6 +425,10 @@ mod tests {
     fn other_speech_is_not_taken() {
         for spoken in [
             "go to sleep",
+            // A web address is not an application name. The recognizer can
+            // hear it wrong, so the model reads it.
+            "go to gethub.com",
+            "go to arciv.org.",
             "go back",
             "go to the next tab",
             "open Notepad",
@@ -384,5 +443,15 @@ mod tests {
         ] {
             assert_eq!(parse(spoken), None, "{spoken:?}");
         }
+    }
+    #[test]
+    fn words_that_name_a_place_are_work() {
+        for said in [
+            "type Blue Moon in the text input box and then submit the form",
+            "type Sam in the name field",
+        ] {
+            assert_eq!(parse(said), None, "{said}");
+        }
+        assert!(parse("type the cat is in the house").is_some());
     }
 }
