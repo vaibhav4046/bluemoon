@@ -98,11 +98,23 @@ pub fn looks_like_type_instruction(text: &str) -> bool {
     // "... in the name box and then submit the form": a second step.
     let at = |i: usize| words.get(i).map_or("", |w| w.trim_matches([',', '.']));
     let has_second_step = (0..n).any(|i| {
-        let submits = ["and", "then"].contains(&at(i)) && at(i + 1) == "submit";
+        // "submit your comments" is text. "and submit the form" is a step.
+        let submits = ["and", "then"].contains(&at(i))
+            && at(i + 1) == "submit"
+            && (i + 2 >= n
+                || at(i + 2) == "it"
+                || (["the", "this"].contains(&at(i + 2)) && ["form", "page"].contains(&at(i + 3))));
+        // "in the field" is text. "in the name field" names a control.
+        const CONTROLS: &[&str] = &[
+            "text", "input", "search", "name", "email", "message", "chat", "comment", "address",
+            "password",
+        ];
         let place = ["in", "into"].contains(&at(i))
             && at(i + 1) == "the"
             && (i + 2..i + 6).any(|end| {
-                ["box", "field"].contains(&at(end)) && ["", "and", "then"].contains(&at(end + 1))
+                ["box", "field"].contains(&at(end))
+                    && (["and", "then"].contains(&at(end + 1))
+                        || (at(end + 1).is_empty() && CONTROLS.contains(&at(end - 1))))
             });
         submits || place
     });
@@ -991,5 +1003,26 @@ mod tests {
         )
         .is_none());
         assert!(match_instant("open youtube and play bidi jalai le", &ctx(), &mut st, 0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn dictation_that_names_a_field_or_submit_is_still_text() {
+        for text in [
+            "our engineers work in the field.",
+            "please review the draft and submit your comments by friday",
+        ] {
+            assert!(!looks_like_type_instruction(text), "{text}");
+        }
+        for text in [
+            "blue moon in the text input box and then submit the form",
+            "hello and submit it",
+        ] {
+            assert!(looks_like_type_instruction(text), "{text}");
+        }
     }
 }

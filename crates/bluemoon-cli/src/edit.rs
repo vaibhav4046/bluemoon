@@ -164,7 +164,7 @@ pub fn plain(spoken: &str) -> String {
     }
     // "The cursor is there, just type hello": the order is at the end. A comma
     // or a period must come before it, so "I will just type it" stays talk.
-    const PLACE: &[&str] = &["cursor", "box", "field", "chat", "there", "here"];
+    const PLACE: &[&str] = &["cursor"];
     let is_text = words
         .first()
         .is_some_and(|w| ["type", "write"].contains(&key(w).as_str()));
@@ -366,5 +366,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(wrong.finish(""), (9, String::new()));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn words_before_just_type_stay_unless_they_name_the_cursor() {
+        for said in [
+            "When the box appears, just type your password.",
+            "If you get stuck there, just type help.",
+        ] {
+            assert_eq!(plain(said), said);
+        }
     }
 }

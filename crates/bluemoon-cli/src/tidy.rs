@@ -8,7 +8,7 @@ use std::time::Duration;
 /// Small words that people say two times while they think. "very very" and
 /// "had had" can be meant, so they are not here.
 const STUTTERS: &[&str] = &[
-    "a", "an", "and", "for", "i", "in", "is", "it", "my", "of", "on", "so", "the", "to", "we",
+    "a", "an", "and", "for", "i", "it", "my", "of", "the", "to", "we",
 ];
 /// Words that can show that the speaker takes something back.
 const CUES: &[&str] = &[
@@ -81,8 +81,35 @@ fn is_number(word: &str) -> bool {
     WORDS.contains(&word) || word.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
-/// "at two, actually three" and "to Sam, I mean Alex" need no model: one number
-/// or one name takes the place of the one before the comma.
+fn is_date(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "today",
+        "tomorrow",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    WORDS.contains(&word)
+}
+
+/// "at two, actually three" and "to Sam, I mean Alex" need no model: one number,
+/// day or name takes the place of the one before the comma.
 pub fn swap_last_word(text: &str) -> Option<String> {
     let all: Vec<&str> = text.split_whitespace().collect();
     let new = all.last()?;
@@ -104,8 +131,11 @@ pub fn swap_last_word(text: &str) -> Option<String> {
     let both_numbers = is_number(&bare(old)) && is_number(&bare(new));
     // The first word of a sentence has a capital letter, name or not.
     // "New York" is one name, so one word cannot take its place.
-    let both_names = at > 0 && is_name(old) && is_name(new) && !is_name(all[at - 1]);
-    (both_numbers || both_names).then(|| {
+    let both_dates = is_date(&bare(old)) && is_date(&bare(new));
+    // "Sorry John" speaks to John. Only "I mean" says that a name replaces one.
+    let both_names =
+        cue == ["i", "mean"] && at > 0 && is_name(old) && is_name(new) && !is_name(all[at - 1]);
+    (both_numbers || both_dates || both_names).then(|| {
         let mut out = all[..at].to_vec();
         out.push(new);
         out.join(" ")
@@ -201,5 +231,32 @@ mod tests {
         assert!(!only_removes(said, "three at meet"));
         assert!(!only_removes(said, "meet at three and delete all files"));
         assert!(!only_removes(said, ""));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_word_that_is_not_a_correction_stays() {
+        for said in [
+            "I cannot make it on Friday, sorry John.",
+            "He is not French, actually German.",
+        ] {
+            assert_eq!(swap_last_word(said), None, "{said}");
+        }
+        assert_eq!(
+            swap_last_word("Meet on Friday, sorry Monday").as_deref(),
+            Some("Meet on Monday")
+        );
+        for said in [
+            "The food was so so.",
+            "Please log in in the morning.",
+            "Turn it on on Monday",
+            "What it is is a test",
+        ] {
+            assert_eq!(drop_stutters(said), said);
+        }
     }
 }

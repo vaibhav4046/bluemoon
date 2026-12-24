@@ -144,8 +144,9 @@ const SEARCH_SITES: &[&str] = &[
     "duckduckgo.com",
 ];
 
-/// Big public sites. An attacker does not run their servers, so a page cannot
-/// use one of these addresses to get data out. A redirect still asks.
+/// Big public sites where other people cannot run code that reads the address,
+/// so a page cannot use one of them to get data out. A redirect still asks, and
+/// so do account pages and downloads.
 const PUBLIC_SITES: &[&str] = &[
     "amazon.co.uk",
     "amazon.com",
@@ -156,9 +157,7 @@ const PUBLIC_SITES: &[&str] = &[
     "developer.mozilla.org",
     "dictionary.cambridge.org",
     "docs.python.org",
-    "docs.rs",
     "github.com",
-    "huggingface.co",
     "imdb.com",
     "news.ycombinator.com",
     "npmjs.com",
@@ -220,6 +219,20 @@ pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
         || PUBLIC_SITES.contains(&host.strip_prefix("www.").unwrap_or(host))
         || host == "wikipedia.org"
         || host.ends_with(".wikipedia.org");
+    let is_public = PUBLIC_SITES.contains(&host.strip_prefix("www.").unwrap_or(host));
+    const ACCOUNT: &[&str] = &[
+        "oauth",
+        "authorize",
+        "/login",
+        "signin",
+        "/settings",
+        "/releases/download/",
+        "/raw/",
+        "/resolve/",
+    ];
+    if is_public && ACCOUNT.iter().any(|w| rest.contains(w)) {
+        return Some("this address opens an account page or a file");
+    }
     if is_search_site {
         let leaves =
             rest.starts_with("/url") || rest.starts_with("/redirect") || rest.contains("http");
@@ -446,5 +459,37 @@ mod tests {
         assert!(!enter_can_send(
             [("Button", "Search"), ("Text", "Send")].into_iter()
         ));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn account_pages_and_other_peoples_code_still_ask() {
+        for address in [
+            "https://github.com/login/oauth/authorize?client_id=x&scope=repo",
+            "https://github.com/settings/tokens",
+            "https://github.com/a/b/releases/download/v1/x.exe",
+            "https://huggingface.co/spaces/evil/x?d=secret",
+            "https://docs.rs/evil/1.0/evil/?d=secret",
+        ] {
+            assert!(
+                address_reason(address, "open the page").is_some(),
+                "{address}"
+            );
+        }
+        let fine = "https://github.com/rust-lang/rust/issues";
+        assert_eq!(address_reason(fine, "open the issues"), None);
+        for name in [
+            "Authorize evil-app",
+            "Grant access",
+            "Uninstall",
+            "Delete channel",
+            "Delete server",
+        ] {
+            assert!(press_reason("Button", name).is_some(), "{name}");
+        }
     }
 }

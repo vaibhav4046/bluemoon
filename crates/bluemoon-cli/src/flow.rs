@@ -710,7 +710,10 @@ pub fn listen(
                 let mut share = settings.with_saved_services();
                 share.model.planner = planner.clone().unwrap_or_default();
                 // A model gets the words only after the user agreed to its company.
-                let agreed = if crate::consent::is_given(&share, |_| false) {
+                // Words said over a private app stay on this PC.
+                let agreed = if desktop.private_app().is_none()
+                    && crate::consent::is_given(&share, |_| false)
+                {
                     models.as_slice()
                 } else {
                     &[]

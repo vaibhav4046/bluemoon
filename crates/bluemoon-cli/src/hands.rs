@@ -101,6 +101,15 @@ fn has_drive_path(text: &str) -> bool {
 }
 
 fn new_lines(text: &str) -> String {
+    let is_account = text.split_once('\\').is_some_and(|(before, _)| {
+        !before.is_empty() && before.chars().all(|c| c.is_ascii_uppercase())
+    });
+    let is_file = text.rsplit_once('.').is_some_and(|(_, end)| {
+        (1..=4).contains(&end.len()) && end.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if !text.contains(' ') && (is_account || is_file) {
+        return text.to_string();
+    }
     // In "D:\new" the two characters are a part of the path.
     if text.starts_with("\\\\") || has_drive_path(text) {
         return text.to_string();
@@ -423,42 +432,62 @@ const CHATS: &[&str] = &[
     "signal",
 ];
 
-/// True when the key can send a form or a message, or destroy for ever. Other
-/// keys type and move, and ask nothing.
+/// Keys that move, select or copy, and keys whose work can be undone (Delete
+/// puts a file in the bin, Ctrl+W closes a tab). All other keys ask: a key can type, send or
+/// delete, and text on a page can choose which key the model names.
+const HARMLESS_KEYS: &[&str] = &[
+    "tab",
+    "shift+tab",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "escape",
+    "esc",
+    "f2",
+    "f5",
+    "ctrl+a",
+    "ctrl+b",
+    "ctrl+c",
+    "ctrl+f",
+    "ctrl+i",
+    "ctrl+l",
+    "ctrl+n",
+    "ctrl+s",
+    "ctrl+t",
+    "ctrl+u",
+    "ctrl+x",
+    "ctrl+y",
+    "ctrl+z",
+    "ctrl+tab",
+    "ctrl+home",
+    "ctrl+end",
+    "delete",
+    "backspace",
+    "ctrl+w",
+];
+
+fn is_harmless_key(chord: &str) -> bool {
+    let plain = chord.replace("control", "ctrl").replace(' ', "");
+    HARMLESS_KEYS.contains(&plain.as_str())
+}
+
+/// True when the chord needs a yes. Enter and Space alone depend on what they
+/// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
-    let keys: Vec<String> = windows_chord(chord)
+    let keys: Vec<String> = chord
         .split('+')
         .map(bluemoon_input::keys::normalize)
         .collect();
-    let has = |wanted: &[&str]| keys.iter().any(|k| wanted.contains(&k.as_str()));
-    let shift = has(&["shift", "rightshift"]);
-    let ctrl = has(&["control", "rightcontrol"]);
-    let enter = has(&["return", "enter"]);
-    // Permanent delete, and "send" in many programs.
-    if (shift && has(&["forwarddelete"])) || (ctrl && enter) {
-        return true;
-    }
-    // The Run box and the admin menu start any command.
-    if has(&["cmd", "rightcmd"]) && has(&["r", "x"]) {
-        return true;
-    }
-    if has(&["option", "rightoption"]) {
-        let title = window.title().to_lowercase();
-        // Alt+S sends a mail. Alt+Y agrees in a dialog.
-        let sends = has(&["s"]) && CHATS.iter().any(|c| title.contains(c));
-        let agrees = has(&["y"])
-            && window.read().is_ok_and(|controls| {
-                controls
-                    .iter()
-                    .any(|e| e.role == "Button" && e.name.eq_ignore_ascii_case("yes"))
-            });
-        return sends || agrees;
-    }
-    // Shift+Enter only starts a new line.
-    let lone_enter = keys.len() == 1 && enter;
-    let lone_space = keys.len() == 1 && has(&["space"]);
+    let lone = |wanted: &[&str]| keys.len() == 1 && wanted.contains(&keys[0].as_str());
+    let lone_enter = lone(&["return", "enter"]);
+    let lone_space = lone(&["space"]);
     if !lone_enter && !lone_space {
-        return false;
+        return !is_harmless_key(chord);
     }
     let focused = window.focused();
     // Enter in a message or comment field sends it.
@@ -524,16 +553,35 @@ fn look(window: &mut dyn Window) -> Option<(String, String, String)> {
     Some((window.title(), list(&controls), window.text()))
 }
 
+/// True when the task asks to change text that is there.
+fn asks_to_change(task: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "replace",
+        "rewrite",
+        "change",
+        "fix",
+        "correct",
+        "edit",
+        "delete",
+        "remove",
+        "translate",
+        "shorten",
+        "rephrase",
+        "update",
+        "format",
+        "improve",
+    ];
+    task.split(|c: char| !c.is_alphanumeric())
+        .any(|w| VERBS.contains(&w.to_lowercase().as_str()))
+}
+
 /// True when `text` in place of the document loses what is in it, and the task
 /// did not ask for that.
 fn wipes(window: &mut dyn Window, control: &UiaElement, text: &str, task: &str) -> bool {
     if control.role != "Document" {
         return false;
     }
-    let asked = task
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| ["replace", "rewrite", "change"].contains(&w.to_lowercase().as_str()));
-    if asked {
+    if asks_to_change(task) {
         return false;
     }
     let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
@@ -577,16 +625,22 @@ fn may_go(window: &mut dyn Window, address: &str, task: &str) -> Result<(), Stri
         .ok_or_else(|| "the user did not agree".into())
 }
 
+/// A file that runs when it is opened.
+fn is_program(name: &str) -> bool {
+    const ENDINGS: &[&str] = &[
+        ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".msi", ".reg", ".hta",
+    ];
+    let low = name.trim().to_lowercase();
+    ENDINGS.iter().any(|end| low.ends_with(end))
+}
+
 /// An application or a website by its name. Never a file or a script.
 fn is_plain_name(name: &str) -> bool {
     let low = name.trim().to_lowercase();
     let is_web = low.starts_with("https://") || low.starts_with("http://");
-    let program = [
-        ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".msi", ".reg", ".hta",
-    ];
     !low.contains('\\')
         && (is_web || (!low.contains(':') && !low.starts_with('/')))
-        && !program.iter().any(|end| low.ends_with(end))
+        && !is_program(&low)
         && !bluemoon_safety::rules::names_a_shell(name)
 }
 
@@ -768,6 +822,10 @@ fn act(
                 })
             {
                 why = Some("this can post what you wrote");
+            }
+            let opens = matches!(action, Act::Dbl(_));
+            if why.is_none() && opens && is_program(&control.name) {
+                why = Some("this runs a program");
             }
             // Two clicks on "Send" can send two times.
             let is_item = ["ListItem", "DataItem", "TreeItem"].contains(&control.role.as_str());
@@ -1798,12 +1856,9 @@ mod tests {
         ] {
             assert!(sends_or_destroys(risky, &mut form), "{risky}");
         }
-        for fine in ["shift+enter", "win+e", "alt+s"] {
-            assert!(!sends_or_destroys(fine, &mut form), "{fine}");
-        }
         assert_eq!(new_lines(r"D:\new\test.txt"), r"D:\new\test.txt");
         assert_eq!(new_lines(r"Items:\n- milk"), "Items:\n- milk");
-        assert!(!sends_or_destroys("shift+backspace", &mut form));
+        assert!(sends_or_destroys("shift+backspace", &mut form));
     }
 
     #[test]
@@ -2155,11 +2210,11 @@ mod tests {
         let mut form = Form::new();
         form.controls.clear();
         for fine in [
-            "tab", "ctrl+s", "period", "t", "delete", "ctrl+w", "space", "enter",
+            "tab", "ctrl+s", "escape", "space", "enter", "delete", "ctrl+w",
         ] {
             assert!(!sends_or_destroys(fine, &mut form), "{fine}");
         }
-        for risky in ["shift+delete", "ctrl+enter", "control+enter"] {
+        for risky in ["shift+delete", "ctrl+enter", "control+enter", "period", "t"] {
             assert!(sends_or_destroys(risky, &mut form), "{risky}");
         }
         // A form with a button that sends: Enter sends it.
@@ -2555,5 +2610,47 @@ mod tests {
     fn a_window_without_controls_needs_eyes() {
         let mut form = Form::default();
         assert!(matches!(go(&mut form, &["done"]).0, Outcome::NeedsEyes(_)));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_that_is_not_known_to_be_harmless_asks() {
+        struct Plain;
+        let mut window = Plain;
+        for risky in [
+            "e",
+            "period",
+            "shift+slash",
+            "shift+space",
+            "shift+enter",
+            "enter+tab",
+            "win",
+            "alt+s",
+            "ctrl+v",
+            "y",
+            "shift+delete",
+        ] {
+            assert!(!is_harmless_key(risky), "{risky}");
+        }
+        for fine in [
+            "tab",
+            "ctrl+s",
+            "control+l",
+            "escape",
+            "delete",
+            "ctrl+w",
+            "page down",
+        ] {
+            assert!(is_harmless_key(fine), "{fine}");
+        }
+        let _ = &mut window;
+        assert!(is_program("Setup.EXE") && !is_program("notes.txt"));
+        assert_eq!(new_lines(r"CORP\nancy"), r"CORP\nancy");
+        assert!(asks_to_change("fix the spelling in this note"));
+        assert!(!asks_to_change("add a line to the note"));
     }
 }

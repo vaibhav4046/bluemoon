@@ -87,7 +87,6 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
         &["then", "save", "the", "file"][..],
         &["and", "save", "the", "file"],
         &["then", "save", "it"],
-        &["and", "save", "it"],
         &["then", "save"],
     ] {
         let Some(at) = rest.len().checked_sub(ending.len()).filter(|&at| at > 0) else {
@@ -156,13 +155,19 @@ fn is_a_job(rest: &[Word]) -> bool {
     // The recognizer can drop "a": "write mail to Sam".
     let is_to_someone = rest.len() > 2 && KINDS.contains(&rest[0].1.as_str()) && rest[1].1 == "to";
     let starts = is_one_of(rest.first(), &["a", "an", "the", "my"]);
-    is_to_someone
-        || starts
-            && rest
-                .iter()
-                .skip(1)
-                .take(3)
-                .any(|w| KINDS.contains(&w.1.as_str()))
+    // "my zip code is 560001" is a statement. A job ends at the kind of thing,
+    // or says next what it is for.
+    const AFTER: &[&str] = &[
+        "to", "that", "for", "about", "with", "called", "which", "of", "saying", "named", "in",
+        "on", "from",
+    ];
+    let is_the_thing = |i: usize| {
+        let next = rest.get(i + 1);
+        KINDS.contains(&rest[i].1.as_str())
+            && (rest[i].0.ends_with([',', '.'])
+                || next.is_none_or(|n| AFTER.contains(&n.1.as_str())))
+    };
+    is_to_someone || starts && (1..rest.len().min(4)).any(is_the_thing)
 }
 
 /// "Write a mail to Sam ..." is clearly work for the screen agent.
@@ -453,5 +458,20 @@ mod tests {
             assert_eq!(parse(said), None, "{said}");
         }
         assert!(parse("type the cat is in the house").is_some());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_statement_is_text_and_and_save_it_is_text() {
+        assert!(!is_job("write my zip code is 560001"));
+        assert!(!is_job("write the class starts at nine"));
+        assert!(is_job("write a short reply."));
+        assert!(is_job("write the mail to Sam"));
+        let ask = parse("type cut out the coupon, and save it.").unwrap();
+        assert!(!ask.save);
     }
 }
