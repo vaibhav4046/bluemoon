@@ -452,7 +452,7 @@ pub fn run(
             Ok(format!("checked, \"{old}\" is now \"{new}\""))
         }
         FileAct::Move(names, to) => move_all(folder, names, to),
-        FileAct::Make(new, from, how) => make(folder, new, from, how, stop),
+        FileAct::Make(new, from, how) => make(folder, new, from, how, task, stop),
         FileAct::Read(name) => read(folder, name, task, confirm),
         FileAct::Write(name, text) => {
             let path = fresh(folder, name, Some("new.txt"))?;
@@ -590,11 +590,68 @@ fn holds_part_of(home: &Path, item: &Path) -> bool {
     names.peek().is_some() && names.all(|n| item.join(n).symlink_metadata().is_ok())
 }
 
+/// The words in small letters. "clip one", "clip1" and "Clip 1" are the same.
+fn spoken_words(text: &str) -> Vec<String> {
+    const NUMBERS: [&str; 11] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    let mut out = Vec::new();
+    for mut word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        while let Some(first) = word.chars().next() {
+            let is_digit = first.is_ascii_digit();
+            let end = word.find(|c: char| c.is_ascii_digit() != is_digit);
+            let (part, after) = word.split_at(end.unwrap_or(word.len()));
+            let number = NUMBERS.iter().position(|n| *n == part);
+            out.push(number.map_or(part.to_string(), |n| n.to_string()));
+            word = after;
+        }
+    }
+    out
+}
+
+/// The clips in the order in which the words of the user name them. A model can
+/// give them in another order. When a name is not in the words, or the user
+/// added words later, the order of the model stays.
+fn in_spoken_order(paths: Vec<PathBuf>, task: &str) -> Vec<PathBuf> {
+    if task.contains("The user adds:") {
+        return paths;
+    }
+    // Facts and notes about the user come in brackets.
+    let task = task.split(" (").next().unwrap_or(task);
+    // A word that one name took is not there for the next name.
+    let mut said: Vec<Option<String>> = spoken_words(task).into_iter().map(Some).collect();
+    let names: Vec<Vec<String>> = paths
+        .iter()
+        .map(|p| spoken_words(&p.file_stem().unwrap_or_default().to_string_lossy()))
+        .collect();
+    // The longest first: "beach" is also in "beach 2".
+    let mut longest: Vec<usize> = (0..paths.len()).collect();
+    longest.sort_by_key(|&i| std::cmp::Reverse(names[i].len()));
+    let mut places = vec![0; paths.len()];
+    for i in longest {
+        let name = &names[i];
+        let is_name =
+            |some: &[Option<String>]| some.iter().zip(name).all(|(s, n)| s.as_ref() == Some(n));
+        let found = (!name.is_empty())
+            .then(|| said.windows(name.len()).position(is_name))
+            .flatten();
+        let Some(at) = found else {
+            return paths;
+        };
+        said[at..at + name.len()].fill(None);
+        places[i] = at;
+    }
+    let mut placed: Vec<(usize, PathBuf)> = places.into_iter().zip(paths).collect();
+    placed.sort_by_key(|(at, _)| *at);
+    placed.into_iter().map(|(_, path)| path).collect()
+}
+
 fn make(
     folder: &Path,
     new: &str,
     from: &[String],
     how: &How,
+    task: &str,
     stop: &AtomicBool,
 ) -> Result<String, String> {
     let items = find_all(folder, from)?;
@@ -635,7 +692,7 @@ fn make(
             return Err("cut one video first, then join".into());
         }
         let mut file = Reserved::new(to)?;
-        video(&paths, &file.path, how, stop)?;
+        video(&in_spoken_order(paths, task), &file.path, how, stop)?;
         file.is_good = true;
     } else if NEW_PICTURES.contains(&end.as_str()) && paths.len() == 1 && all_are(PICTURES) {
         if how.start.is_some() || how.end.is_some() || how.is_mute {

@@ -301,6 +301,12 @@ fn a_video_is_cut_joined_made_small_and_made_silent() {
     go(at, "make \"both.mp4\" from \"out.mp4\" \"small.mp4\"").unwrap();
     let (seconds, _, _) = look("both.mp4");
     assert!((seconds - 7.0).abs() < 0.6, "{seconds}");
+    // The model gave the clips in the wrong order. The new video has the size
+    // of the first clip, so the size shows the order.
+    let act = line("make \"turned.mp4\" from \"out.mp4\" \"small.mp4\"");
+    let stop = AtomicBool::new(false);
+    run(at, &act, "join small and then out", &stop, &mut |_| false).unwrap();
+    assert_eq!(look("turned.mp4").1, (160, 90));
     assert!(go(at, "make \"none.mp4\" from \"clip\" start 9").is_err());
     assert!(!at.join("none.mp4").exists());
 }
@@ -316,6 +322,34 @@ fn an_item_without_its_ending_is_still_a_program() {
     assert!(super::hides_program(dir.path(), "tool"));
     assert!(!super::hides_program(dir.path(), "notes"));
     assert!(!super::hides_program(dir.path(), "setup"));
+}
+
+#[test]
+fn clips_are_joined_in_the_order_of_the_words() {
+    let order = |clips: &[&str], task: &str| -> Vec<String> {
+        let paths = clips.iter().map(PathBuf::from).collect();
+        let sorted = in_spoken_order(paths, task);
+        sorted.iter().map(|p| name_of(p)).collect()
+    };
+    let two = ["city.mp4", "sea.mp4"];
+    assert_eq!(order(&two, "join sea and city"), ["sea.mp4", "city.mp4"]);
+    assert_eq!(order(&two, "join city and sea"), two);
+    // A name that the words do not have: the model decides.
+    assert_eq!(order(&two, "join the sea video with the other"), two);
+    assert_eq!(order(&two, "join my videos"), two);
+    // "2" is "two", and "beach" is not found in the words of "beach 2".
+    let numbers = ["beach.mp4", "beach2.mp4"];
+    assert_eq!(
+        order(&numbers, "join beach two, then beach"),
+        ["beach2.mp4", "beach.mp4"]
+    );
+    // The notes about the user are not words of the user.
+    assert_eq!(
+        order(&two, "join them (facts about the user: likes sea, city)"),
+        two
+    );
+    // Words that came later can say another order.
+    assert_eq!(order(&two, "join sea and city. The user adds: no"), two);
 }
 
 #[test]
