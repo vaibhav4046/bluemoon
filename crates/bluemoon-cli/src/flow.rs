@@ -270,6 +270,11 @@ fn is_many_steps(task: &str) -> bool {
     })
 }
 
+/// A sentence this long is not one instant command.
+fn is_long(task: &str) -> bool {
+    task.split_whitespace().count() >= 9
+}
+
 /// True when `task` is handled deterministically by local rules without calling
 /// the context-aware intent model.
 fn is_direct_rule(task: &str) -> bool {
@@ -775,7 +780,7 @@ pub fn listen(
                             && !crate::compose::is_job(task)
                             // A heard address can be wrong, and that call corrects it.
                             && !(has_name
-                                && is_many_steps(task)
+                                && (is_many_steps(task) || is_long(task))
                                 && !crate::stream::names_an_address(task))
                     }
                     _ => false,
@@ -1264,5 +1269,21 @@ mod step_tests {
         ] {
             assert!(!is_many_steps(said), "{said}");
         }
+    }
+}
+
+#[cfg(test)]
+mod long_tests {
+    use super::is_long;
+
+    #[test]
+    fn a_long_sentence_is_work_and_a_short_one_can_be_a_command() {
+        assert!(is_long(
+            "show me car directions from London to Oxford on this map"
+        ));
+        assert!(is_long(
+            "look up the word serendipity in the Cambridge dictionary"
+        ));
+        assert!(!is_long("turn the volume up a little"));
     }
 }

@@ -15,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -165,7 +166,7 @@ def attempt(name, start, say, patterns, voice, agent):
     log = wav.with_suffix('.log')
     line = command(agent, wav, say, voice)
     # An address that Blue Moon opens must land in the test profile, not in the profile of the person.
-    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8',
+    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
                BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
     close_leftovers()
     browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
@@ -175,10 +176,24 @@ def attempt(name, start, say, patterns, voice, agent):
             return dict(row, result='not run', why='the browser did not come to the front')
         began, seen, took = time.time(), '', None
         with log.open('w', encoding='utf-8', errors='replace') as out:
-            flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT)
+            flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
+            # When the agent had the words: the end of speech, or the task line of Freefall.
+            # Both programs are timed from there, so the start and the speaking do not count.
+            heard = []
+
+            def pump():
+                for row_of_log in flow.stdout:
+                    out.write(row_of_log)
+                    out.flush()
+                    spoke = re.search(r'(\d+) ms after the last word', row_of_log)
+                    if not heard and (spoke or '] task:' in row_of_log):
+                        heard.append(time.time() - began - (int(spoke[1]) / 1000 if spoke else 0))
+
+            reader = threading.Thread(target=pump, daemon=True)
+            reader.start()
             while time.time() - began < LIMIT and flow.poll() is None:
-                time.sleep(3)
+                time.sleep(1)
                 seen = address()
                 if seen and all(re.search(p, seen) for p in patterns):
                     took = round(time.time() - began)
@@ -193,9 +208,12 @@ def attempt(name, start, say, patterns, voice, agent):
                 seen = address()
                 if seen and all(re.search(p, seen) for p in patterns):
                     took = round(time.time() - began)
+            reader.join(timeout=10)
         if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
             return dict(row, result='not run', why='the person used the PC')
-        return dict(row, result='pass' if took else 'fail', seconds=took, address=seen, log=log.name)
+        after = round(took - heard[0], 1) if took and heard else None
+        return dict(row, result='pass' if took else 'fail', seconds=took, after_words=after, address=seen,
+                    log=log.name)
     finally:
         for h in windows(browser.pid):
             ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), 0x0010, 0, 0)
@@ -223,7 +241,8 @@ def main(wanted):
         row = attempt(name, start, say, patterns, VOICES[index % 2], agent)
         rows.append(row)
         out.write_text(json.dumps(rows, indent=1), encoding='utf-8')
-        print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s  {row.get('address', row.get('why', ''))}", flush=True)
+        print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s, after the words {row.get('after_words') or '-'} s  "
+              f"{row.get('address', row.get('why', ''))}", flush=True)
         if row.get('why') == 'the person used the PC':
             break
     ran = [r for r in rows if r['result'] != 'not run']

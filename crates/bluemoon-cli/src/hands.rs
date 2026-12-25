@@ -599,6 +599,31 @@ fn why_doubt(
     Some(doubt.to_string())
 }
 
+/// A read of the window is this long still the window.
+const FRESH: Duration = Duration::from_millis(500);
+
+/// The last read of a window, kept until something can have changed it. On a
+/// large page a read takes seconds, and the agent asked for the same one twice.
+#[derive(Default)]
+struct LastRead(Option<(std::time::Instant, isize, Vec<UiaElement>)>);
+
+impl LastRead {
+    fn get(&self, window: isize) -> Option<Vec<UiaElement>> {
+        self.0
+            .as_ref()
+            .filter(|(at, of, _)| *of == window && at.elapsed() < FRESH)
+            .map(|(_, _, controls)| controls.clone())
+    }
+
+    fn keep(&mut self, window: isize, controls: &[UiaElement]) {
+        self.0 = Some((std::time::Instant::now(), window, controls.to_vec()));
+    }
+
+    fn drop_it(&mut self) {
+        self.0 = None;
+    }
+}
+
 /// True when the chord needs a yes. Enter and Space alone depend on what they
 /// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
@@ -1631,6 +1656,8 @@ mod real {
         before: std::collections::HashSet<isize>,
         /// The agent copied or cut in this task.
         copied: bool,
+        /// Dropped by every step, pause and wait.
+        last_read: LastRead,
     }
 
     fn line(text: &str) -> Result<(), String> {
@@ -1652,6 +1679,7 @@ mod real {
                 launched: None,
                 before: Default::default(),
                 copied: false,
+                last_read: LastRead::default(),
                 asks: true,
             })
         }
@@ -1719,6 +1747,7 @@ mod real {
         }
 
         fn focus(&mut self, control: &UiaElement) {
+            self.last_read.drop_it();
             if let Ok(hwnd) = self.front() {
                 // Where the focus went is examined next.
                 let _ = self.engine.act(hwnd, control, UiaAction::Focus, None);
@@ -1727,9 +1756,15 @@ mod real {
 
         fn read(&mut self) -> Result<Vec<UiaElement>, String> {
             let hwnd = self.front()?;
-            self.engine
+            if let Some(controls) = self.last_read.get(hwnd) {
+                return Ok(controls);
+            }
+            let controls = self
+                .engine
                 .tree(hwnd, MAX_CONTROLS)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            self.last_read.keep(hwnd, &controls);
+            Ok(controls)
         }
 
         fn text(&mut self) -> String {
@@ -1741,6 +1776,7 @@ mod real {
         }
 
         fn set(&mut self, control: &UiaElement, text: &str) -> Result<(), String> {
+            self.last_read.drop_it();
             let hwnd = self.front()?;
             self.engine
                 .act(hwnd, control, UiaAction::SetValue, Some(text))
@@ -1748,6 +1784,7 @@ mod real {
         }
 
         fn type_over(&mut self, control: &UiaElement, text: &str) -> Result<(), String> {
+            self.last_read.drop_it();
             let hwnd = self.front()?;
             if self
                 .engine
@@ -1767,6 +1804,7 @@ mod real {
         }
 
         fn press(&mut self, control: &UiaElement) -> Result<(), String> {
+            self.last_read.drop_it();
             let hwnd = self.front()?;
             self.note();
             // A file or a row is selected, not opened: F2, Delete and copy act
@@ -1796,6 +1834,7 @@ mod real {
         }
 
         fn add_selection(&mut self, control: &UiaElement) -> Result<(), String> {
+            self.last_read.drop_it();
             let hwnd = self.front()?;
             self.note();
             self.engine
@@ -1804,6 +1843,7 @@ mod real {
         }
 
         fn double(&mut self, control: &UiaElement) -> Result<(), String> {
+            self.last_read.drop_it();
             self.front()?;
             self.note();
             self.before = windows_now();
@@ -1814,6 +1854,7 @@ mod real {
         }
 
         fn right_click(&mut self, control: &UiaElement) -> Result<(), String> {
+            self.last_read.drop_it();
             self.front()?;
             self.note();
             let at = control.rect.center();
@@ -1821,6 +1862,7 @@ mod real {
         }
 
         fn type_keys(&mut self, text: &str) -> Result<(), String> {
+            self.last_read.drop_it();
             self.front()?;
             self.note();
             crate::session::send(&bluemoon_core::dsl::Command::Type { text: text.into() })
@@ -1833,6 +1875,7 @@ mod real {
         }
 
         fn key(&mut self, chord: &str) -> Result<(), String> {
+            self.last_read.drop_it();
             self.front()?;
             self.note();
             let keys: Vec<String> = chord.split('+').map(|k| k.trim().to_string()).collect();
@@ -1847,6 +1890,7 @@ mod real {
         }
 
         fn scroll(&mut self, down: bool) -> Result<(), String> {
+            self.last_read.drop_it();
             self.front()?;
             let rect = winlist::foreground().ok_or("no window in front")?.rect;
             let at = rect.center();
@@ -1855,6 +1899,7 @@ mod real {
         }
 
         fn open(&mut self, name: &str) -> Result<(), String> {
+            self.last_read.drop_it();
             self.note();
             // A second open of a slow program keeps the first list of windows:
             // its window can be there already.
@@ -1881,6 +1926,7 @@ mod real {
         }
 
         fn confirm(&mut self, what: &str) -> bool {
+            self.last_read.drop_it();
             // The user can turn the questions off: safety.confirm_risky.
             if !self.asks {
                 eprintln!("        not asked: {what}");
@@ -1893,10 +1939,12 @@ mod real {
         }
 
         fn pause(&mut self) {
+            self.last_read.drop_it();
             std::thread::sleep(Duration::from_millis(60));
         }
 
         fn wait_for_page(&mut self) {
+            self.last_read.drop_it();
             std::thread::sleep(Duration::from_millis(250));
         }
 
@@ -1906,6 +1954,8 @@ mod real {
             let mut before = None;
             while began.elapsed() < Duration::from_millis(1500) {
                 std::thread::sleep(Duration::from_millis(60));
+                // Each look here must be a new one. The last is kept for the next turn.
+                self.last_read.drop_it();
                 let now = self.read().ok().map(|c| (self.title(), list(&c)));
                 if now.is_some() && now == before {
                     return;
@@ -2830,6 +2880,17 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn a_read_is_used_again_only_for_the_same_window_and_no_step() {
+        let mut last = LastRead::default();
+        assert!(last.get(1).is_none());
+        last.keep(1, &[]);
+        assert!(last.get(1).is_some());
+        assert!(last.get(2).is_none(), "another window");
+        last.drop_it();
+        assert!(last.get(1).is_none(), "after a step");
+    }
 
     #[test]
     fn done_after_a_box_that_shows_nothing_is_doubted() {
