@@ -155,24 +155,46 @@ unsafe fn do_job(job: &Job) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Zip with the library of Windows. Its "tar" cannot write a name that the code page
+/// of the PC does not have. A link is not followed.
+const ZIP: &str = r"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$file = [IO.File]::Open($env:BM_ZIP, 'Create')
+$zip = New-Object IO.Compression.ZipArchive($file, 'Create')
+function Add-One($path, $name) {
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    if (-not $item.PSIsContainer) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.FullName, $name)
+        return
+    }
+    $inside = @(Get-ChildItem -LiteralPath $path -Force)
+    if (-not $inside) { [void]$zip.CreateEntry($name + '/') }
+    foreach ($one in $inside) { Add-One $one.FullName ($name + '/' + $one.Name) }
+}
+try {
+    foreach ($name in $env:BM_ITEMS.Split('|')) { Add-One (Join-Path (Get-Location).ProviderPath $name) $name }
+} finally {
+    $zip.Dispose()
+    $file.Dispose()
+}
+";
+
 /// Windows has its own program for zip files. `to` is an empty file.
 pub fn zip(folder: &Path, items: &[PathBuf], to: &Path, stop: &AtomicBool) -> Result<(), String> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let system = std::env::var_os("SystemRoot").ok_or("Windows has no folder")?;
-    let mut child = Command::new(Path::new(&system).join("System32").join("tar.exe"))
-        .args(["-a", "-c", "--options", "zip:hdrcharset=UTF-8", "-f"])
-        .arg(to)
-        .arg("--")
-        // "@name" alone would mean the content of another archive.
-        .args(items.iter().filter_map(|path| {
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            let is_special = name.starts_with('@');
-            Some(if is_special {
-                format!("./{name}")
-            } else {
-                name
-            })
-        }))
+    // "|" is in no file name. The names go in as data, never as a part of the script.
+    let names: Vec<String> = items
+        .iter()
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    let powershell = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut child = Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", ZIP])
+        .env("BM_ZIP", to)
+        .env("BM_ITEMS", names.join("|"))
         .current_dir(folder)
         .creation_flags(NO_WINDOW)
         .stdin(Stdio::null())
