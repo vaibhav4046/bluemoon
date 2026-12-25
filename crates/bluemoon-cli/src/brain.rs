@@ -91,6 +91,12 @@ pub use crate::frames::{FrameSnapshot, FrameSource, NoFrames, StaticFrame};
 /// Asks the human before risky actions.
 pub trait Confirmer: Send {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool;
+
+    /// The same, with the action and its target in plain words. A person who
+    /// sees one question and not the command line needs them.
+    fn confirm_step(&mut self, _what: &str, command: &str, reason: &str, countdown_s: u64) -> bool {
+        self.confirm(command, reason, countdown_s)
+    }
 }
 
 /// Refuses everything: the default when no UI can ask.
@@ -149,19 +155,34 @@ impl Confirmer for TerminalConfirmer {
     }
 }
 
-/// Ask the user through the native Direct2D overlay confirmation modal.
+/// Ask with one line in the island. The person answers with a spoken word; no
+/// answer means no.
 #[cfg(windows)]
 pub struct OverlayConfirmer(pub Arc<bluemoon_overlay::Overlay>);
 
 #[cfg(windows)]
 impl Confirmer for OverlayConfirmer {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
-        let req = bluemoon_overlay::ModalRequest::new(command, reason);
-        crate::guard::while_asking(|| {
-            self.0
-                .ask_modal(req, std::time::Duration::from_secs(countdown_s.max(1)))
-        })
+        // The raw line can hold typed text, so the island does not show it.
+        let what = parse_command(command).map_or_else(
+            |_| "This step".to_string(),
+            |c| crate::hands::question(&c, &[], "", reason),
+        );
+        self.confirm_step(&what, command, reason, countdown_s)
     }
+
+    fn confirm_step(&mut self, what: &str, _: &str, _: &str, countdown_s: u64) -> bool {
+        let time = std::time::Duration::from_secs(countdown_s.max(1));
+        crate::guard::while_asking(|| self.0.ask(what, time)) == Some(true)
+    }
+}
+
+/// The number of the window in front.
+fn front_window() -> Option<isize> {
+    #[cfg(windows)]
+    return bluemoon_core::winlist::foreground().map(|w| w.hwnd);
+    #[cfg(not(windows))]
+    None
 }
 
 /// Tuning for one run.
@@ -174,6 +195,8 @@ pub struct BrainConfig {
     pub max_repeats: u32,
     /// Minimum `step_done` probability from a non-local decider to mark `verified`.
     pub done_threshold: f64,
+    /// How long a check for robots waits for the person.
+    pub check_wait: std::time::Duration,
 }
 
 impl Default for BrainConfig {
@@ -184,6 +207,7 @@ impl Default for BrainConfig {
             max_tokens: 600,
             max_repeats: 2,
             done_threshold: 0.5,
+            check_wait: crate::hands::CHECK_WAIT,
         }
     }
 }
@@ -282,6 +306,10 @@ pub struct Brain {
     /// Turns of the newest run, for a run that a stop cut short.
     turns: u32,
     instant_state: bluemoon_core::instant::InstantState,
+    /// The lines of this run, and how many of them ran before the newest
+    /// check for robots. Those are not run again.
+    ran: Vec<String>,
+    before_check: usize,
     /// The newest screenshot, kept so `inspect` can crop it.
     last_frame: Option<FrameSnapshot>,
     /// Zoomed crops waiting to ride along with the next request.
@@ -348,6 +376,8 @@ impl Brain {
             stop: None,
             turns: 0,
             instant_state: bluemoon_core::instant::InstantState::default(),
+            ran: Vec::new(),
+            before_check: 0,
             last_frame: None,
             extra_images: Vec::new(),
             app_name: None,
@@ -464,6 +494,14 @@ impl Brain {
         self
     }
 
+    /// The step in plain words. The line itself can have typed text.
+    fn show_step(&self, line: &str) {
+        let said = parse_command(line).map_or("Working".into(), |command| {
+            crate::hands::command_words(&command, &self.executor.elements)
+        });
+        self.set_overlay_state(bluemoon_overlay::CompanionState::Working, &said);
+    }
+
     fn set_overlay_state(&self, state: bluemoon_overlay::CompanionState, detail: &str) {
         #[cfg(windows)]
         if let Some(ov) = &self.overlay {
@@ -475,6 +513,44 @@ impl Brain {
         }
         #[cfg(not(windows))]
         let _ = (state, detail);
+    }
+
+    /// Keep this text in the island until `None`: the person must act.
+    fn hold_island(&self, text: Option<&str>) {
+        #[cfg(windows)]
+        if let Some(ov) = &self.overlay {
+            ov.set_waiting(text);
+        }
+        #[cfg(not(windows))]
+        let _ = text;
+    }
+
+    /// The same wait as in the agent that uses the controls: the person does
+    /// the check, and this run goes on. It touches nothing until then.
+    async fn wait_for_person(&mut self) -> Result<(), &'static str> {
+        self.hold_island(Some(crate::hands::DO_CHECK));
+        let _turn = crate::guard::the_persons_turn();
+        let window = self.frames.hwnd();
+        let began = Instant::now();
+        let mut was_gone = false;
+        let mut found = Err(crate::hands::CHECK_TIMED_OUT);
+        while began.elapsed() < self.cfg.check_wait {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            // No picture is taken here, so ask for a new look at the controls.
+            self.frames.look_again();
+            let elements = self.frames.elements();
+            // Another window in front is not the end of the check.
+            let gone = self.frames.hwnd() == window
+                && !self.frames.title().is_empty()
+                && !self.sees_human_check(&elements);
+            if gone && was_gone {
+                found = Ok(());
+                break;
+            }
+            was_gone = gone;
+        }
+        self.hold_island(None);
+        found
     }
 
     /// A flag another thread can set to stop the run at the next boundary.
@@ -507,6 +583,7 @@ impl Brain {
     }
 
     fn cut_short(&self) -> RunResult {
+        self.hold_island(None);
         self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Stopped");
         RunResult::new(RunStatus::Stopped, "stopped by the user", self.turns)
     }
@@ -524,7 +601,7 @@ impl Brain {
     }
 
     async fn work(&mut self, task: &str) -> RunResult {
-        let started = Instant::now();
+        let mut started = Instant::now();
         self.task = task.to_string();
         if let Some(t) = &self.trace {
             t.record(
@@ -538,6 +615,8 @@ impl Brain {
             );
         }
         self.tasks.clear();
+        self.ran.clear();
+        self.before_check = 0;
         self.notes = self
             .app_name
             .as_deref()
@@ -562,10 +641,7 @@ impl Brain {
             }
             turns += 1;
             self.turns = turns;
-            self.set_overlay_state(
-                bluemoon_overlay::CompanionState::Thinking,
-                &format!("Turn {turns}/{}", self.cfg.max_turns),
-            );
+            self.set_overlay_state(bluemoon_overlay::CompanionState::Thinking, "Thinking");
 
             // Fast-path instant commands that need no frame (`open`, `press`,
             // `type`, `next tab`, `window`, media) before capturing a screenshot.
@@ -683,9 +759,22 @@ impl Brain {
 
             let elements = self.frames.elements();
             if self.sees_human_check(&elements) {
-                let why = crate::hands::HUMAN_CHECK;
-                self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, why);
-                return RunResult::new(RunStatus::Stopped, why, turns);
+                let waited = Instant::now();
+                if let Err(why) = self.wait_for_person().await {
+                    self.set_overlay_state(bluemoon_overlay::CompanionState::Error, why);
+                    return RunResult::new(RunStatus::Stopped, why, turns);
+                }
+                // The wait is the person's time, and this was no turn.
+                started += waited.elapsed();
+                turns -= 1;
+                self.before_check = self.ran.len();
+                last_lines.clear();
+                feedback.push(
+                    "The person did the robot check. Go on with the next step. \
+                     Do not do an earlier step again."
+                        .into(),
+                );
+                continue;
             }
             let observe_ms = t_obs.elapsed().as_secs_f64() * 1000.0;
             // Executor keeps physical desktop coordinates for `#N` presses; prompt gets
@@ -800,10 +889,7 @@ impl Brain {
                             for line in assembler.push(&delta) {
                                 turn_lines.push(line.clone());
                                 if done.is_none() {
-                                    self.set_overlay_state(
-                                        bluemoon_overlay::CompanionState::Working,
-                                        &line,
-                                    );
+                                    self.show_step(&line);
                                     let t_disp = Instant::now();
                                     let (d, failed) = self
                                         .handle_line(&line, &mut confirmed, &mut feedback)
@@ -842,7 +928,7 @@ impl Brain {
             if done.is_none() {
                 if let Some(line) = assembler.finish() {
                     turn_lines.push(line.clone());
-                    self.set_overlay_state(bluemoon_overlay::CompanionState::Working, &line);
+                    self.show_step(&line);
                     let t_disp = Instant::now();
                     let (d, failed) = self.handle_line(&line, &mut confirmed, &mut feedback).await;
                     dispatch_ms += t_disp.elapsed().as_secs_f64() * 1000.0;
@@ -958,7 +1044,10 @@ impl Brain {
             }
             last_lines = turn_lines;
             if repeats >= self.cfg.max_repeats {
-                self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Stuck");
+                self.set_overlay_state(
+                    bluemoon_overlay::CompanionState::Error,
+                    "Stopped: the same step did not work",
+                );
                 return RunResult::new(
                     RunStatus::Stuck,
                     "the same commands repeated without progress",
@@ -966,7 +1055,10 @@ impl Brain {
                 );
             }
         }
-        self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Turn limit");
+        self.set_overlay_state(
+            bluemoon_overlay::CompanionState::Error,
+            "Stopped: too many steps",
+        );
         RunResult::new(
             RunStatus::MaxTurns,
             "no done command before the turn limit",
@@ -1207,10 +1299,7 @@ impl Brain {
                                     break;
                                 }
                             };
-                            self.set_overlay_state(
-                                bluemoon_overlay::CompanionState::Working,
-                                &resolved_line,
-                            );
+                            self.show_step(&resolved_line);
                             let before = confirmed.len();
                             let (done, failed) = self
                                 .handle_line(&resolved_line, &mut confirmed, &mut feedback)
@@ -1440,6 +1529,21 @@ impl Brain {
                     }
                 },
                 LiveEvent::TranscriptIn { text, final_chunk } => {
+                    // The island has no button: a spoken "stop" ends the session.
+                    if final_chunk && crate::phrases::is_stop_order(&text) {
+                        if let Some(p) = &self.audio_out {
+                            p.stop();
+                        }
+                        if let Some(m) = mic.as_mut() {
+                            m.stop();
+                        }
+                        backend.close();
+                        if let Some(flag) = &self.stop {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Stopped");
+                        return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
+                    }
                     if final_chunk {
                         if let Some(p) = &self.audio_out {
                             p.stop();
@@ -1448,7 +1552,11 @@ impl Brain {
                         self.task.push(' ');
                         self.task.push_str(&text);
                     }
-                    self.set_overlay_state(bluemoon_overlay::CompanionState::Listening, &text);
+                    #[cfg(windows)]
+                    if let Some(ov) = &self.overlay {
+                        ov.set_pill(bluemoon_overlay::CompanionState::Listening, "");
+                        ov.set_heard(&text);
+                    }
                     eprintln!(
                         "heard{}: {text}",
                         if final_chunk { "" } else { " (partial)" }
@@ -1517,6 +1625,18 @@ impl Brain {
                 return (None, true);
             }
         };
+
+        // ponytail: the same line only. A press with a new number passes; the
+        // feedback above tells the model not to do one.
+        if self.ran[..self.before_check].iter().any(|l| l == line) {
+            feedback.push(format!(
+                "{line}: not done again, it ran before the robot check"
+            ));
+            return (None, true);
+        }
+        if !matches!(cmd, Command::Done { .. } | Command::Say { .. }) {
+            self.ran.push(line.to_string());
+        }
 
         // Local verbs never touch the desktop.
         match &cmd {
@@ -1840,13 +1960,24 @@ impl Brain {
             Verdict::Allow => Verdict::Allow,
             Verdict::Confirm { reason } => {
                 self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, &reason);
-                let approved = self.confirm.confirm(line, &reason, 30);
+                let front = front_window();
+                let title = self.frames.title();
+                let what = parse_command(line).map_or_else(
+                    |_| "This step".to_string(),
+                    |c| crate::hands::question(&c, &self.executor.elements, &title, &reason),
+                );
+                let mut approved = self.confirm.confirm_step(&what, line, &reason, 30);
+                // Nothing covers the screen during a question. A click lands in
+                // the window in front, so that must still be the same one.
+                if self.executor.mode == bluemoon_core::Mode::Drive {
+                    approved &= front_window() == front;
+                }
                 // The user can stop the task while the question is open.
                 if self.stopped() {
                     return (None, false);
                 }
                 if approved {
-                    self.set_overlay_state(bluemoon_overlay::CompanionState::Working, line);
+                    self.show_step(line);
                     Verdict::Allow
                 } else {
                     feedback.push(format!("declined by the user: {reason}"));
@@ -2161,29 +2292,97 @@ mod tests {
             .is_ok());
     }
 
-    #[tokio::test]
-    async fn a_robot_check_stops_the_picture_agent() {
-        struct Check;
-        impl FrameSource for Check {
-            fn frame(&mut self) -> Option<FrameSnapshot> {
-                None
-            }
-            fn elements(&mut self) -> Vec<UiaElement> {
-                Vec::new()
-            }
-            fn hwnd(&self) -> Option<isize> {
-                None
-            }
-            fn title(&self) -> String {
-                "Just a moment... - Google Chrome".into()
-            }
+    /// A page with a robot check that the person has done after `left` reads.
+    /// Like the live source, it keeps the last table until a new picture or
+    /// until it is told to look again. No picture is taken during the wait.
+    struct Check {
+        left: u32,
+        kept: crate::frames::ElementCache,
+    }
+    impl FrameSource for Check {
+        fn frame(&mut self) -> Option<FrameSnapshot> {
+            None
         }
-        let provider = MockProvider::new("mock:x", MockProvider::text_pieces("click 1 2\n"));
+        fn elements(&mut self) -> Vec<UiaElement> {
+            if let Some(list) = self.kept.fresh(1, Some(7)) {
+                return list;
+            }
+            let is_checking = self.left > 0;
+            self.left = self.left.saturating_sub(1);
+            let name = if is_checking {
+                "I'm not a robot"
+            } else {
+                "Search"
+            };
+            let control = UiaElement {
+                id: 1,
+                role: "CheckBox".into(),
+                name: name.into(),
+                value: Some("off".into()),
+                automation_id: String::new(),
+                ancestor: None,
+                dialog: None,
+                rect: bluemoon_core::types::Rect::new(0, 0, 10, 10),
+                enabled: true,
+                is_password: false,
+                patterns: Vec::new(),
+                runtime_id: vec![1],
+            };
+            self.kept.keep(1, Some(7), vec![control]);
+            self.kept.last()
+        }
+        fn hwnd(&self) -> Option<isize> {
+            None
+        }
+        fn title(&self) -> String {
+            "Files".into()
+        }
+        fn look_again(&mut self) {
+            self.kept.drop_it();
+        }
+    }
+
+    fn brain_at_a_check(looks: u32) -> Brain {
+        let provider = MockProvider::new("mock:x", MockProvider::text_pieces("done \"tidy\"\n"));
         let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
-        b.frames = Box::new(Check);
+        b.frames = Box::new(Check {
+            left: looks,
+            kept: Default::default(),
+        });
+        b
+    }
+
+    #[tokio::test]
+    async fn the_picture_agent_waits_for_the_person_and_goes_on() {
+        let mut b = brain_at_a_check(2);
+        let r = b.run("tidy these files").await;
+        assert_eq!(r.status, RunStatus::Done, "{}", r.summary);
+        assert_eq!(r.turns, 1);
+    }
+
+    #[tokio::test]
+    async fn a_robot_check_that_stays_ends_the_picture_agent() {
+        let mut b = brain_at_a_check(u32::MAX);
+        b.cfg.check_wait = std::time::Duration::from_millis(1);
         let r = b.run("tidy these files").await;
         assert_eq!(r.status, RunStatus::Stopped);
-        assert_eq!(r.summary, crate::hands::HUMAN_CHECK);
+        assert_eq!(r.summary, crate::hands::CHECK_TIMED_OUT);
+    }
+
+    #[tokio::test]
+    async fn a_line_from_before_the_check_does_not_run_again() {
+        let mut b = brain_at_a_check(0);
+        let (mut confirmed, mut feedback) = (Vec::new(), Vec::new());
+        b.handle_line("click 1 2", &mut confirmed, &mut feedback)
+            .await;
+        b.before_check = b.ran.len();
+        let ran = confirmed.len();
+        b.handle_line("click 1 2", &mut confirmed, &mut feedback)
+            .await;
+        assert_eq!(confirmed.len(), ran, "{confirmed:?}");
+        assert!(feedback
+            .iter()
+            .any(|f| f.contains("before the robot check")));
     }
 
     #[tokio::test]
@@ -2352,6 +2551,29 @@ mod tests {
         let r = b.run_live(&mut live).await;
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "live ok");
+    }
+
+    #[tokio::test]
+    async fn a_spoken_stop_ends_a_live_session() {
+        use bluemoon_llm::live::{FakeLive, LiveEvent};
+        let mut b = brain_with(
+            MockProvider::new("mock:x", vec![]),
+            Mode::DryRun,
+            Box::new(DenyAll),
+        );
+        let mut live = FakeLive::new(vec![
+            LiveEvent::TranscriptIn {
+                text: "Stop.".into(),
+                final_chunk: true,
+            },
+            LiveEvent::ToolCall {
+                call_id: "t1".into(),
+                name: "act".into(),
+                args: serde_json::json!({"lines": ["done \"must not run\""]}),
+            },
+        ]);
+        let r = b.run_live(&mut live).await;
+        assert_eq!(r.status, RunStatus::Stopped, "{}", r.summary);
     }
 
     #[tokio::test]

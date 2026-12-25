@@ -54,37 +54,6 @@ pub fn suggest(has_key: &dyn Fn(&str) -> bool, has_claude: bool) -> Option<&'sta
         .or(has_claude.then_some("claude-code:haiku"))
 }
 
-/// Ask one time before a hosted model gets anything. The answer is saved, so
-/// the next start does not ask.
-#[cfg(windows)]
-pub fn ask_to_use(spec: &str) -> bool {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO,
-    };
-    let text = format!(
-        "Blue Moon can use {spec}, which is ready on this PC.\n\n\
-         It gets the text of commands that Blue Moon does not know. For long tasks \
-         it also gets pictures of your screen. Your voice stays on this PC.\n\n\
-         Use this model?"
-    );
-    // SAFETY: a plain message box with two strings that live during the call.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(text),
-            &HSTRING::from("Blue Moon"),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
-        )
-    };
-    answer == IDYES
-}
-
-#[cfg(not(windows))]
-pub fn ask_to_use(_: &str) -> bool {
-    false
-}
-
 /// Write the first settings file. A file that exists is never changed.
 pub fn save_choice(dir: &std::path::Path, planner: &str) -> std::io::Result<()> {
     use std::io::Write;

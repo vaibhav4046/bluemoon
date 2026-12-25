@@ -160,19 +160,26 @@ fn may_look(
         return window_is_open();
     };
     let is_agreed = crate::consent::is_given(cfg, |who| {
-        let question = bluemoon_overlay::ModalRequest::new(
-            format!("Share this screen with {who}?"),
-            "A task sends the text of the window, and sometimes its picture. I ask one time. Say yes or no.",
-        );
+        let question = format!("Share this screen with {who}? Text, sometimes a picture.");
         // The hand still moves after the answer. That is no takeover.
-        crate::guard::while_asking(|| {
-            overlay.ask_modal(question, std::time::Duration::from_secs(45))
-        })
+        let wait = std::time::Duration::from_secs(45);
+        crate::guard::while_asking(|| overlay.ask(&question, wait)) == Some(true)
     });
     if !is_agreed {
         return Err("You did not agree, so I sent nothing.".into());
     }
     window_is_open()
+}
+
+/// How a task ended, for the island. A task that stopped on its own failed,
+/// and the text says why.
+fn end_state(status: &str, message: &str, by_user: bool) -> bluemoon_overlay::CompanionState {
+    use bluemoon_overlay::CompanionState;
+    match status {
+        "done" => CompanionState::Done,
+        _ if by_user || message == crate::guard::STOPPED => CompanionState::Paused,
+        _ => CompanionState::Error,
+    }
 }
 
 fn finish_task(
@@ -682,7 +689,9 @@ impl DesktopControl for LocalDesktop {
                 };
                 if !status.is_empty() {
                     if let Some(ov) = &overlay {
-                        ov.set_pill(bluemoon_overlay::CompanionState::Done, message.as_str());
+                        ov.set_waiting(None);
+                        let state = end_state(status, &message, by_user.is_some());
+                        ov.set_pill(state, message.as_str());
                     }
                     finish_task(&tasks, &chat, &events, id, status, message);
                     return;
@@ -875,6 +884,11 @@ impl DesktopControl for LocalDesktop {
             flag.store(true, Ordering::SeqCst);
         }
         let _ = self.stop_live();
+        // An open question gets a "no", so a later "yes" approves nothing.
+        #[cfg(windows)]
+        if let Some(ov) = self.overlay.lock().as_ref() {
+            ov.refuse();
+        }
         Ok(())
     }
 
@@ -926,6 +940,7 @@ impl DesktopControl for LocalDesktop {
             let stt = bluemoon_voice::resolve_stt(&stt_spec, &self.cfg)
                 .or_else(|_| bluemoon_voice::resolve_stt("native", &self.cfg))
                 .map_err(|e| e.to_string())?;
+            let spare = crate::ear::backup(stt.as_ref(), &self.cfg);
             self.live_running.store(true, Ordering::SeqCst);
 
             let cfg = self.cfg.clone();
@@ -941,7 +956,7 @@ impl DesktopControl for LocalDesktop {
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
                 let provider: Arc<dyn bluemoon_llm::ModelProvider> = Arc::from(provider);
-                let mic = bluemoon_voice::MicCapture::start().ok();
+                let mut mic = bluemoon_voice::MicCapture::start().ok();
                 let mut vad = mic
                     .as_ref()
                     .map(|m| bluemoon_voice::EnergyVad::new(m.rate()));
@@ -976,7 +991,7 @@ impl DesktopControl for LocalDesktop {
                                             );
                                         }
                                         let rate = m.rate();
-                                        let heard = rt.block_on(async {
+                                        let transcribe = async {
                                             match stt.transcribe(&utt, rate).await {
                                                 Ok(t) if !t.trim().is_empty() => {
                                                     t.trim().to_string()
@@ -993,8 +1008,30 @@ impl DesktopControl for LocalDesktop {
                                                     Err(_) => String::new(),
                                                 },
                                             }
-                                        });
+                                        };
+                                        // An engine that hangs must not hold a "stop".
+                                        let heard = crate::ear::while_listening(
+                                            mic.as_mut(),
+                                            stt.as_ref(),
+                                            spare.as_deref(),
+                                            cfg.voice.guard_played_audio,
+                                            &stop,
+                                            || {
+                                                let is_over = || stop.load(Ordering::SeqCst);
+                                                rt.block_on(crate::guard::unless(
+                                                    is_over, transcribe,
+                                                ))
+                                                .unwrap_or_default()
+                                            },
+                                        );
+                                        if crate::phrases::is_stop_order(&heard) {
+                                            break;
+                                        }
                                         if !heard.is_empty() {
+                                            #[cfg(windows)]
+                                            if let Some(ov) = &overlay {
+                                                ov.set_heard(&heard);
+                                            }
                                             pending = Some(heard);
                                         } else {
                                             #[cfg(windows)]
@@ -1097,7 +1134,15 @@ impl DesktopControl for LocalDesktop {
                         if let Some(ov) = &overlay {
                             brain = brain.with_overlay(ov.clone());
                         }
-                        let res = rt.block_on(brain.run(&utterance_text));
+                        // This loop does not listen while the task runs.
+                        let res = crate::ear::while_listening(
+                            mic.as_mut(),
+                            stt.as_ref(),
+                            spare.as_deref(),
+                            cfg.voice.guard_played_audio,
+                            &stop,
+                            || rt.block_on(brain.run(&utterance_text)),
+                        );
                         let summary = if !res.summary.is_empty() {
                             res.summary.clone()
                         } else {
@@ -1211,7 +1256,7 @@ impl DesktopControl for LocalDesktop {
                 },
                 confirmer,
             )
-            .with_stop(stop)
+            .with_stop(stop.clone())
             .with_steer(srx)
             .with_events(events);
             #[cfg(windows)]
@@ -1224,6 +1269,8 @@ impl DesktopControl for LocalDesktop {
             if let Ok(mic) = bluemoon_voice::MicCapture::start() {
                 brain = brain.with_mic(mic);
             }
+            // A tool call can take long, and the model hears nothing then.
+            let _ear = crate::ear::OwnEar::start(cfg.clone(), stop);
             let _ = rt.block_on(brain.run_live(backend.as_mut()));
             running.store(false, Ordering::SeqCst);
         });

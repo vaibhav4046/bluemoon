@@ -76,6 +76,11 @@ enum UiaRequest {
         value: Option<String>,
         reply: Reply<()>,
     },
+    Holder {
+        hwnd: isize,
+        target: Box<UiaElement>,
+        reply: Reply<Option<UiaElement>>,
+    },
     Focus {
         reply: Reply<Focus>,
     },
@@ -246,6 +251,16 @@ impl UiaEngine {
         })
     }
 
+    /// The link or button that holds this text of the last table. None: the
+    /// text lies in no such control.
+    pub fn holder(&self, hwnd: isize, text: &UiaElement) -> Result<Option<UiaElement>, UiaError> {
+        self.ask(Duration::from_secs(2), |reply| UiaRequest::Holder {
+            hwnd,
+            target: Box::new(text.clone()),
+            reply,
+        })
+    }
+
     /// Act on one element from the last table. Fails with StaleTarget if
     /// the app changed since the table was read.
     pub fn act(
@@ -302,6 +317,13 @@ fn com_thread(
                 match req {
                     UiaRequest::Tree { hwnd, look, reply } => {
                         let _ = reply.send(automation.look(hwnd, &look));
+                    }
+                    UiaRequest::Holder {
+                        hwnd,
+                        target,
+                        reply,
+                    } => {
+                        let _ = reply.send(automation.holder(hwnd, &target));
                     }
                     UiaRequest::Focus { reply } => {
                         let _ = reply.send(automation.focus());
@@ -1118,6 +1140,33 @@ mod win {
             // SAFETY: a COM call on the COM thread.
             let now = unsafe { el.BuildUpdatedCache(&self.cache) }.ok()?;
             (self.is_same(&now, target) && !self.cheap(&now).offscreen).then_some(now)
+        }
+
+        pub fn holder(
+            &self,
+            hwnd: isize,
+            text: &UiaElement,
+        ) -> Result<Option<UiaElement>, UiaError> {
+            /// A text lies in a heading, the heading in a link.
+            const LEVELS: usize = 5;
+            let mut inner = self.find_known(hwnd, text).ok_or(UiaError::StaleTarget)?;
+            // SAFETY: COM calls on the COM thread; each result is checked.
+            let walker = unsafe { self.uia.ControlViewWalker() }.map_err(com_err)?;
+            for _ in 0..LEVELS {
+                let outer = unsafe { walker.GetParentElementBuildCache(&inner, &self.cache) };
+                let Ok(outer) = outer else { break };
+                let mut raw = self.cheap(&outer);
+                if crate::tree::holds_text(&raw.role) {
+                    raw.runtime_id = self.cached_runtime_id(&outer);
+                    let mut found = crate::tree::number(vec![raw]);
+                    return Ok(found.pop().map(|e| UiaElement { id: text.id, ..e }));
+                }
+                if ["Document", "Window"].contains(&raw.role.as_str()) {
+                    break;
+                }
+                inner = outer;
+            }
+            Ok(None)
         }
 
         pub fn act(

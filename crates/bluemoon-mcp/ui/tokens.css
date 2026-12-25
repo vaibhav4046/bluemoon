@@ -25,6 +25,7 @@
   --state-paused: #A9B8DA;
   --state-danger: #FF6B87;
   --state-done: #CFE0FF;
+  --state-waiting: #FFC857;
 
   /* Glass material layers */
   --glass-bg: rgb(5 9 18 / 0.78);
@@ -105,6 +106,7 @@
   --state-paused: #4A5B82;
   --state-danger: #C71F43;
   --state-done: #1E4E8C;
+  --state-waiting: #8A5A00;
 
   --glass-bg: rgb(255 255 255 / 0.72);
   --glass-bg-strong: rgb(255 255 255 / 0.86);
@@ -146,6 +148,7 @@
     --state-paused: #4A5B82;
     --state-danger: #C71F43;
     --state-done: #1E4E8C;
+    --state-waiting: #8A5A00;
 
     --glass-bg: rgb(255 255 255 / 0.72);
     --glass-bg-strong: rgb(255 255 255 / 0.86);
@@ -188,6 +191,7 @@
     --state-paused: Mark;
     --state-danger: Mark;
     --state-done: LinkText;
+    --state-waiting: Mark;
     --glass-bg: Canvas;
     --glass-bg-strong: Canvas;
     --glass-well: Canvas;

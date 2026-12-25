@@ -66,7 +66,7 @@ pub enum InkItem {
     },
 }
 
-/// The companion orb's seven states (colors match `tokens.css`).
+/// The companion orb's eight states (colors match `tokens.css`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionState {
@@ -77,6 +77,8 @@ pub enum CompanionState {
     Paused,
     Error,
     Done,
+    /// The person must act: a check for robots, or a yes or no.
+    Waiting,
 }
 
 impl CompanionState {
@@ -89,6 +91,7 @@ impl CompanionState {
             CompanionState::Paused => "paused",
             CompanionState::Error => "error",
             CompanionState::Done => "done",
+            CompanionState::Waiting => "waiting",
         }
     }
 
@@ -102,6 +105,7 @@ impl CompanionState {
             CompanionState::Paused => tokens::STATE_PAUSED,
             CompanionState::Error => tokens::STATE_DANGER,
             CompanionState::Done => tokens::STATE_DONE,
+            CompanionState::Waiting => tokens::STATE_WAITING,
         }
     }
 
@@ -115,6 +119,7 @@ impl CompanionState {
             CompanionState::Paused => "Paused",
             CompanionState::Error => "Error",
             CompanionState::Done => "Done",
+            CompanionState::Waiting => "Your turn",
         }
     }
 }
@@ -247,6 +252,7 @@ mod orb_tests {
             CompanionState::Paused,
             CompanionState::Error,
             CompanionState::Done,
+            CompanionState::Waiting,
         ];
         let mut colors: Vec<&str> = states.iter().map(|s| s.color()).collect();
         colors.sort();

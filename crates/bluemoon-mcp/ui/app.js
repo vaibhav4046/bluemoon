@@ -1219,62 +1219,6 @@ async function loadApps() {
 }
 $("#refresh-apps").addEventListener("click", loadApps);
 
-// ---------- safety ConfirmPill modal (hover pauses countdown) ----------
-
-const modal = $("#confirm-modal");
-let confirmTimer = 0;
-let confirmResolve = null;
-let confirmHover = false;
-const RING_LEN = 81.68;
-
-modal.addEventListener("mouseenter", () => { confirmHover = true; });
-modal.addEventListener("mouseleave", () => { confirmHover = false; });
-
-function askConfirm({ action, reason, countdown = 30 }) {
-  return new Promise((resolve) => {
-    confirmResolve = resolve;
-    confirmHover = false;
-    $("#confirm-action").textContent = action;
-    $("#confirm-reason").textContent = reason;
-    const total = Math.max(1, countdown);
-    let left = total;
-    const paintRing = () => {
-      const n = String(Math.max(0, left));
-      $("#confirm-count").textContent = n;
-      $("#confirm-ring-num").textContent = n;
-      $("#confirm-ring").style.strokeDashoffset = String(RING_LEN * (1 - left / total));
-    };
-    paintRing();
-    modal.showModal();
-    $("#confirm-run").focus();
-    clearInterval(confirmTimer);
-    confirmTimer = setInterval(() => {
-      if (confirmHover) return;
-      left -= 1;
-      paintRing();
-      if (left <= 0) answer(false);
-    }, 1000);
-  });
-}
-function answer(yes) {
-  clearInterval(confirmTimer);
-  closeTopLayer(modal);
-  if (confirmResolve) confirmResolve(yes);
-  confirmResolve = null;
-}
-$("#confirm-run").addEventListener("click", () => answer(true));
-$("#confirm-cancel").addEventListener("click", () => answer(false));
-modal.addEventListener("cancel", (e) => {
-  e.preventDefault();
-  answer(false);
-});
-modal.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    answer(true);
-  }
-});
-
 // ---------- 7-step Freefall onboarding (Share & Permissions gates) ----------
 
 const onboarding = $("#onboarding");
