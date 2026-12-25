@@ -483,6 +483,20 @@ fn unless_a_stop_comes<T>(
     done
 }
 
+/// A task or a live session runs.
+fn is_working(desktop: &dyn DesktopControl) -> bool {
+    desktop.live_active()
+        || desktop
+            .tasks()
+            .is_ok_and(|tasks| tasks.iter().any(|t| t.status == "running"))
+}
+
+/// A sentence that ends the work of a model call.
+fn is_stop_said(words: &str, awake: bool, control: bool) -> bool {
+    awake
+        && (route_in(words, awake, control) == Action::Stop || crate::phrases::is_stop_order(words))
+}
+
 /// Listen until `stop` is set. `ready` gets the result of the start one time.
 pub fn listen(
     opts: FlowOptions,
@@ -523,6 +537,35 @@ pub fn listen(
             ov.set_pill(state, text);
         }
     };
+    // The words of the person, the whole sentence at once.
+    let hear = |ov: &Option<Arc<Overlay>>, text: &str| {
+        if let Some(ov) = ov {
+            ov.set_pill(CompanionState::Listening, "");
+            ov.set_heard(text);
+        }
+    };
+    let stt: Arc<dyn SttProvider> = Arc::from(stt);
+    // The second ear: "stop" is heard also while the worker is held.
+    let sign = Arc::new(crate::ear::Sign::default());
+    let ear = {
+        let (desktop, overlay) = (desktop.clone(), overlay.clone());
+        crate::ear::start(
+            stt.clone(),
+            crate::ear::backup(stt.as_ref(), cfg),
+            rate,
+            sign.clone(),
+            move || {
+                println!("        stop (heard while busy)");
+                // Stopping is safe, so its result needs no message.
+                let _ = desktop.stop();
+                if let Some(ov) = &overlay {
+                    ov.set_pill(CompanionState::Paused, "Stopped");
+                }
+            },
+        )
+    };
+    let worker_sign = sign.clone();
+    let worker_stt = stt.clone();
 
     // Transcription runs on its own thread so the microphone never waits.
     let (tx, rx) = mpsc::channel::<Heard>();
@@ -552,6 +595,8 @@ pub fn listen(
             Ok(r) => r,
             Err(e) => return eprintln!("runtime: {e}"),
         };
+        let stt = worker_stt;
+        let sign = worker_sign;
         let mut session = Session::new(worker_control, worker_overlay.clone());
         let mut opened: Option<String> = None;
         let mut progress = Progress::default();
@@ -579,8 +624,10 @@ pub fn listen(
                     (u, Some(voiced), played, id)
                 }
             };
+            // A "stop" that the ear hears ends this sentence too.
+            let stops = sign.now();
             let level = bluemoon_voice::rms_dbfs(&utterance);
-            if level < SILENCE_DBFS {
+            if level < SILENCE_DBFS || sign.is_dropped(id) {
                 worker_busy.store(false, Ordering::SeqCst);
                 continue;
             }
@@ -590,8 +637,17 @@ pub fn listen(
             });
             let asked = Instant::now();
             let read = match ready {
-                Some((_, _, text)) => Ok(text),
-                None => runtime.block_on(stt.transcribe(&utterance, rate)),
+                Some((_, _, text)) => Some(Ok(text)),
+                None => runtime.block_on(async {
+                    tokio::select! {
+                        read = stt.transcribe(&utterance, rate) => Some(read),
+                        () = sign.stop_after(stops) => None,
+                    }
+                }),
+            };
+            let Some(read) = read else {
+                worker_busy.store(false, Ordering::SeqCst);
+                continue;
             };
             // Where the time goes before a command: waiting for this turn, then hearing.
             println!(
@@ -623,7 +679,7 @@ pub fn listen(
                 worker_pause.store(wait as u32, Ordering::SeqCst);
                 ahead = Some((id, utterance.len(), text.clone()));
                 if session.awake {
-                    show(&worker_overlay, CompanionState::Listening, text.trim());
+                    hear(&worker_overlay, &text);
                     if live_typing && !session.control.load(Ordering::SeqCst) {
                         session.hear_live(&text);
                     }
@@ -670,9 +726,38 @@ pub fn listen(
                 worker_busy.store(false, Ordering::SeqCst);
                 continue;
             }
+            sign.mark_heard(id);
             let is_noise = key(&text).is_empty() || is_other_writing(&text);
             if is_noise && session.control.load(Ordering::SeqCst) {
                 continue;
+            }
+            // When the sentence began: a "yes" from before a question is not for it.
+            let length = Duration::from_secs_f64(
+                voiced_end.unwrap_or(utterance.len()).min(utterance.len()) as f64 / f64::from(rate),
+            );
+            let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
+            // While something runs or asks, a bare "stop" is no dictated word.
+            let asking = worker_overlay.as_ref().filter(|o| o.is_asking());
+            if session.awake
+                && crate::phrases::is_stop_order(&text)
+                && (is_working(desktop.as_ref()) || asking.is_some())
+            {
+                session.end_live(&Action::Stop);
+                record(&text, &Action::Stop, level);
+                if let Err(e) = session.apply(Action::Stop, desktop.as_ref(), dry_run) {
+                    session.fail(&message(&e));
+                    continue;
+                }
+                if let Some(overlay) = asking {
+                    overlay.answer(false, began);
+                }
+                show(&worker_overlay, CompanionState::Paused, "Stopped");
+                spoken_to = Instant::now();
+                continue;
+            }
+            // The finished sentence, without "um" and doubled words.
+            if session.awake && !is_noise {
+                hear(&worker_overlay, &crate::phrases::polish(&text));
             }
             // "yes" or "no" to a question on the screen. A video cannot answer.
             let answer = crate::phrases::yes_or_no(&key(
@@ -681,7 +766,7 @@ pub fn listen(
             .filter(|_| session.awake && !over_audio);
             let asks = worker_overlay.as_ref().filter(|o| o.is_asking());
             if let (Some(answer), Some(overlay)) = (answer, asks) {
-                if overlay.answer(answer) {
+                if overlay.answer(answer, began) {
                     println!("        answer: {}", if answer { "yes" } else { "no" });
                     if key(&text).ends_with("stop") {
                         // Stopping is safe, so its result needs no message.
@@ -716,10 +801,6 @@ pub fn listen(
             }
             // The words after "type ..." and a breath belong to the same text.
             // The silence after the voice is not part of it.
-            let length = Duration::from_secs_f64(
-                voiced_end.unwrap_or(utterance.len()).min(utterance.len()) as f64 / f64::from(rate),
-            );
-            let began = spoke_at.checked_sub(length).unwrap_or(spoke_at);
             let is_plain = control_now
                 && ours.is_some()
                 && crate::phrases::yes_or_no(&key(&text)).is_none()
@@ -856,13 +937,18 @@ pub fn listen(
                 };
                 let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
                 // A stop keeps the dictated words as they are.
-                if let Some(Some(clean)) = unless_a_stop_comes(
+                if let Some(Some(Some(clean))) = unless_a_stop_comes(
                     &runtime,
                     &mut (&rx, &mut later),
                     (stt.as_ref(), rate),
-                    |said| route_in(said, awake, control) == Action::Stop,
+                    |said| is_stop_said(said, awake, control),
                     desktop.as_ref(),
-                    crate::tidy::correct(agreed, words),
+                    async {
+                        tokio::select! {
+                            clean = crate::tidy::correct(agreed, words) => Some(clean),
+                            () = sign.stop_after(stops) => None,
+                        }
+                    },
                 ) {
                     println!("        cleaned: {clean}");
                     action = match action {
@@ -924,7 +1010,7 @@ pub fn listen(
             // "yes" to a task that Blue Moon offered.
             let accepted = for_us
                 .as_ref()
-                .and_then(|_| session.accepted_task(&sentence));
+                .and_then(|_| session.accepted_task(&sentence, began));
             let mut decided = accepted.is_some();
             if let Some(task) = accepted {
                 action = Action::Command(task);
@@ -949,7 +1035,8 @@ pub fn listen(
                 action = route_in(&command, true, true);
                 decided = true;
             } else if let Some(steps) = for_us.as_ref().and_then(|_| memory.routine(&sentence)) {
-                if let Err(e) = session.routine(&steps, desktop.as_ref()) {
+                let is_stopped = || sign.stopped_since(stops);
+                if let Err(e) = session.routine(&steps, desktop.as_ref(), &is_stopped) {
                     session.say(&message(&e));
                 }
                 continue;
@@ -964,7 +1051,7 @@ pub fn listen(
                 action = route_in(&command, true, true);
             } else if needs_intent && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
-                show(&worker_overlay, CompanionState::Thinking, text.trim());
+                show(&worker_overlay, CompanionState::Thinking, "");
                 let mut share = settings.with_saved_services();
                 share.model.planner = planner.clone().unwrap_or_default();
                 let intent_ctx =
@@ -982,12 +1069,19 @@ pub fn listen(
                     &runtime,
                     &mut (&rx, &mut later),
                     (stt.as_ref(), rate),
-                    |said| route_in(said, awake, control) == Action::Stop,
+                    |said| is_stop_said(said, awake, control),
                     desktop.as_ref(),
-                    crate::intent::meaning_of_with_context(&models, query, &intent_ctx, &known),
+                    async {
+                        tokio::select! {
+                            meant = crate::intent::meaning_of_with_context(
+                                &models, query, &intent_ctx, &known,
+                            ) => Some(meant),
+                            () = sign.stop_after(stops) => None,
+                        }
+                    },
                 );
                 // "stop" came: these words must not run any more.
-                let Some(meant) = answer else { continue };
+                let Some(Some(meant)) = answer else { continue };
                 println!("        meaning: {} ms", asked.elapsed().as_millis());
                 match meant {
                     Some(Meaning::Command(command)) => {
@@ -1099,6 +1193,8 @@ pub fn listen(
             };
             show(&worker_overlay, state, label);
         }
+        // A speech engine that hangs must not hold the end of the program.
+        runtime.shutdown_background();
     });
 
     println!(
@@ -1218,6 +1314,10 @@ pub fn listen(
             let spoke_at = Instant::now()
                 .checked_sub(Duration::from_secs_f64(silence))
                 .unwrap_or_else(Instant::now);
+            // A short sentence can be a "stop": the ear takes it if the worker does not.
+            if voiced.min(u.len()) as f64 <= crate::ear::AT_MOST_S * f64::from(rate) {
+                let _ = ear.send((this, u.clone(), Instant::now()));
+            }
             if tx
                 .send(Heard::Final(u, over_audio, voiced, this, spoke_at))
                 .is_err()

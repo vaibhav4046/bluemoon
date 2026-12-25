@@ -91,6 +91,12 @@ pub use crate::frames::{FrameSnapshot, FrameSource, NoFrames, StaticFrame};
 /// Asks the human before risky actions.
 pub trait Confirmer: Send {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool;
+
+    /// The same, with the action and its target in plain words. A person who
+    /// sees one question and not the command line needs them.
+    fn confirm_step(&mut self, _what: &str, command: &str, reason: &str, countdown_s: u64) -> bool {
+        self.confirm(command, reason, countdown_s)
+    }
 }
 
 /// Refuses everything: the default when no UI can ask.
@@ -158,11 +164,16 @@ pub struct OverlayConfirmer(pub Arc<bluemoon_overlay::Overlay>);
 impl Confirmer for OverlayConfirmer {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
         // The raw line can hold typed text, so the island does not show it.
-        let words = parse_command(command)
-            .map_or("This step".into(), |c| crate::hands::command_words(&c, &[]));
-        let what = format!("{words}: {}. Go on?", reason.trim_end_matches(['.', '?']));
+        let what = parse_command(command).map_or_else(
+            |_| "This step".to_string(),
+            |c| crate::hands::question(&c, &[], "", reason),
+        );
+        self.confirm_step(&what, command, reason, countdown_s)
+    }
+
+    fn confirm_step(&mut self, what: &str, _: &str, _: &str, countdown_s: u64) -> bool {
         let time = std::time::Duration::from_secs(countdown_s.max(1));
-        crate::guard::while_asking(|| self.0.ask(&what, time)) == Some(true)
+        crate::guard::while_asking(|| self.0.ask(what, time)) == Some(true)
     }
 }
 
@@ -525,6 +536,8 @@ impl Brain {
         let mut found = Err(crate::hands::CHECK_TIMED_OUT);
         while began.elapsed() < self.cfg.check_wait {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            // No picture is taken here, so ask for a new look at the controls.
+            self.frames.look_again();
             let elements = self.frames.elements();
             // Another window in front is not the end of the check.
             let gone = self.frames.hwnd() == window
@@ -1516,6 +1529,21 @@ impl Brain {
                     }
                 },
                 LiveEvent::TranscriptIn { text, final_chunk } => {
+                    // The island has no button: a spoken "stop" ends the session.
+                    if final_chunk && crate::phrases::is_stop_order(&text) {
+                        if let Some(p) = &self.audio_out {
+                            p.stop();
+                        }
+                        if let Some(m) = mic.as_mut() {
+                            m.stop();
+                        }
+                        backend.close();
+                        if let Some(flag) = &self.stop {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Stopped");
+                        return RunResult::new(RunStatus::Stopped, "stopped by the user", turns);
+                    }
                     if final_chunk {
                         if let Some(p) = &self.audio_out {
                             p.stop();
@@ -1524,7 +1552,11 @@ impl Brain {
                         self.task.push(' ');
                         self.task.push_str(&text);
                     }
-                    self.set_overlay_state(bluemoon_overlay::CompanionState::Listening, &text);
+                    #[cfg(windows)]
+                    if let Some(ov) = &self.overlay {
+                        ov.set_pill(bluemoon_overlay::CompanionState::Listening, "");
+                        ov.set_heard(&text);
+                    }
                     eprintln!(
                         "heard{}: {text}",
                         if final_chunk { "" } else { " (partial)" }
@@ -1929,7 +1961,12 @@ impl Brain {
             Verdict::Confirm { reason } => {
                 self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, &reason);
                 let front = front_window();
-                let mut approved = self.confirm.confirm(line, &reason, 30);
+                let title = self.frames.title();
+                let what = parse_command(line).map_or_else(
+                    |_| "This step".to_string(),
+                    |c| crate::hands::question(&c, &self.executor.elements, &title, &reason),
+                );
+                let mut approved = self.confirm.confirm_step(&what, line, &reason, 30);
                 // Nothing covers the screen during a question. A click lands in
                 // the window in front, so that must still be the same one.
                 if self.executor.mode == bluemoon_core::Mode::Drive {
@@ -2255,35 +2292,63 @@ mod tests {
             .is_ok());
     }
 
-    /// The title says "check" for the first `left` looks.
+    /// A page with a robot check that the person has done after `left` reads.
+    /// Like the live source, it keeps the last table until a new picture or
+    /// until it is told to look again. No picture is taken during the wait.
     struct Check {
-        left: std::cell::Cell<u32>,
+        left: u32,
+        kept: crate::frames::ElementCache,
     }
     impl FrameSource for Check {
         fn frame(&mut self) -> Option<FrameSnapshot> {
             None
         }
         fn elements(&mut self) -> Vec<UiaElement> {
-            Vec::new()
+            if let Some(list) = self.kept.fresh(1, Some(7)) {
+                return list;
+            }
+            let is_checking = self.left > 0;
+            self.left = self.left.saturating_sub(1);
+            let name = if is_checking {
+                "I'm not a robot"
+            } else {
+                "Search"
+            };
+            let control = UiaElement {
+                id: 1,
+                role: "CheckBox".into(),
+                name: name.into(),
+                value: Some("off".into()),
+                automation_id: String::new(),
+                ancestor: None,
+                dialog: None,
+                rect: bluemoon_core::types::Rect::new(0, 0, 10, 10),
+                enabled: true,
+                is_password: false,
+                patterns: Vec::new(),
+                runtime_id: vec![1],
+            };
+            self.kept.keep(1, Some(7), vec![control]);
+            self.kept.last()
         }
         fn hwnd(&self) -> Option<isize> {
             None
         }
         fn title(&self) -> String {
-            let left = self.left.get();
-            self.left.set(left.saturating_sub(1));
-            if left > 0 {
-                "Just a moment... - Google Chrome".into()
-            } else {
-                "Files".into()
-            }
+            "Files".into()
+        }
+        fn look_again(&mut self) {
+            self.kept.drop_it();
         }
     }
 
     fn brain_at_a_check(looks: u32) -> Brain {
         let provider = MockProvider::new("mock:x", MockProvider::text_pieces("done \"tidy\"\n"));
         let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
-        b.frames = Box::new(Check { left: looks.into() });
+        b.frames = Box::new(Check {
+            left: looks,
+            kept: Default::default(),
+        });
         b
     }
 
@@ -2486,6 +2551,29 @@ mod tests {
         let r = b.run_live(&mut live).await;
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "live ok");
+    }
+
+    #[tokio::test]
+    async fn a_spoken_stop_ends_a_live_session() {
+        use bluemoon_llm::live::{FakeLive, LiveEvent};
+        let mut b = brain_with(
+            MockProvider::new("mock:x", vec![]),
+            Mode::DryRun,
+            Box::new(DenyAll),
+        );
+        let mut live = FakeLive::new(vec![
+            LiveEvent::TranscriptIn {
+                text: "Stop.".into(),
+                final_chunk: true,
+            },
+            LiveEvent::ToolCall {
+                call_id: "t1".into(),
+                name: "act".into(),
+                args: serde_json::json!({"lines": ["done \"must not run\""]}),
+            },
+        ]);
+        let r = b.run_live(&mut live).await;
+        assert_eq!(r.status, RunStatus::Stopped, "{}", r.summary);
     }
 
     #[tokio::test]

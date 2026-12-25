@@ -3,7 +3,7 @@
 use bluemoon_core::types::Rect;
 use bluemoon_uia::tree::UiaElement;
 #[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Safety margin added to every side of a masked secret rectangle.
 pub const SECRET_MASK_MARGIN_PX: i32 = 4;
@@ -119,6 +119,9 @@ pub trait FrameSource: Send {
     fn frame(&mut self) -> Option<FrameSnapshot>;
     fn elements(&mut self) -> Vec<UiaElement>;
     fn hwnd(&self) -> Option<isize>;
+    /// The next `elements` call must read the window again. A wait that takes
+    /// no picture calls this, or it sees the same controls for ever.
+    fn look_again(&mut self) {}
     /// The title of the window of the elements.
     fn title(&self) -> String {
         String::new()
@@ -126,6 +129,37 @@ pub trait FrameSource: Send {
     /// Physical desktop `(origin_x, origin_y, scale)` where `physical = origin + frame * scale`.
     fn frame_transform(&self) -> (f64, f64, f64) {
         (0.0, 0.0, 1.0)
+    }
+}
+
+/// The last control table. A walk of a large application takes hundreds of
+/// milliseconds, so a table is used again while its picture is the newest.
+#[derive(Default)]
+pub(crate) struct ElementCache {
+    list: Vec<UiaElement>,
+    at: Option<std::time::Instant>,
+    hwnd: Option<isize>,
+    seq: Option<u64>,
+}
+
+impl ElementCache {
+    pub(crate) fn fresh(&self, hwnd: isize, seq: Option<u64>) -> Option<Vec<UiaElement>> {
+        let same_seq = self.seq.is_some() && self.seq == seq;
+        let is_new = self.at.is_some_and(|t| t.elapsed().as_millis() < 400);
+        (self.hwnd == Some(hwnd) && (same_seq || is_new)).then(|| self.list.clone())
+    }
+
+    pub(crate) fn keep(&mut self, hwnd: isize, seq: Option<u64>, list: Vec<UiaElement>) {
+        (self.list, self.hwnd, self.seq) = (list, Some(hwnd), seq);
+        self.at = Some(std::time::Instant::now());
+    }
+
+    pub(crate) fn last(&self) -> Vec<UiaElement> {
+        self.list.clone()
+    }
+
+    pub(crate) fn drop_it(&mut self) {
+        (self.at, self.seq) = (None, None);
     }
 }
 
@@ -198,11 +232,8 @@ pub struct LiveFrames {
     exclude_apps: Vec<String>,
     /// Mask Edit/ComboBox controls with secret-like labels even if `IsPassword` is false.
     mask_labeled_secrets: bool,
-    last_elements: Vec<UiaElement>,
-    last_elements_at: Option<Instant>,
-    last_elements_hwnd: Option<isize>,
     last_frame_seq: Option<u64>,
-    last_elements_seq: Option<u64>,
+    elements: ElementCache,
     last_origin: (f64, f64),
     last_scale: f64,
 }
@@ -240,11 +271,8 @@ impl LiveFrames {
             hidden: None,
             exclude_apps: Vec::new(),
             mask_labeled_secrets: false,
-            last_elements: Vec::new(),
-            last_elements_at: None,
-            last_elements_hwnd: None,
             last_frame_seq: None,
-            last_elements_seq: None,
+            elements: ElementCache::default(),
             last_origin: (0.0, 0.0),
             last_scale: 1.0,
         }
@@ -258,10 +286,7 @@ impl LiveFrames {
                 .filter(|w| !crate::consent::is_hidden(&w.exe, hidden))
                 .map(|w| w.hwnd);
             if self.hwnd != before {
-                self.last_elements.clear();
-                self.last_elements_seq = None;
-                self.last_elements_hwnd = None;
-                self.last_elements_at = None;
+                self.elements = ElementCache::default();
             }
         }
     }
@@ -330,25 +355,19 @@ impl FrameSource for LiveFrames {
         // Reuse the table for a moment or when the frame sequence has not
         // advanced: a full UIA walk can take hundreds of milliseconds on large
         // apps and the brain asks once per turn.
-        let same_hwnd = self.last_elements_hwnd == Some(hwnd);
-        let same_seq =
-            self.last_elements_seq.is_some() && self.last_elements_seq == self.last_frame_seq;
-        let fresh_time = self
-            .last_elements_at
-            .map(|t| t.elapsed().as_millis() < 400)
-            .unwrap_or(false);
-        if same_hwnd && (same_seq || fresh_time) {
-            return self.last_elements.clone();
+        if let Some(list) = self.elements.fresh(hwnd, self.last_frame_seq) {
+            return list;
         }
         if let Some(uia) = &self.uia {
             if let Ok(table) = uia.tree(hwnd, bluemoon_uia::tree::MAX_ELEMENTS) {
-                self.last_elements = table;
-                self.last_elements_at = Some(Instant::now());
-                self.last_elements_hwnd = Some(hwnd);
-                self.last_elements_seq = self.last_frame_seq;
+                self.elements.keep(hwnd, self.last_frame_seq, table);
             }
         }
-        self.last_elements.clone()
+        self.elements.last()
+    }
+
+    fn look_again(&mut self) {
+        self.elements.drop_it();
     }
 
     fn hwnd(&self) -> Option<isize> {

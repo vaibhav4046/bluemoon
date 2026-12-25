@@ -935,6 +935,7 @@ impl DesktopControl for LocalDesktop {
             let stt = bluemoon_voice::resolve_stt(&stt_spec, &self.cfg)
                 .or_else(|_| bluemoon_voice::resolve_stt("native", &self.cfg))
                 .map_err(|e| e.to_string())?;
+            let spare = crate::ear::backup(stt.as_ref(), &self.cfg);
             self.live_running.store(true, Ordering::SeqCst);
 
             let cfg = self.cfg.clone();
@@ -950,7 +951,7 @@ impl DesktopControl for LocalDesktop {
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
                 let provider: Arc<dyn bluemoon_llm::ModelProvider> = Arc::from(provider);
-                let mic = bluemoon_voice::MicCapture::start().ok();
+                let mut mic = bluemoon_voice::MicCapture::start().ok();
                 let mut vad = mic
                     .as_ref()
                     .map(|m| bluemoon_voice::EnergyVad::new(m.rate()));
@@ -985,7 +986,7 @@ impl DesktopControl for LocalDesktop {
                                             );
                                         }
                                         let rate = m.rate();
-                                        let heard = rt.block_on(async {
+                                        let transcribe = async {
                                             match stt.transcribe(&utt, rate).await {
                                                 Ok(t) if !t.trim().is_empty() => {
                                                     t.trim().to_string()
@@ -1002,8 +1003,29 @@ impl DesktopControl for LocalDesktop {
                                                     Err(_) => String::new(),
                                                 },
                                             }
-                                        });
+                                        };
+                                        // An engine that hangs must not hold a "stop".
+                                        let heard = crate::ear::while_listening(
+                                            mic.as_mut(),
+                                            stt.as_ref(),
+                                            spare.as_deref(),
+                                            &stop,
+                                            || {
+                                                let is_over = || stop.load(Ordering::SeqCst);
+                                                rt.block_on(crate::guard::unless(
+                                                    is_over, transcribe,
+                                                ))
+                                                .unwrap_or_default()
+                                            },
+                                        );
+                                        if crate::phrases::is_stop_order(&heard) {
+                                            break;
+                                        }
                                         if !heard.is_empty() {
+                                            #[cfg(windows)]
+                                            if let Some(ov) = &overlay {
+                                                ov.set_heard(&heard);
+                                            }
                                             pending = Some(heard);
                                         } else {
                                             #[cfg(windows)]
@@ -1106,7 +1128,14 @@ impl DesktopControl for LocalDesktop {
                         if let Some(ov) = &overlay {
                             brain = brain.with_overlay(ov.clone());
                         }
-                        let res = rt.block_on(brain.run(&utterance_text));
+                        // This loop does not listen while the task runs.
+                        let res = crate::ear::while_listening(
+                            mic.as_mut(),
+                            stt.as_ref(),
+                            spare.as_deref(),
+                            &stop,
+                            || rt.block_on(brain.run(&utterance_text)),
+                        );
                         let summary = if !res.summary.is_empty() {
                             res.summary.clone()
                         } else {
@@ -1220,7 +1249,7 @@ impl DesktopControl for LocalDesktop {
                 },
                 confirmer,
             )
-            .with_stop(stop)
+            .with_stop(stop.clone())
             .with_steer(srx)
             .with_events(events);
             #[cfg(windows)]
@@ -1233,6 +1262,8 @@ impl DesktopControl for LocalDesktop {
             if let Ok(mic) = bluemoon_voice::MicCapture::start() {
                 brain = brain.with_mic(mic);
             }
+            // A tool call can take long, and the model hears nothing then.
+            let _ear = crate::ear::OwnEar::start(cfg.clone(), stop);
             let _ = rt.block_on(brain.run_live(backend.as_mut()));
             running.store(false, Ordering::SeqCst);
         });

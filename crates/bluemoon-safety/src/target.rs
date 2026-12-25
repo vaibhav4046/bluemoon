@@ -201,6 +201,31 @@ fn parts(address: &str) -> (String, String) {
     (host.to_string(), rest.to_string())
 }
 
+/// The address as a person must see it before a yes: the computer name in
+/// full and first, without a name before an "@" that hides it, then the path.
+pub fn shown_address(address: &str) -> String {
+    let plain = address.trim();
+    let is_scheme = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
+    let plain = match plain.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => plain,
+    };
+    // In a mail address the name before the "@" is a part of the target.
+    let is_mail = plain.to_ascii_lowercase().starts_with("mailto:");
+    let end = plain.find(['/', '?', '#', '\\']).unwrap_or(plain.len());
+    let (host, path) = plain.split_at(end);
+    let host = match host.rsplit_once('@') {
+        Some((_, after)) if !is_mail => after,
+        _ => host,
+    };
+    let host = host.to_lowercase();
+    let path = path.trim_end_matches(['/', '?', '#']);
+    match path.char_indices().nth(80) {
+        Some((at, _)) => format!("{host}{}\u{2026}", &path[..at]),
+        None => format!("{host}{path}"),
+    }
+}
+
 /// "export.arxiv.org" is "arxiv.org", and "www.amazon.co.uk" is "amazon.co.uk".
 fn domain_of(host: &str) -> &str {
     let labels = if host.ends_with(".co.uk") { 3 } else { 2 };
@@ -390,6 +415,24 @@ pub fn enter_can_send<'a>(controls: impl Iterator<Item = (&'a str, &'a str)>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_address_keeps_the_true_computer_name() {
+        for (address, shown) in [
+            (
+                "https://accounts.google.com.verify.evil.ru/signin?",
+                "accounts.google.com.verify.evil.ru/signin",
+            ),
+            ("https://accounts.google.com@evil.ru/x", "evil.ru/x"),
+            ("mailto:anna@example.com", "mailto:anna@example.com"),
+            ("EVIL.ru\\@good.com", "evil.ru\\@good.com"),
+        ] {
+            assert_eq!(shown_address(address), shown);
+        }
+        let long = format!("https://evil.ru/{}", "a".repeat(500));
+        assert!(shown_address(&long).starts_with("evil.ru/aaa"));
+        assert!(shown_address(&long).chars().count() < 100);
+    }
 
     #[test]
     fn money_secrets_signatures_and_sends_ask() {

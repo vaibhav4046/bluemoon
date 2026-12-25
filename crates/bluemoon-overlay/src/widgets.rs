@@ -1,6 +1,6 @@
-//! Pure overlay widget geometry: the status pill under the orb. Hit-testing
-//! lives here so click decisions are unit tested without a window; the
-//! Direct2D layer only draws what these return.
+//! Pure geometry and content of the island: what it says, and how big it is.
+//! It has no button and takes no mouse input, so there is no hit test. The
+//! Direct2D layer only measures the text and draws what these return.
 
 use crate::ink::CompanionState;
 use bluemoon_core::types::Rect;
@@ -10,22 +10,51 @@ pub const EDGE_MARGIN: f32 = 24.0;
 /// The island floats just below the top edge.
 pub const PILL_TOP: f32 = 8.0;
 /// At rest the island is very small.
-pub const REST_W: f32 = 58.0;
+pub const REST_W: f32 = 44.0;
 pub const REST_H: f32 = 22.0;
-/// While Blue Moon works it grows.
-pub const PILL_W: f32 = 112.0;
+/// While Blue Moon works it grows: the moon and a sign.
+pub const PILL_W: f32 = 96.0;
 pub const PILL_H: f32 = 30.0;
-/// Open, to show one or two lines of text.
-pub const PILL_OPEN_W: f32 = 340.0;
-pub const PILL_OPEN_H: f32 = 52.0;
-/// Wider, so that a question is one line that can be read.
-pub const PILL_ASK_W: f32 = 660.0;
+/// With text: never narrower or lower than this.
+pub const OPEN_MIN_W: f32 = 240.0;
+pub const OPEN_MIN_H: f32 = 40.0;
+/// Space left and right of the text: edge, moon, gap, gap, sign, edge.
+pub const PAD: f32 = 14.0;
+pub const MOON_SLOT: f32 = 28.0;
+pub const SIGN_SLOT: f32 = 12.0;
+pub const TEXT_LEFT: f32 = PAD + MOON_SLOT + 8.0;
+pub const CHROME_W: f32 = TEXT_LEFT + 10.0 + SIGN_SLOT + PAD;
+/// Space above and below the text.
+pub const PAD_Y: f32 = 10.0;
+/// Room around the island for its shadow.
+pub const SHADOW: f32 = 20.0;
 /// Moon center of a working island.
 pub const ORB_Y: f32 = PILL_TOP + PILL_H * 0.5;
 
 /// Center of the moon in window-local coordinates.
 pub fn orb_center(window_w: f32) -> (f32, f32) {
     (window_w * 0.5, ORB_Y)
+}
+
+/// The widest text, and its size, to try one after the other. A long sentence
+/// makes the island wider, then taller, then the text smaller. Nothing is cut.
+pub fn text_budgets(screen_w: f32) -> [(f32, f32); 5] {
+    let most = (screen_w - 2.0 * EDGE_MARGIN - CHROME_W).max(120.0);
+    [
+        (520.0, 15.0),
+        (720.0, 15.0),
+        (960.0, 14.0),
+        (most, 13.0),
+        (most, 11.0),
+    ]
+    .map(|(w, size): (f32, f32)| (w.min(most), size))
+}
+
+/// The open island around a text of this size.
+pub fn open_size(text_w: f32, text_h: f32, screen_w: f32) -> (f32, f32) {
+    let widest = (screen_w - 2.0 * EDGE_MARGIN).max(80.0);
+    let w = (text_w + CHROME_W).ceil().max(OPEN_MIN_W).min(widest);
+    (w, (text_h + 2.0 * PAD_Y).ceil().max(OPEN_MIN_H))
 }
 
 /// A damped spring for the island size. It overshoots a little, then settles.
@@ -84,18 +113,7 @@ impl Spring {
     }
 }
 
-/// True on the stop square of the open island. The closed island has none.
-pub fn stop_hit(pill: &Rect, x: f32) -> bool {
-    pill.width as f32 >= PILL_W * 0.9 && x >= (pill.x + pill.width - 26) as f32
-}
-
-fn point_in(rect: &Rect, x: f32, y: f32) -> bool {
-    let rx = rect.x as f32;
-    let ry = rect.y as f32;
-    x >= rx && y >= ry && x < rx + rect.width as f32 && y < ry + rect.height as f32
-}
-
-/// Where the island and the question card go on the overlay window. Their
+/// Where the island goes on the overlay window. Its
 /// layout is in DIP (96 per inch); the window is in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
@@ -135,24 +153,6 @@ impl Placement {
     pub fn island_window(&self, x: f32, y: f32) -> (f32, f32) {
         (x * self.scale, self.top + y * self.scale)
     }
-}
-
-/// One line that fits: the newest words stay, an ellipsis stands for the rest.
-pub fn fit_tail(text: &str, fits: impl Fn(&str) -> bool) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if fits(&line) {
-        return line;
-    }
-    let cut = |from: usize| format!("\u{2026}{}", &line[from..]);
-    let words: Vec<usize> = line.match_indices(' ').map(|(i, _)| i + 1).collect();
-    if let Some(&from) = words.get(words.partition_point(|&i| !fits(&cut(i)))) {
-        return cut(from);
-    }
-    // Not even the last word fits: keep its end.
-    let last = words.last().copied().unwrap_or(0);
-    let chars: Vec<usize> = line[last..].char_indices().map(|(i, _)| last + i).collect();
-    let at = chars.partition_point(|&i| !fits(&cut(i)));
-    cut(chars.get(at).copied().unwrap_or(line.len()))
 }
 
 /// The small sign at the right of the island. Its shape tells the state, so
@@ -236,15 +236,26 @@ impl Glyph {
     }
 }
 
-/// The status pill: a state dot, a one-word headline and an optional detail
-/// revealed by clicking the pill. In the overlay it is always hit-testable;
-/// the rest of the window passes clicks through.
+/// How bright and how large a line of the island is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// What matters now.
+    Main,
+    /// The words of the person above an answer, or how to end.
+    Quiet,
+}
+
+/// What the island shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusPill {
     pub state: CompanionState,
+    /// What Blue Moon says: the step, the result or the question.
     pub detail: String,
-    pub expanded: bool,
-    /// Open for a short time because the text changed.
+    /// The words of the person, as they were heard.
+    pub heard: String,
+    /// A quiet line at the bottom: how to end this by voice.
+    pub hint: String,
+    /// The text shows. Else the island is small.
     pub peek: bool,
 }
 
@@ -253,16 +264,10 @@ impl StatusPill {
         Self {
             state,
             detail: detail.into(),
-            expanded: false,
+            heard: String::new(),
+            hint: String::new(),
             peek: false,
         }
-    }
-
-    /// A task runs, so the island shows the stop square.
-    pub fn stoppable(&self) -> bool {
-        // A message such as "Not a command" can arrive while a task runs, so
-        // "done" and "error" keep the square.
-        !matches!(self.state, CompanionState::Idle | CompanionState::Paused)
     }
 
     /// The headline is the state's one-word label.
@@ -270,72 +275,48 @@ impl StatusPill {
         self.state.label()
     }
 
-    pub fn has_detail(&self) -> bool {
-        !self.detail.trim().is_empty()
-    }
-
-    /// Toggle the detail; returns true when the pill has a detail to toggle.
-    pub fn toggle(&mut self) -> bool {
-        if !self.has_detail() {
-            return false;
+    /// The blocks of text, from the top. The heard words go when the answer
+    /// already says them.
+    pub fn lines(&self) -> Vec<(Tone, String)> {
+        let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (heard, detail) = (plain(&self.heard), plain(&self.detail));
+        let said = heard.trim_end_matches(['.', '?', '!']).to_lowercase();
+        let is_said = !said.is_empty() && detail.to_lowercase().contains(&said);
+        let mut lines = Vec::new();
+        if !heard.is_empty() && !is_said {
+            let tone = if detail.is_empty() {
+                Tone::Main
+            } else {
+                Tone::Quiet
+            };
+            lines.push((tone, heard));
         }
-        self.expanded = !self.expanded;
-        true
+        if !detail.is_empty() {
+            lines.push((Tone::Main, detail));
+        }
+        if !lines.is_empty() && !self.hint.is_empty() {
+            lines.push((Tone::Quiet, self.hint.clone()));
+        }
+        lines
     }
 
     pub fn is_open(&self) -> bool {
-        (self.expanded || self.peek) && self.has_detail()
+        self.peek && !(self.detail.trim().is_empty() && self.heard.trim().is_empty())
     }
 
-    /// The size that the island grows or shrinks to.
-    pub fn target_size(&self, window_w: f32) -> (f32, f32) {
-        let is_long = self.detail.chars().count() > 34;
-        let (w, h) = if self.is_open() {
-            let waits = self.state == CompanionState::Waiting && is_long;
-            (if waits { PILL_ASK_W } else { PILL_OPEN_W }, PILL_OPEN_H)
-        } else if matches!(self.state, CompanionState::Idle | CompanionState::Paused) {
+    /// The size of the island with no text.
+    pub fn small_size(&self) -> (f32, f32) {
+        if matches!(self.state, CompanionState::Idle | CompanionState::Paused) {
             (REST_W, REST_H)
         } else {
             (PILL_W, PILL_H)
-        };
-        (w.min((window_w - 2.0 * EDGE_MARGIN).max(80.0)), h)
+        }
     }
-
-    pub fn rect(&self, window_w: f32) -> Rect {
-        let (w, h) = self.target_size(window_w);
-        Rect::new(
-            ((window_w - w) * 0.5).round() as i32,
-            PILL_TOP.round() as i32,
-            w.round() as i32,
-            h.round() as i32,
-        )
-    }
-
-    /// Point-in-pill test in window-local pixels.
-    pub fn hit(&self, x: f32, y: f32, window_w: f32) -> bool {
-        point_in(&self.rect(window_w), x, y)
-    }
-}
-
-pub fn center_of(rect: &Rect) -> (f32, f32) {
-    (
-        rect.x as f32 + rect.width as f32 / 2.0,
-        rect.y as f32 + rect.height as f32 / 2.0,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_right_end_of_an_open_island_stops() {
-        let open = Rect::new(100, 8, 240, 30);
-        assert!(stop_hit(&open, 330.0));
-        assert!(!stop_hit(&open, 200.0));
-        let closed = Rect::new(100, 8, 40, 30);
-        assert!(!stop_hit(&closed, 139.0));
-    }
 
     #[test]
     fn uneven_frames_move_the_island_the_same_distance() {
@@ -352,43 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn notch_hangs_from_the_top_center() {
-        assert_eq!(orb_center(1920.0), (960.0, ORB_Y));
-        let pill = StatusPill::new(CompanionState::Working, "Reading the screen");
-        let r = pill.rect(1920.0);
-        assert_eq!(r.x + r.width / 2, 960);
-        assert_eq!(r.y, PILL_TOP as i32);
-        assert_eq!(r.height, PILL_H as i32);
-    }
-
-    #[test]
-    fn pill_toggles_detail_and_hit_tests_only_its_rect() {
-        let mut pill = StatusPill::new(CompanionState::Thinking, "planning the next step");
-        let collapsed = pill.rect(1280.0);
-        assert!(pill.hit(640.0, 10.0, 1280.0));
-        assert!(!pill.hit(10.0, 100.0, 1280.0));
-        // Just below the collapsed pill is not a hit.
-        let below_y = collapsed.y as f32 + collapsed.height as f32 + 2.0;
-        assert!(!pill.hit(640.0, below_y, 1280.0));
-
-        assert!(pill.toggle());
-        assert!(pill.expanded);
-        let expanded = pill.rect(1280.0);
-        assert_eq!(expanded.height, (PILL_OPEN_H) as i32);
-        assert_eq!(expanded.y, collapsed.y);
-        // The extra detail strip now hits.
-        assert!(pill.hit(640.0, below_y, 1280.0));
-        assert!(pill.toggle());
-        assert!(!pill.expanded);
-    }
-
-    #[test]
     fn island_rests_small_and_springs_open() {
         let mut pill = StatusPill::new(CompanionState::Idle, "Opening Notepad");
-        assert_eq!(pill.target_size(1920.0), (REST_W, REST_H));
+        assert_eq!(pill.small_size(), (REST_W, REST_H));
+        assert!(!pill.is_open());
         pill.peek = true;
-        let target = pill.target_size(1920.0);
-        assert_eq!(target, (PILL_OPEN_W, PILL_OPEN_H));
+        assert!(pill.is_open());
+        let target = open_size(300.0, 20.0, 1920.0);
         let mut spring = Spring::default();
         let mut widest: f32 = 0.0;
         for _ in 0..120 {
@@ -396,51 +347,34 @@ mod tests {
             widest = widest.max(spring.w);
         }
         assert!(spring.settled(target), "{spring:?}");
-        assert!(
-            widest > PILL_OPEN_W && widest < PILL_OPEN_W * 1.15,
-            "{widest}"
-        );
+        assert!(widest > target.0 && widest < target.0 * 1.15, "{widest}");
     }
 
     #[test]
-    fn pill_without_detail_does_not_expand() {
-        let mut pill = StatusPill::new(CompanionState::Idle, "   ");
-        assert!(!pill.has_detail());
-        assert!(!pill.toggle());
-        assert!(!pill.expanded);
+    fn a_long_text_makes_the_island_wider_and_the_text_smaller() {
+        let budgets = text_budgets(1920.0);
+        assert!(budgets
+            .windows(2)
+            .all(|b| b[0].0 <= b[1].0 && b[0].1 >= b[1].1));
+        // A small screen at 300 percent: no budget is wider than the screen.
+        for (w, _) in text_budgets(640.0) {
+            assert!(w + CHROME_W <= 640.0 - 2.0 * EDGE_MARGIN, "{w}");
+        }
+        assert_eq!(open_size(10.0, 10.0, 1920.0), (OPEN_MIN_W, OPEN_MIN_H));
+        assert_eq!(open_size(5000.0, 90.0, 800.0), (752.0, 110.0));
     }
 
     #[test]
-    fn pill_stays_on_screen_for_narrow_windows() {
-        let pill = StatusPill::new(CompanionState::Error, "x");
-        let r = pill.rect(300.0);
-        assert!(r.x >= EDGE_MARGIN as i32);
-        assert!(r.x + r.width <= 300 - EDGE_MARGIN as i32);
-    }
-
-    /// One unit of width for each character.
-    fn most(max: usize) -> impl Fn(&str) -> bool {
-        move |s| s.chars().count() <= max
-    }
-
-    #[test]
-    fn long_text_keeps_the_newest_words_on_one_line() {
-        assert_eq!(fit_tail("open\nNotepad", most(20)), "open Notepad");
-        assert_eq!(
-            fit_tail("open the file and read the last line", most(15)),
-            "\u{2026}the last line"
-        );
-        assert_eq!(
-            fit_tail("go to supercalifragilistic", most(8)),
-            "\u{2026}ilistic"
-        );
-        assert_eq!(
-            fit_tail("caf\u{e9}\u{e9}\u{e9}\u{e9}", most(3)),
-            "\u{2026}\u{e9}\u{e9}"
-        );
-        let long = "word ".repeat(60);
-        let shown = fit_tail(&long, most(36));
-        assert!(shown.chars().count() <= 36 && shown.ends_with("word"));
+    fn the_heard_words_stand_above_the_answer_and_are_said_one_time() {
+        let mut pill = StatusPill::new(CompanionState::Working, "");
+        pill.heard = "Open\nNotepad.".into();
+        assert_eq!(pill.lines(), [(Tone::Main, "Open Notepad.".into())]);
+        pill.detail = "Opening Notepad".into();
+        assert_eq!(pill.lines()[0], (Tone::Quiet, "Open Notepad.".into()));
+        assert_eq!(pill.lines()[1], (Tone::Main, "Opening Notepad".into()));
+        // "Not a command: ..." already has the words.
+        pill.detail = "Not a command: open notepad".into();
+        assert_eq!(pill.lines().len(), 1);
     }
 
     #[test]
@@ -481,37 +415,10 @@ mod tests {
     }
 
     #[test]
-    fn the_stop_area_scales_at_150_percent() {
+    fn at_150_percent_the_island_stays_in_the_middle_of_its_monitor() {
         let p = Placement::for_monitor(Rect::new(0, 0, 2880, 1620), 144, (0, 0));
         assert_eq!(p.scale, 1.5);
-        let mut pill = StatusPill::new(CompanionState::Working, "Reading the screen");
-        pill.peek = true;
-        let r = pill.rect(p.island_width());
-        let (left, top) = p.island_window(r.x as f32, r.y as f32);
-        assert_eq!((left, top), (1185.0, 12.0));
-        let right = left + r.width as f32 * 1.5;
-        // The stop area is 26 DIP, which is 39 pixels here.
-        for (x, stops) in [
-            (right - 1.0, true),
-            (right - 38.0, true),
-            (right - 41.0, false),
-        ] {
-            let (lx, ly) = p.island_local(x, 40.0);
-            assert!(pill.hit(lx, ly, p.island_width()));
-            assert_eq!(stop_hit(&r, lx), stops, "x = {x}");
-        }
-        let (lx, ly) = p.island_local(right + 2.0, 40.0);
-        assert!(!pill.hit(lx, ly, p.island_width()));
-    }
-
-    #[test]
-    fn only_a_long_question_makes_the_island_wider() {
-        let mut pill = StatusPill::new(CompanionState::Waiting, "Do the robot check.");
-        pill.peek = true;
-        assert_eq!(pill.target_size(1920.0), (PILL_OPEN_W, PILL_OPEN_H));
-        pill.detail = "Press \"Send\"? This sends a message. Say yes or no.".into();
-        assert_eq!(pill.target_size(1920.0), (PILL_ASK_W, PILL_OPEN_H));
-        pill.state = CompanionState::Done;
-        assert_eq!(pill.target_size(1920.0), (PILL_OPEN_W, PILL_OPEN_H));
+        assert_eq!(p.island_width(), 1920.0);
+        assert_eq!(p.island_window(960.0, PILL_TOP), (1440.0, 12.0));
     }
 }

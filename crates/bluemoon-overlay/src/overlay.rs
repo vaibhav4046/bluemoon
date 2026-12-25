@@ -1,21 +1,18 @@
-//! The overlay window: a click-through, topmost, capture-excluded Win32
-//! window painted with Direct2D.
+//! The two windows of the overlay, painted with Direct2D on one thread.
 //!
-//! - Ex style `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
-//!   WS_EX_NOACTIVATE` plus a black color key: transparent pixels and every
-//!   non-widget pixel pass clicks through (`WM_NCHITTEST` returns
-//!   `HTTRANSPARENT`), so only the status pill is interactive. There is no
-//!   dialog and no card: a question is one line in the pill, and it takes no
-//!   mouse input.
+//! - The ink window covers all monitors: drawings, the flying moon and
+//!   captions. Black is transparent (a color key).
+//! - The island window is only as large as the island, with real
+//!   transparency (`island_window.rs`), so its edges are smooth at any scale.
+//! - Neither takes the mouse or the keyboard. The island has no button: the
+//!   person stops and answers by voice, and Esc two times stays as the safety.
 //! - `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: Blue Moon's own
 //!   drawings can never appear in its own screenshots (no feedback loop).
-//! - The companion orb animates with `OrbAnimator` driven by a 16 ms timer
-//!   that is killed as soon as the state settles (idle = no ticking).
-//! - The window, the D2D target and the message pump live on one dedicated
-//!   thread; callers send ink/state through a shared model and wake it with a
-//!   message.
+//! - A timer runs only while something moves (idle = no ticking).
+//! - Callers send ink and state through a shared model and wake the thread
+//!   with a message.
 
-use crate::flight::{ClickRipple, Flight, FlightPose, SpeechBubble};
+use crate::flight::{ClickRipple, Flight, FlightPose};
 use crate::ink::{CompanionState, InkItem};
 use crate::widgets::{Placement, StatusPill};
 use parking_lot::Mutex;
@@ -30,36 +27,63 @@ pub struct Overlay {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The message for a step that shows no change for a long time.
-fn stall_text(state: CompanionState, silent_ms: u64) -> Option<String> {
+/// What a long silent step says below itself.
+fn stall_hint(state: CompanionState, silent_ms: u64) -> Option<String> {
     let busy = matches!(state, CompanionState::Thinking | CompanionState::Working);
-    (busy && silent_ms >= 8_000)
-        .then(|| format!("Still working, {} s. Esc twice stops.", silent_ms / 1000))
+    (busy && silent_ms >= 8_000).then(|| {
+        let seconds = silent_ms / 1000;
+        format!("Still working, {seconds} s. Say \u{201c}stop\u{201d} to end.")
+    })
 }
+
+/// How to end a wait that is no yes or no question.
+const STOP_HINT: &str = "Say \u{201c}stop\u{201d} to end.";
+
+/// Heard words go after this time, unless the task for them still runs.
+const HEARD_MS: u64 = 30_000;
 
 /// The island as it is on the screen now: it can peek, and a long silent step
 /// says so and says how to stop. While the person must act, only that shows,
-/// whatever else the island was told. Drawing, hit test and click all use this.
-fn on_screen(
-    pill: &StatusPill,
-    waiting: Option<&str>,
-    peek_until: u64,
-    changed_at: u64,
-    now: u64,
-) -> StatusPill {
+/// whatever else the island was told.
+fn on_screen(model: &Model, pill: &StatusPill, now: u64) -> StatusPill {
     let mut shown = pill.clone();
-    if let Some(text) = waiting {
+    if let Some(question) = &model.question {
+        // The line itself says how to answer.
         shown.state = CompanionState::Waiting;
-        shown.detail = text.to_string();
+        shown.detail = question.line.clone();
+        shown.heard.clear();
         shown.peek = true;
         return shown;
     }
-    shown.peek = now < peek_until;
-    if let Some(text) = stall_text(shown.state, now.saturating_sub(changed_at)) {
-        shown.detail = text;
+    if let Some(text) = &model.waiting {
+        shown.state = CompanionState::Waiting;
+        shown.detail = text.clone();
+        shown.heard.clear();
+        shown.hint = STOP_HINT.into();
+        shown.peek = true;
+        return shown;
+    }
+    let is_busy = matches!(
+        shown.state,
+        CompanionState::Thinking | CompanionState::Working | CompanionState::Waiting
+    );
+    if !is_busy && now.saturating_sub(model.heard_at) >= HEARD_MS {
+        shown.heard.clear();
+    }
+    shown.peek = now < model.peek_until;
+    if let Some(hint) = stall_hint(shown.state, now.saturating_sub(model.changed_at)) {
+        if shown.detail.is_empty() && shown.heard.is_empty() {
+            shown.detail = shown.state.label().into();
+        }
+        shown.hint = hint;
         shown.peek = true;
     }
     shown
+}
+
+/// Time to read a text of this length, at least `least`.
+fn reading_ms(text: &str, least: u64) -> u64 {
+    (1200 + 55 * text.chars().count() as u64).clamp(least, least.max(14_000))
 }
 
 /// How long new text stays open.
@@ -69,13 +93,14 @@ const ERROR_PEEK_MS: u64 = 6000;
 /// A spoken question stays open as long as its answer counts.
 const ANSWER_PEEK_MS: u64 = 15_000;
 
-/// One short line: the question, and how to answer it.
+/// The question and how to answer it. The island wraps it, so it stays whole:
+/// a person must see where an address goes before a yes. Only a text of many
+/// hundred letters, which no screen should hold, loses its middle.
 pub fn question_line(what: &str) -> String {
-    const MOST: usize = 72;
-    const END: usize = 28;
+    const MOST: usize = 600;
+    const END: usize = 180;
     let words = what.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut line: Vec<char> = words.chars().collect();
-    // The start says what is done, the end says to what, or why.
     if line.len() > MOST {
         let end = line.split_off(line.len() - END);
         line.truncate(MOST - END - 1);
@@ -96,7 +121,6 @@ struct Model {
     question: Option<PendingQuestion>,
     flight: Option<Flight>,
     ripple: Option<ClickRipple>,
-    bubble: Option<SpeechBubble>,
     stop_flag: Option<Arc<AtomicBool>>,
     /// One or two lines at the bottom of the primary monitor.
     caption: String,
@@ -107,30 +131,26 @@ struct Model {
     changed_at: u64,
     /// The person must act. The island says this until it is taken back.
     waiting: Option<String>,
+    /// When the words of the person were heard.
+    heard_at: u64,
 }
 
 impl Model {
-    /// What the person must do now, if anything.
-    fn asks(&self) -> Option<&str> {
-        let question = self.question.as_ref().map(|q| q.line.as_str());
-        question.or(self.waiting.as_deref())
+    /// The person must act.
+    fn asks(&self) -> bool {
+        self.question.is_some() || self.waiting.is_some()
     }
 
     /// The island as it is on the screen now.
     fn island(&self, now: u64) -> Option<StatusPill> {
         let pill = self.pill.as_ref()?;
-        Some(on_screen(
-            pill,
-            self.asks(),
-            self.peek_until,
-            self.changed_at,
-            now,
-        ))
+        Some(on_screen(self, pill, now))
     }
 
     /// The state of the moon.
     fn moon(&self) -> Option<CompanionState> {
-        self.asks().map(|_| CompanionState::Waiting).or(self.orb)
+        let waits = self.asks().then_some(CompanionState::Waiting);
+        waits.or(self.orb)
     }
 }
 
@@ -139,13 +159,16 @@ struct PendingQuestion {
     /// The one line that the island shows.
     line: String,
     reply: Sender<bool>,
-    started: Instant,
+    /// When the island first drew it. No earlier word can answer it.
+    shown: Option<Instant>,
 }
 
 struct OverlayShared {
     hwnd: AtomicIsize,
     model: Mutex<Model>,
     next_question_id: AtomicU64,
+    /// One question at a time: a second one waits for the first to end.
+    asking: Mutex<()>,
     epoch: Instant,
 }
 
@@ -160,15 +183,16 @@ impl OverlayShared {
                 question: None,
                 flight: None,
                 ripple: None,
-                bubble: None,
                 stop_flag: None,
                 caption: String::new(),
                 last_pos: None,
                 peek_until: 0,
                 changed_at: 0,
                 waiting: None,
+                heard_at: 0,
             }),
             next_question_id: AtomicU64::new(0),
+            asking: Mutex::new(()),
             epoch: Instant::now(),
         }
     }
@@ -238,26 +262,49 @@ impl Overlay {
         {
             let mut m = self.shared.model.lock();
             let detail = detail.into();
+            let now = self.shared.elapsed_ms();
             m.orb = Some(state);
             let changed = m.pill.as_ref().map_or("", |p| p.detail.as_str()) != detail;
             if changed || m.pill.as_ref().is_none_or(|p| p.state != state) {
-                m.changed_at = self.shared.elapsed_ms();
+                m.changed_at = now;
             }
             if changed && !detail.trim().is_empty() {
-                let open = match state {
+                let least = match state {
                     CompanionState::Error => ERROR_PEEK_MS,
                     CompanionState::Waiting => ANSWER_PEEK_MS,
                     _ => PEEK_MS,
                 };
-                m.peek_until = self.shared.elapsed_ms() + open;
+                m.peek_until = now + reading_ms(&detail, least);
             }
-            match &mut m.pill {
-                Some(p) => {
-                    p.state = state;
-                    p.detail = detail;
-                }
-                None => m.pill = Some(StatusPill::new(state, detail)),
+            let pill = m.pill.get_or_insert_with(|| StatusPill::new(state, ""));
+            pill.state = state;
+            pill.detail = detail;
+            // "Stopped" and rest end what was said.
+            if matches!(state, CompanionState::Idle | CompanionState::Paused) {
+                pill.heard.clear();
             }
+        }
+        self.shared.wake();
+    }
+
+    /// Show the words of the person, the whole sentence at once. It takes the
+    /// place of the last answer.
+    pub fn set_heard(&self, sentence: &str) {
+        let mut letters = sentence.trim().chars();
+        let Some(first) = letters.next() else {
+            return;
+        };
+        let sentence: String = first.to_uppercase().chain(letters).collect();
+        {
+            let mut m = self.shared.model.lock();
+            let now = self.shared.elapsed_ms();
+            (m.heard_at, m.changed_at) = (now, now);
+            m.peek_until = now + reading_ms(&sentence, PEEK_MS);
+            let pill = m
+                .pill
+                .get_or_insert_with(|| StatusPill::new(CompanionState::Listening, ""));
+            pill.detail.clear();
+            pill.heard = sentence;
         }
         self.shared.wake();
     }
@@ -279,16 +326,6 @@ impl Overlay {
     pub fn shown(&self) -> Option<StatusPill> {
         let now = self.shared.elapsed_ms();
         self.shared.model.lock().island(now)
-    }
-
-    /// Whether the status pill is currently expanded.
-    pub fn pill_expanded(&self) -> bool {
-        self.shared
-            .model
-            .lock()
-            .pill
-            .as_ref()
-            .is_some_and(|p| p.expanded)
     }
 
     /// Replace what is drawn.
@@ -343,56 +380,56 @@ impl Overlay {
                 });
             m.flight = Some(Flight::plan(start, (lx, ly), now));
             m.last_pos = Some((lx, ly));
-            if m.orb.is_none() {
-                m.orb = Some(CompanionState::Working);
-            }
+            let state = *m.orb.get_or_insert(CompanionState::Working);
+            m.pill.get_or_insert_with(|| StatusPill::new(state, ""));
         }
         self.shared.wake();
     }
 
-    /// Show a type-on speech bubble beside the Drop companion.
+    /// Show a text of Blue Moon in the island, the whole of it at once.
     pub fn say(&self, text: impl Into<String>) {
-        let now = self.shared.elapsed_ms();
-        {
-            let mut m = self.shared.model.lock();
-            m.bubble = Some(SpeechBubble::new(text, now));
-            if m.orb.is_none() {
-                m.orb = Some(CompanionState::Working);
-            }
-        }
-        self.shared.wake();
+        let state = self.shared.model.lock().orb;
+        self.set_pill(state.unwrap_or(CompanionState::Working), text);
     }
 
-    /// Wire a stop flag so clicking the status pill's Stop square halts the
-    /// active run immediately.
+    /// The flag of the task that runs: a stop also ends an open question.
     pub fn set_stop_flag(&self, stop: Arc<AtomicBool>) {
         self.shared.model.lock().stop_flag = Some(stop);
         self.shared.wake();
     }
 
     /// Ask one yes or no question, as a line in the island. There is no window,
-    /// card or button, and the island takes no mouse input meanwhile. The
-    /// answer comes from [`Self::answer`], a spoken word. `Some(false)` is a
-    /// "no" or Esc. `None` is silence or a stop, which also mean no.
+    /// card or button. The answer comes from [`Self::answer`], a spoken word.
+    /// `Some(false)` is a "no" or Esc. `None` is silence or a stop, which also
+    /// mean no. A question waits until the one before it has ended.
     pub fn ask(&self, what: &str, timeout: Duration) -> Option<bool> {
         let (tx, rx): (Sender<bool>, Receiver<bool>) = mpsc::channel();
         let id = self.shared.next_question_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let (stop, was_stopped) = {
+        let stop = self.shared.model.lock().stop_flag.clone();
+        let is_set = || stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+        // The flag of an earlier task can still be set.
+        let was_stopped = is_set();
+        let is_stopped = || !was_stopped && is_set();
+        let _turn = loop {
+            if let Some(turn) = self.shared.asking.try_lock_for(Duration::from_millis(20)) {
+                break turn;
+            }
+            if win::is_esc_down() || is_stopped() {
+                return None;
+            }
+        };
+        {
             let mut m = self.shared.model.lock();
             m.question = Some(PendingQuestion {
                 id,
                 line: question_line(what),
                 reply: tx,
-                started: Instant::now(),
+                shown: None,
             });
-            if m.pill.is_none() {
-                m.pill = Some(StatusPill::new(CompanionState::Idle, ""));
-            }
-            let stop = m.stop_flag.clone();
-            // The flag of an earlier task can still be set.
-            let was = stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
-            (stop, was)
-        };
+            m.pill
+                .get_or_insert_with(|| StatusPill::new(CompanionState::Idle, ""));
+            m.changed_at = self.shared.elapsed_ms();
+        }
         self.shared.wake();
         let began = Instant::now();
         let answer = loop {
@@ -404,8 +441,7 @@ impl Overlay {
             if win::is_esc_down() {
                 break Some(false);
             }
-            let is_stopped = stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
-            if is_stopped && !was_stopped || began.elapsed() >= timeout {
+            if is_stopped() || began.elapsed() >= timeout {
                 break None;
             }
         };
@@ -419,14 +455,14 @@ impl Overlay {
         answer
     }
 
-    /// Answer the open question. False when no question is open, or when it is
-    /// so new that the words cannot be about it.
-    pub fn answer(&self, yes: bool) -> bool {
-        const READING_TIME: Duration = Duration::from_millis(600);
+    /// Answer the open question with words that began at `spoke_at`. False when
+    /// no question is open, or when the words began before it was on the
+    /// screen: they are about something else.
+    pub fn answer(&self, yes: bool, spoke_at: Instant) -> bool {
         let pending = {
             let mut model = self.shared.model.lock();
-            let is_read = |q: &PendingQuestion| q.started.elapsed() >= READING_TIME;
-            if !model.question.as_ref().is_some_and(is_read) {
+            let is_about_it = |q: &PendingQuestion| q.shown.is_some_and(|at| spoke_at >= at);
+            if !model.question.as_ref().is_some_and(is_about_it) {
                 return false;
             }
             model.question.take()
@@ -473,50 +509,50 @@ const WM_BLUEMOON_INK: u32 = 0x8001;
 #[cfg(windows)]
 mod win {
     use super::*;
-    use crate::motion::{OrbAnimator, OrbFrame, Rgb};
-    use crate::tokens::{
-        ACCENT_PRIMARY, BG_ELEVATED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, TEXT_PRIMARY,
-        TEXT_SECONDARY,
+    use crate::island_window::IslandWindow;
+    use crate::motion::{OrbAnimator, OrbFrame};
+    use crate::paint::{
+        brush, color, disc, draw_island, draw_orb, dwrite, lay_out, text_layout, Look, ORB_RADIUS,
     };
-    use crate::widgets::{
-        fit_tail, orb_center, stop_hit, Glyph, Mark, Spring, StatusPill, PILL_H, PILL_OPEN_H,
-        PILL_OPEN_W, PILL_TOP, PILL_W, REST_H, REST_W,
-    };
-    use parking_lot::Mutex as PlMutex;
+    use crate::tokens::{ACCENT_PRIMARY, BG_SURFACE, TEXT_PRIMARY};
+    use crate::widgets::{Spring, StatusPill, PILL_TOP, SHADOW};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
-    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::core::{w, HSTRING};
     use windows::Foundation::Numerics::Matrix3x2;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F as D2D1_POINT_2F,
         D2D_RECT_F as D2D1_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-        ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+        ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
+        D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+        IDWriteFactory, IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
     };
-    use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, UpdateWindow, HBRUSH};
+    use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, LoadCursorW,
         PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
         SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-        CW_USEDEFAULT, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
-        WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY,
+        WM_DISPLAYCHANGE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
-    const ORB_RADIUS: f32 = 9.0;
     const TIMER_ANIM: usize = 1;
+    /// New text comes into view in this time.
+    const FADE_MS: u64 = 140;
 
     /// Esc, read without the focus: the island never takes it.
     pub(super) fn is_esc_down() -> bool {
@@ -552,9 +588,23 @@ mod win {
         }
     }
 
+    /// What the island thread keeps between two frames.
+    #[derive(Default)]
+    struct Island {
+        /// Its size, and the time of its last step.
+        spring: (Spring, u64),
+        /// Its monitor. While the island is open it does not jump to another.
+        place: Option<Placement>,
+        /// When it opened. Only then the text fades in: words that arrive
+        /// while the person speaks must not flicker.
+        opened: Option<u64>,
+    }
+
     thread_local! {
-        /// Island size and the time of its last step.
-        static ISLAND: std::cell::Cell<(Spring, u64)> = std::cell::Cell::new(Default::default());
+        static ISLAND: RefCell<Island> = RefCell::new(Island::default());
+        static ISLAND_WINDOW: RefCell<Option<IslandWindow>> = const { RefCell::new(None) };
+        /// The ink window had something on it in the last frame.
+        static INKED: Cell<bool> = const { Cell::new(false) };
     }
     /// While something moves. Windows rounds up to its clock tick: 16 ms gave
     /// about 40 frames each second on the test PC, 10 ms gave 60.
@@ -562,22 +612,16 @@ mod win {
     /// While only the state breathes or turns: less work for the same look.
     const LOOP_INTERVAL_MS: u32 = 33;
 
-    /// `WM_NCHITTEST` results (winuser.h values; spelled out to avoid type
-    /// churn across windows-rs releases).
-    const HT_CLIENT: isize = 1;
+    /// `WM_NCHITTEST`: the mouse goes to the window below.
     const HT_TRANSPARENT: isize = -1;
-    /// `WM_MOUSEACTIVATE` result: deliver the click without activating.
-    const MA_NOACTIVATE: isize = 3;
 
     struct RenderState {
         hwnd: HWND,
         target: ID2D1HwndRenderTarget,
+        /// Labels of the ink.
         format: Option<IDWriteTextFormat>,
-        /// The text of the island: one line.
-        line: Option<IDWriteTextFormat>,
-        dwrite: Option<IDWriteFactory>,
+        dwrite: IDWriteFactory,
         center: Option<IDWriteTextFormat>,
-        caption: Option<IDWriteTextFormat>,
     }
 
     thread_local! {
@@ -598,6 +642,8 @@ mod win {
     ) {
         // SAFETY: standard Win32 window setup on this thread.
         unsafe {
+            // Real pixels on every monitor, also when the program forgot to ask.
+            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let hinstance = match GetModuleHandleW(None) {
                 Ok(h) => h,
                 Err(e) => {
@@ -619,7 +665,11 @@ mod win {
 
             let vd = bluemoon_core::coord::VirtualDesktop::current();
             let hwnd = match CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
                 class_name,
                 w!("Blue Moon overlay"),
                 WS_POPUP,
@@ -686,32 +736,28 @@ mod win {
                         return;
                     }
                 };
-            let dwrite: Option<IDWriteFactory> =
-                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok();
+            let dwrite = match dwrite() {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = ready.send(Err(format!("DWriteCreateFactory: {e}")));
+                    return;
+                }
+            };
             let make_format = |size: f32, weight| -> Option<IDWriteTextFormat> {
-                let f = dwrite.as_ref()?;
-                f.CreateTextFormat(
-                    &HSTRING::from("Segoe UI"),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    &HSTRING::from("en-us"),
-                )
-                .ok()
+                dwrite
+                    .CreateTextFormat(
+                        &HSTRING::from("Segoe UI"),
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        &HSTRING::from("en-us"),
+                    )
+                    .ok()
             };
             let format = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
             let center = make_format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let caption = make_format(26.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let line = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
-            for one_line in [&line, &caption].into_iter().flatten() {
-                let _ = one_line.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            }
-            // Left, so the first words stay in place while new words arrive.
-            if let Some(c) = &caption {
-                let _ = c.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
             if let Some(c) = &center {
                 let _ = c.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = c.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -721,12 +767,19 @@ mod win {
                     hwnd,
                     target,
                     format,
-                    line,
                     dwrite,
                     center,
-                    caption,
                 });
             });
+            // After the ink window, so it is above it.
+            let instance = windows::Win32::Foundation::HINSTANCE(hinstance.0);
+            match IslandWindow::new(&factory, instance) {
+                Ok(island) => ISLAND_WINDOW.with(|w| *w.borrow_mut() = Some(island)),
+                Err(e) => {
+                    let _ = ready.send(Err(format!("island window: {e}")));
+                    return;
+                }
+            }
             SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
             ANIM.with(|a| *a.borrow_mut() = OrbAnimator::new(CompanionState::Idle, 0));
 
@@ -746,6 +799,7 @@ mod win {
                 shared.model.lock().question = None;
             }
             STATE.with(|s| *s.borrow_mut() = None);
+            ISLAND_WINDOW.with(|w| *w.borrow_mut() = None);
         }
     }
 
@@ -782,23 +836,6 @@ mod win {
         }
     }
 
-    /// Decode the signed 16-bit x/y packed into a mouse message's lParam.
-    fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
-        let x = (lparam.0 & 0xffff) as u16 as i16 as f32;
-        let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as f32;
-        (x, y)
-    }
-
-    unsafe fn client_point_from_screen(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
-        let (x, y) = lparam_xy(lparam);
-        let mut p = POINT {
-            x: x as i32,
-            y: y as i32,
-        };
-        let _ = ScreenToClient(hwnd, &mut p);
-        (p.x as f32, p.y as f32)
-    }
-
     unsafe extern "system" fn wndproc(
         hwnd: HWND,
         msg: u32,
@@ -822,73 +859,11 @@ mod win {
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
-            WM_NCHITTEST => {
-                let (x, y) = client_point_from_screen(hwnd, lparam);
-                let hit = SHARED.with(|s| {
-                    let shared = s.borrow();
-                    let Some(shared) = shared.as_ref() else {
-                        return HT_TRANSPARENT;
-                    };
-                    let m = shared.model.lock();
-                    // A question takes no click: what is below stays usable.
-                    if m.question.is_some() {
-                        return HT_TRANSPARENT;
-                    }
-                    let now = shared.elapsed_ms();
-                    let place = placement();
-                    let (x, y) = place.island_local(x, y);
-                    if m.island(now)
-                        .is_some_and(|p| p.hit(x, y, place.island_width()))
-                    {
-                        return HT_CLIENT;
-                    }
-                    HT_TRANSPARENT
-                });
-                LRESULT(hit)
-            }
-            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
-            WM_LBUTTONUP => {
-                let (x, y) = lparam_xy(lparam);
-                let mut changed = false;
-                SHARED.with(|s| {
-                    let shared = s.borrow();
-                    let Some(shared) = shared.as_ref() else {
-                        return;
-                    };
-                    let mut m = shared.model.lock();
-                    if m.question.is_none() && m.pill.is_some() {
-                        let stop_flag = m.stop_flag.clone();
-                        let mut stopped = false;
-                        let peek = shared.elapsed_ms() < m.peek_until;
-                        let place = placement();
-                        let (x, y) = place.island_local(x, y);
-                        let now = shared.elapsed_ms();
-                        let shown = m.island(now);
-                        if let (Some(shown), Some(pill)) = (shown, m.pill.as_mut()) {
-                            pill.peek = peek;
-                            if shown.hit(x, y, place.island_width()) {
-                                let r = shown.rect(place.island_width());
-                                if let Some(flag) =
-                                    stop_flag.filter(|_| shown.stoppable() && stop_hit(&r, x))
-                                {
-                                    flag.store(true, Ordering::SeqCst);
-                                    pill.state = CompanionState::Paused;
-                                    pill.detail = "Stopped".into();
-                                    stopped = true;
-                                    changed = true;
-                                } else if pill.toggle() {
-                                    changed = true;
-                                }
-                            }
-                        }
-                        if stopped {
-                            m.orb = Some(CompanionState::Paused);
-                        }
-                    }
-                });
-                if changed {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+            WM_NCHITTEST => LRESULT(HT_TRANSPARENT),
+            // A monitor came, went or changed its scale.
+            WM_DISPLAYCHANGE => {
+                ISLAND.with(|i| i.borrow_mut().place = None);
+                let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -906,35 +881,8 @@ mod win {
         }
     }
 
-    fn d2d_color(hex: &str, alpha: f32) -> D2D1_COLOR_F {
-        let h = hex.trim_start_matches('#');
-        let parse = |s: &str| u8::from_str_radix(s, 16).unwrap_or(255) as f32 / 255.0;
-        D2D1_COLOR_F {
-            r: parse(h.get(0..2).unwrap_or("ff")),
-            g: parse(h.get(2..4).unwrap_or("ff")),
-            b: parse(h.get(4..6).unwrap_or("ff")),
-            a: alpha,
-        }
-    }
-
-    fn rgb_color(c: Rgb, alpha: f32) -> D2D1_COLOR_F {
-        D2D1_COLOR_F {
-            r: c.r,
-            g: c.g,
-            b: c.b,
-            a: alpha,
-        }
-    }
-
-    fn color(hex: &str, alpha: f32) -> D2D1_COLOR_F {
-        d2d_color(hex, alpha)
-    }
-
-    unsafe fn brush(rt: &ID2D1RenderTarget, c: D2D1_COLOR_F) -> Option<ID2D1SolidColorBrush> {
-        rt.CreateSolidColorBrush(&c, None).ok()
-    }
-
     /// A dark box with the caption, above the taskbar of the primary monitor.
+    /// A long caption takes more lines.
     unsafe fn draw_caption(rt: &ID2D1RenderTarget, state: &RenderState, text: &str) {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -943,28 +891,30 @@ mod win {
             .iter()
             .find(|m| m.is_primary)
             .map_or(1.0, |m| m.dpi.max(96) as f32 / 96.0);
+        let screen_w = GetSystemMetrics(SM_CXSCREEN) as f32 / scale;
+        let screen_h = GetSystemMetrics(SM_CYSCREEN) as f32 / scale;
+        let widest = 994.0f32.min(screen_w - 40.0) - 56.0;
+        let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+        let Some((layout, text_w, text_h)) = text_layout(&state.dwrite, text, 26.0, weight, widest)
+        else {
+            return;
+        };
         set_transform(
             rt,
             scale,
             -GetSystemMetrics(SM_XVIRTUALSCREEN) as f32,
             -GetSystemMetrics(SM_YVIRTUALSCREEN) as f32,
         );
-        let screen_w = GetSystemMetrics(SM_CXSCREEN) as f32 / scale;
-        let screen_h = GetSystemMetrics(SM_CYSCREEN) as f32 / scale;
-        let w = 994.0f32.min(screen_w - 40.0);
-        let h = 60.0;
+        let (w, h) = (widest + 56.0, text_h + 24.0);
         let x = (screen_w - w) * 0.5;
         let y = screen_h - h - 90.0;
-        // The end of a long text is what the user hears now.
-        let shown = fit_line(state, state.caption.as_ref(), text, w - 56.0);
-        let rect = D2D1_RECT_F {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
         let round = D2D1_ROUNDED_RECT {
-            rect,
+            rect: D2D1_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
             radiusX: 16.0,
             radiusY: 16.0,
         };
@@ -972,16 +922,11 @@ mod win {
             rt.FillRoundedRectangle(&round, &b);
         }
         if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
-            draw_text(
-                rt,
-                state.caption.as_ref(),
-                &shown,
-                x + 28.0,
-                y + 8.0,
-                x + w - 28.0,
-                y + h - 8.0,
-                &b,
-            );
+            let at = D2D1_POINT_2F {
+                x: x + (w - text_w) * 0.5,
+                y: y + 12.0,
+            };
+            rt.DrawTextLayout(at, &layout, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
         set_transform(rt, 1.0, 0.0, 0.0);
     }
@@ -996,32 +941,6 @@ mod win {
             M31: dx,
             M32: dy,
         });
-    }
-
-    /// Scale what follows around one window pixel.
-    unsafe fn scale_around(rt: &ID2D1RenderTarget, scale: f32, x: f32, y: f32) {
-        set_transform(rt, scale, x * (1.0 - scale), y * (1.0 - scale));
-    }
-
-    /// `text` as one line of at most `max_w` DIP.
-    unsafe fn fit_line(
-        state: &RenderState,
-        format: Option<&IDWriteTextFormat>,
-        text: &str,
-        max_w: f32,
-    ) -> String {
-        let (Some(dwrite), Some(format)) = (&state.dwrite, format) else {
-            return text.to_string();
-        };
-        fit_tail(text, |s| {
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            dwrite
-                .CreateTextLayout(&wide, format, max_w, 100.0)
-                .and_then(|layout| layout.GetMetrics(&mut metrics))
-                .is_err()
-                || metrics.widthIncludingTrailingWhitespace <= max_w
-        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1054,6 +973,48 @@ mod win {
         );
     }
 
+    /// What one frame needs from the model.
+    struct Frame {
+        ink: Vec<InkItem>,
+        moon: Option<CompanionState>,
+        pill: Option<StatusPill>,
+        flight: Option<Flight>,
+        ripple: Option<ClickRipple>,
+        caption: String,
+        /// A question that no frame has drawn yet.
+        unseen: Option<u64>,
+    }
+
+    fn next_frame(shared: &OverlayShared, now: u64, animate: bool) -> Frame {
+        let mut m = shared.model.lock();
+        // Retire finished flight into a landing click ripple.
+        if let Some(f) = m.flight {
+            if !animate || f.finished(now) {
+                m.flight = None;
+                m.last_pos = Some(f.end);
+                if animate {
+                    m.ripple = Some(ClickRipple::new(f.end.0, f.end.1, now));
+                }
+            }
+        }
+        if m.ripple.is_some_and(|r| r.finished(now)) {
+            m.ripple = None;
+        }
+        Frame {
+            ink: m.ink.clone(),
+            moon: m.moon(),
+            pill: m.island(now),
+            flight: m.flight,
+            ripple: m.ripple,
+            caption: m.caption.clone(),
+            unseen: m
+                .question
+                .as_ref()
+                .filter(|q| q.shown.is_none())
+                .map(|q| q.id),
+        }
+    }
+
     fn render() {
         STATE.with(|s| {
             let Ok(state_ref) = s.try_borrow() else {
@@ -1062,182 +1023,33 @@ mod win {
             let Some(state) = state_ref.as_ref() else {
                 return;
             };
-            let now = now_ms();
-            let animate = animations_enabled();
-            let (ink, orb, pill, asks, flight, ripple, bubble, has_stop, caption) =
-                SHARED.with(|sh| {
-                    let shared = sh.borrow();
-                    let Some(shared) = shared.as_ref() else {
-                        return (
-                            Vec::new(),
-                            None,
-                            None,
-                            false,
-                            None,
-                            None,
-                            None,
-                            false,
-                            String::new(),
-                        );
-                    };
-                    let mut m = shared.model.lock();
-                    // Retire finished flight into a landing click ripple.
-                    if let Some(f) = m.flight {
-                        if !animate || f.finished(now) {
-                            m.flight = None;
-                            m.last_pos = Some(f.end);
-                            if animate {
-                                m.ripple = Some(ClickRipple::new(f.end.0, f.end.1, now));
-                            }
-                        }
-                    }
-                    if m.ripple.is_some_and(|r| r.finished(now)) {
-                        m.ripple = None;
-                    }
-                    if m.bubble.as_ref().is_some_and(|b| b.expired(now)) {
-                        m.bubble = None;
-                    }
-                    (
-                        m.ink.clone(),
-                        m.moon(),
-                        m.island(now),
-                        m.question.is_some(),
-                        m.flight,
-                        m.ripple,
-                        m.bubble.clone(),
-                        m.stop_flag.is_some() && m.question.is_none(),
-                        m.caption.clone(),
-                    )
-                });
-            // SAFETY: D2D calls on this thread with the target alive.
-            use windows::core::Interface;
-            let Ok(rt) = state.target.cast::<ID2D1RenderTarget>() else {
+            let Some(shared) = SHARED.with(|sh| sh.borrow().clone()) else {
                 return;
             };
-            let size = unsafe { rt.GetSize() };
-            let win_w = size.width;
-            let orb_frame: Option<(CompanionState, OrbFrame)> = orb.map(|st| {
-                let frame = ANIM.with(|a| a.borrow().frame(now, animate));
-                (st, frame)
-            });
-            let drop_pose: Option<FlightPose> = flight.map(|f| f.pose(now));
-            let place = placement();
-            let top_w = place.island_width();
-            let target = pill
-                .as_ref()
-                .map_or((REST_W, REST_H), |p| p.target_size(top_w));
-            let island = ISLAND.with(|i| {
-                let (mut spring, last) = i.get();
-                if animate {
-                    spring.step(target, now.saturating_sub(last).clamp(1, 32));
-                } else {
-                    spring = Spring::at(target.0, target.1);
+            let now = now_ms();
+            let animate = animations_enabled();
+            let frame = next_frame(&shared, now, animate);
+            let orb: Option<OrbFrame> = frame
+                .moon
+                .map(|_| ANIM.with(|a| a.borrow().frame(now, animate)));
+            // SAFETY: Direct2D and window calls on the thread that made them.
+            let (island_moves, is_open) = unsafe {
+                draw_ink_window(state, &frame, orb, now, animate);
+                present_island(state, &frame, orb, now, animate)
+            };
+            if let Some(id) = frame.unseen {
+                let mut m = shared.model.lock();
+                if let Some(q) = m.question.as_mut().filter(|q| q.id == id) {
+                    q.shown = Some(Instant::now());
                 }
-                i.set((spring, now));
-                spring
-            });
-            unsafe {
-                rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                }));
-                set_transform(&rt, 1.0, 0.0, 0.0);
-                for item in &ink {
-                    draw_item(&rt, state, item);
-                }
-                if !caption.is_empty() {
-                    draw_caption(&rt, state, &caption);
-                }
-                if let (Some(f), true) = (flight, animate) {
-                    for dot in f.trail(now) {
-                        if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, dot.alpha)) {
-                            rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D1_POINT_2F { x: dot.x, y: dot.y },
-                                    radiusX: dot.diameter * 0.5,
-                                    radiusY: dot.diameter * 0.5,
-                                },
-                                &b,
-                            );
-                        }
-                    }
-                }
-                if let (Some(rip), true) = (ripple, animate) {
-                    if let Some((rad, alpha)) = rip.state(now) {
-                        if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, alpha)) {
-                            rt.DrawEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D1_POINT_2F { x: rip.x, y: rip.y },
-                                    radiusX: rad,
-                                    radiusY: rad,
-                                },
-                                &b,
-                                2.0,
-                                None,
-                            );
-                        }
-                    }
-                }
-                let mut resting_pose = None;
-                if let Some(p) = &pill {
-                    set_transform(&rt, place.scale, 0.0, place.top);
-                    draw_pill(&rt, state, p, island, top_w, has_stop);
-                    set_transform(&rt, 1.0, 0.0, 0.0);
-                    // Open: the moon moves left. Closed: it stays centered.
-                    let open = ((island.w - PILL_W) / (PILL_OPEN_W - PILL_W)).clamp(0.0, 1.0);
-                    let left = (top_w - island.w) * 0.5 + 26.0;
-                    let (x, y) = place.island_window(
-                        top_w * 0.5 + (left - top_w * 0.5) * open,
-                        PILL_TOP + island.h * 0.5,
-                    );
-                    resting_pose = Some(FlightPose {
-                        x,
-                        y,
-                        scale: (island.h / PILL_H).clamp(0.6, 1.1),
-                        tilt_deg: 0.0,
-                    });
-                }
-                if let Some((st, frame)) = orb_frame {
-                    let home = {
-                        let (x, y) = orb_center(top_w);
-                        place.island_window(x, y)
-                    };
-                    let pose = drop_pose.or(resting_pose).unwrap_or(FlightPose {
-                        x: home.0,
-                        y: home.1,
-                        scale: 1.0,
-                        tilt_deg: 0.0,
-                    });
-                    scale_around(&rt, place.scale, pose.x, pose.y);
-                    draw_orb(&rt, state, st, frame, pose);
-                    if let Some(bub) = &bubble {
-                        let (ox, oy) = drop_pose.map_or(home, |p| (p.x, p.y));
-                        scale_around(&rt, place.scale, ox, oy);
-                        // The window edges, as seen from the scaled drawing.
-                        let edge = |at: f32, end: f32| at + (end - at) / place.scale;
-                        draw_speech_bubble(
-                            &rt,
-                            state,
-                            bub,
-                            now,
-                            (ox, oy),
-                            (edge(ox, 0.0), edge(oy, place.top), edge(ox, win_w)),
-                        );
-                    }
-                    set_transform(&rt, 1.0, 0.0, 0.0);
-                }
-                let _ = rt.EndDraw(None, None);
             }
             let moving =
-                !island.settled(target) || (animate && (flight.is_some() || ripple.is_some()));
-            let breathing = (orb.is_some()
+                island_moves || (animate && (frame.flight.is_some() || frame.ripple.is_some()));
+            // An open island is also watched: its time to close comes.
+            let breathing = (frame.moon.is_some()
                 && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
-                || bubble.is_some()
-                || asks
-                || pill.as_ref().is_some_and(|p| p.peek);
+                || frame.moon == Some(CompanionState::Waiting)
+                || is_open;
             let interval = match (moving, breathing) {
                 (true, _) => Some(MOVE_INTERVAL_MS),
                 (false, true) => Some(LOOP_INTERVAL_MS),
@@ -1245,6 +1057,137 @@ mod win {
             };
             update_timer(state.hwnd, interval);
         });
+    }
+
+    /// Draw the island in its own window. The answer is: it still moves, and
+    /// it is open.
+    unsafe fn present_island(
+        state: &RenderState,
+        frame: &Frame,
+        orb: Option<OrbFrame>,
+        now: u64,
+        animate: bool,
+    ) -> (bool, bool) {
+        let Some(pill) = &frame.pill else {
+            return (false, false);
+        };
+        let (place, size, scene, age) = ISLAND.with(|i| {
+            let mut island = i.borrow_mut();
+            let place = match island.place {
+                Some(place) if island.opened.is_some() => place,
+                _ => placement(),
+            };
+            island.place = Some(place);
+            island.opened = pill.is_open().then(|| island.opened.unwrap_or(now));
+            let age = island.opened.map_or(FADE_MS, |at| now.saturating_sub(at));
+            let screen = (place.width / place.scale, place.height / place.scale);
+            let scene = lay_out(&state.dwrite, pill, screen);
+            let (mut spring, last) = island.spring;
+            if animate {
+                spring.step(scene.size, now.saturating_sub(last).clamp(1, 32));
+            } else {
+                spring = Spring::at(scene.size.0, scene.size.1);
+            }
+            island.spring = (spring, now);
+            (place, spring, scene, age)
+        });
+        let text_alpha = if animate {
+            (age as f32 / FADE_MS as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // The window holds the island on its way, which can overshoot.
+        let wide = size.w.max(scene.size.0) + 2.0 * SHADOW;
+        let high = PILL_TOP + size.h.max(scene.size.1) + SHADOW;
+        let pixels = (
+            (wide * place.scale).ceil() as i32,
+            (high * place.scale).ceil() as i32,
+        );
+        let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
+        let (middle, top) = place.island_window(place.island_width() * 0.5, 0.0);
+        let left = (middle - pixels.0 as f32 * 0.5).round() as i32;
+        let look = Look {
+            size: (size.w, size.h),
+            at: (pixels.0 as f32 * 0.5 / place.scale, PILL_TOP),
+            scale: place.scale,
+            text_alpha,
+            // The moon is away while it flies.
+            moon: orb.filter(|_| frame.flight.is_none()),
+        };
+        ISLAND_WINDOW.with(|w| {
+            let Some(window) = &mut *w.borrow_mut() else {
+                return;
+            };
+            let shown = window.present(
+                (left + origin.x, top.round() as i32 + origin.y),
+                pixels,
+                96.0 * place.scale,
+                |rt| {
+                    draw_island(rt, &scene, pill, &look);
+                },
+            );
+            if let Err(e) = shown {
+                tracing::debug!("island: {e}");
+            }
+        });
+        let moves = !size.settled(scene.size) || (animate && age < FADE_MS);
+        (moves, pill.is_open())
+    }
+
+    /// Draw the drawings, the flying moon and the caption. Nothing to draw and
+    /// nothing drawn before: the large window stays as it is.
+    unsafe fn draw_ink_window(
+        state: &RenderState,
+        frame: &Frame,
+        orb: Option<OrbFrame>,
+        now: u64,
+        animate: bool,
+    ) {
+        let has_content = !frame.ink.is_empty()
+            || !frame.caption.is_empty()
+            || frame.flight.is_some()
+            || frame.ripple.is_some();
+        if !INKED.with(|i| i.replace(has_content)) && !has_content {
+            return;
+        }
+        use windows::core::Interface;
+        let Ok(rt) = state.target.cast::<ID2D1RenderTarget>() else {
+            return;
+        };
+        rt.BeginDraw();
+        rt.Clear(Some(&D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        }));
+        set_transform(&rt, 1.0, 0.0, 0.0);
+        for item in &frame.ink {
+            draw_item(&rt, state, item);
+        }
+        if !frame.caption.is_empty() {
+            draw_caption(&rt, state, &frame.caption);
+        }
+        if let (Some(f), true) = (frame.flight, animate) {
+            for dot in f.trail(now) {
+                if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, dot.alpha)) {
+                    rt.FillEllipse(&disc(dot.x, dot.y, dot.diameter * 0.5), &b);
+                }
+            }
+        }
+        if let (Some(rip), true) = (frame.ripple, animate) {
+            if let Some((rad, alpha)) = rip.state(now) {
+                if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, alpha)) {
+                    rt.DrawEllipse(&disc(rip.x, rip.y, rad), &b, 2.0, None);
+                }
+            }
+        }
+        if let (Some(f), Some(moon), Some(orb)) = (frame.flight, frame.moon, orb) {
+            let pose: FlightPose = f.pose(now);
+            let radius = ORB_RADIUS * placement().scale * pose.scale;
+            draw_orb(&rt, moon, orb, (pose.x, pose.y), radius, f32::MAX);
+        }
+        let _ = rt.EndDraw(None, None);
     }
 
     /// Start, change or stop the animation timer. `TIMER_ON` holds its interval.
@@ -1265,310 +1208,6 @@ mod win {
                 t.set(wanted);
             }
         });
-    }
-
-    unsafe fn draw_orb(
-        rt: &ID2D1RenderTarget,
-        _state: &RenderState,
-        orb: CompanionState,
-        frame: OrbFrame,
-        pose: FlightPose,
-    ) {
-        let cx = pose.x + frame.offset_x;
-        let cy = pose.y + frame.offset_y;
-        let r = ORB_RADIUS * frame.radius_scale * pose.scale;
-
-        // Trailing / transition shockwave ring.
-        if frame.trail_alpha > 0.0 {
-            if let Some(b) = brush(rt, rgb_color(frame.color, frame.trail_alpha)) {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D1_POINT_2F { x: cx, y: cy },
-                        radiusX: r + frame.trail_radius,
-                        radiusY: r + frame.trail_radius,
-                    },
-                    &b,
-                    1.5,
-                    None,
-                );
-            }
-        }
-        // Soft state ring (breathing for Listening, expanding for Done/Error).
-        if frame.ring_alpha > 0.0 {
-            if let Some(b) = brush(rt, rgb_color(frame.color, frame.ring_alpha)) {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D1_POINT_2F { x: cx, y: cy },
-                        radiusX: r + frame.ring_radius,
-                        radiusY: r + frame.ring_radius,
-                    },
-                    &b,
-                    2.0,
-                    None,
-                );
-            }
-        }
-        // Spinner arc for Thinking / Working.
-        if frame.arc_alpha > 0.0 && frame.arc_sweep > 0.0 {
-            if let Some(b) = brush(rt, rgb_color(frame.color, frame.arc_alpha)) {
-                let ar = r + 5.0;
-                let segments = 18;
-                let mut prev: Option<D2D1_POINT_2F> = None;
-                for i in 0..=segments {
-                    let a = frame.arc_angle + frame.arc_sweep * i as f32 / segments as f32;
-                    let p = D2D1_POINT_2F {
-                        x: cx + ar * a.cos(),
-                        y: cy + ar * a.sin(),
-                    };
-                    if let Some(prev) = prev {
-                        rt.DrawLine(prev, p, &b, 2.5, None);
-                    }
-                    prev = Some(p);
-                }
-            }
-        }
-        // Blue glow, strongest while Blue Moon listens.
-        let glow = if matches!(orb, CompanionState::Listening) {
-            0.20
-        } else {
-            0.10
-        };
-        for (grow, alpha) in [(7.0, glow * 0.4), (4.5, glow * 0.7), (2.0, glow)] {
-            if let Some(b) = brush(rt, rgb_color(frame.color, alpha)) {
-                rt.FillEllipse(&disc(cx, cy, r + grow), &b);
-            }
-        }
-        // The Moon, drawn in dots. The phase dims the dots in shadow.
-        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
-            rt.FillEllipse(&disc(cx, cy, r), &b);
-            let shadow = moon_shadow(orb);
-            for &(x, y, v, d) in crate::moon_dots::DOTS {
-                b.SetColor(&dot_color(orb, v, in_shadow(x, y, shadow)));
-                rt.FillEllipse(&disc(cx + r * x, cy + r * y, r * d), &b);
-            }
-        }
-        // A thin outline in the state color.
-        if let Some(b) = brush(rt, rgb_color(frame.color, 0.75)) {
-            rt.DrawEllipse(&disc(cx, cy, r + 0.8), &b, 1.0, None);
-        }
-    }
-
-    /// Is this dot behind the shadow disc? Coordinates are in moon radii.
-    fn in_shadow(x: f32, y: f32, shift: Option<f32>) -> bool {
-        shift.is_some_and(|s| (x - s).hypot(y + 0.18) < 1.0)
-    }
-
-    /// Sea dots are deep blue, highland dots near white. Error turns them rose.
-    fn dot_color(state: CompanionState, v: f32, shadowed: bool) -> D2D1_COLOR_F {
-        let (dark, mid, light) = match state {
-            CompanionState::Error => (0xA8_3A_58, 0xFF_6B_87, 0xFF_E4_EA),
-            CompanionState::Waiting => (0x9A_62_00, 0xFF_C8_57, 0xFF_F3_D6),
-            _ => (0x2F_62_BE, 0x6F_A8_FF, 0xF6_F9_FF),
-        };
-        let (from, to, t) = if v < 0.55 {
-            (dark, mid, v / 0.55)
-        } else {
-            (mid, light, (v - 0.55) / 0.45)
-        };
-        let mix = |shift: u32| {
-            let (a, b) = ((from >> shift) & 0xFF, (to >> shift) & 0xFF);
-            (a as f32 + (b as f32 - a as f32) * t) / 255.0
-        };
-        D2D1_COLOR_F {
-            r: mix(16),
-            g: mix(8),
-            b: mix(0),
-            a: if shadowed { 0.16 } else { 1.0 },
-        }
-    }
-
-    fn disc(x: f32, y: f32, r: f32) -> D2D1_ELLIPSE {
-        D2D1_ELLIPSE {
-            point: D2D1_POINT_2F { x, y },
-            radiusX: r,
-            radiusY: r,
-        }
-    }
-
-    /// How far the shadow sits from the moon center, in radii. `None` is full.
-    fn moon_shadow(state: CompanionState) -> Option<f32> {
-        match state {
-            CompanionState::Idle => Some(0.55),
-            CompanionState::Paused => Some(0.35),
-            CompanionState::Thinking => Some(1.0),
-            CompanionState::Working => Some(1.45),
-            CompanionState::Listening
-            | CompanionState::Done
-            | CompanionState::Error
-            | CompanionState::Waiting => None,
-        }
-    }
-
-    unsafe fn draw_speech_bubble(
-        rt: &ID2D1RenderTarget,
-        state: &RenderState,
-        bubble: &SpeechBubble,
-        now_ms: u64,
-        (ox, oy): (f32, f32),
-        (left, top, right): (f32, f32, f32),
-    ) {
-        let alpha = bubble.opacity(now_ms);
-        if alpha <= 0.01 {
-            return;
-        }
-        let shown = bubble.visible_text(now_ms);
-        if shown.is_empty() {
-            return;
-        }
-        let bw = 236.0f32;
-        let bh = 68.0f32;
-        let bx = if ox + 28.0 + bw > right - 12.0 {
-            (ox - 28.0 - bw).max(left + 12.0)
-        } else {
-            ox + 28.0
-        };
-        let by = (oy - bh * 0.5).max(top + 12.0);
-        let round = D2D1_ROUNDED_RECT {
-            rect: D2D1_RECT_F {
-                left: bx,
-                top: by,
-                right: bx + bw,
-                bottom: by + bh,
-            },
-            radiusX: 14.0,
-            radiusY: 14.0,
-        };
-        if let Some(b) = brush(rt, color(BG_ELEVATED, 0.96 * alpha)) {
-            rt.FillRoundedRectangle(&round, &b);
-        }
-        if let Some(b) = brush(rt, color(BORDER_STRONG, 0.9 * alpha)) {
-            rt.DrawRoundedRectangle(&round, &b, 1.0, None);
-        }
-        if let Some(b) = brush(rt, color(TEXT_PRIMARY, alpha)) {
-            draw_text(
-                rt,
-                state.format.as_ref(),
-                &shown,
-                bx + 12.0,
-                by + 8.0,
-                bx + bw - 12.0,
-                by + bh - 8.0,
-                &b,
-            );
-        }
-    }
-
-    unsafe fn draw_pill(
-        rt: &ID2D1RenderTarget,
-        state: &RenderState,
-        pill: &StatusPill,
-        size: Spring,
-        win_w: f32,
-        has_stop: bool,
-    ) {
-        let (w, h) = (size.w, size.h);
-        let (x, y) = ((win_w - w) * 0.5, PILL_TOP);
-        let radius = (h * 0.5).min(24.0);
-        let round = D2D1_ROUNDED_RECT {
-            rect: D2D1_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
-            rt.FillRoundedRectangle(&round, &b);
-        }
-        // While the person must act, the whole edge has that color.
-        let (edge, width) = if pill.state == CompanionState::Waiting {
-            (pill.state.color(), 2.0)
-        } else {
-            (BORDER_SUBTLE, 1.0)
-        };
-        if let Some(b) = brush(rt, color(edge, 1.0)) {
-            rt.DrawRoundedRectangle(&round, &b, width, None);
-        }
-        let stop = has_stop && pill.stoppable() && w >= PILL_W * 0.9;
-        // Text appears when the island is wide enough to hold it.
-        let roomy = w > PILL_OPEN_W * 0.8 && h > PILL_OPEN_H * 0.8;
-        if pill.is_open() && roomy {
-            if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
-                // The glyph sits left of the stop square.
-                let right = x + w - if stop { 42.0 } else { 30.0 };
-                let shown = fit_line(state, state.line.as_ref(), &pill.detail, right - x - 58.0);
-                draw_text(
-                    rt,
-                    state.line.as_ref(),
-                    &shown,
-                    x + 58.0,
-                    y + 16.0,
-                    right,
-                    y + h - 4.0,
-                    &b,
-                );
-            }
-        }
-        let from_right = if stop {
-            33.0
-        } else if w < PILL_W * 0.9 {
-            13.0
-        } else {
-            17.0
-        };
-        draw_glyph(
-            rt,
-            Glyph::for_state(pill.state),
-            pill.state.color(),
-            (x + w - from_right, y + h * 0.5),
-            (h / PILL_H).min(1.0),
-        );
-        // A small stop square while a task can be stopped.
-        if stop {
-            let (sx, sy) = (x + w - 16.0, y + h * 0.5);
-            if let Some(sq) = brush(rt, color(TEXT_SECONDARY, 1.0)) {
-                let square = D2D1_ROUNDED_RECT {
-                    rect: D2D1_RECT_F {
-                        left: sx - 3.5,
-                        top: sy - 3.5,
-                        right: sx + 3.5,
-                        bottom: sy + 3.5,
-                    },
-                    radiusX: 1.5,
-                    radiusY: 1.5,
-                };
-                rt.FillRoundedRectangle(&square, &sq);
-            }
-        }
-    }
-
-    unsafe fn draw_glyph(
-        rt: &ID2D1RenderTarget,
-        glyph: Glyph,
-        hex: &str,
-        (cx, cy): (f32, f32),
-        k: f32,
-    ) {
-        let Some(b) = brush(rt, color(hex, 1.0)) else {
-            return;
-        };
-        let at = |x: f32, y: f32| D2D1_POINT_2F {
-            x: cx + x * k,
-            y: cy + y * k,
-        };
-        for mark in glyph.marks() {
-            match *mark {
-                Mark::Line(x1, y1, x2, y2, width) => {
-                    rt.DrawLine(at(x1, y1), at(x2, y2), &b, width * k, None)
-                }
-                Mark::Dot(x, y, r) => {
-                    let p = at(x, y);
-                    rt.FillEllipse(&disc(p.x, p.y, r * k), &b);
-                }
-            }
-        }
     }
 
     unsafe fn draw_item(rt: &ID2D1RenderTarget, state: &RenderState, item: &InkItem) {
@@ -1750,35 +1389,6 @@ mod win {
             }
         }
     }
-
-    // Keep imports used across cfg/feature permutations.
-    const _: Option<PCWSTR> = None;
-    const _: i32 = CW_USEDEFAULT;
-    const _: Option<HBRUSH> = None;
-    const _: Option<PlMutex<()>> = None;
-
-    #[cfg(test)]
-    mod moon_tests {
-        use super::*;
-
-        fn lit(state: CompanionState) -> usize {
-            let shift = moon_shadow(state);
-            crate::moon_dots::DOTS
-                .iter()
-                .filter(|(x, y, ..)| !in_shadow(*x, *y, shift))
-                .count()
-        }
-
-        #[test]
-        fn phases_light_a_different_part_of_the_dot_moon() {
-            let full = crate::moon_dots::DOTS.len();
-            assert_eq!(lit(CompanionState::Listening), full);
-            let rest = lit(CompanionState::Idle);
-            let thinking = lit(CompanionState::Thinking);
-            let working = lit(CompanionState::Working);
-            assert!(rest > 0 && rest < thinking && thinking < working && working < full);
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -1787,7 +1397,6 @@ use win::window_thread;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::widgets::center_of;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
@@ -1803,20 +1412,6 @@ mod tests {
         TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn post_click(overlay: &super::Overlay, x: f32, y: f32) {
-        let raw = overlay.shared.hwnd.load(Ordering::SeqCst);
-        assert!(raw != 0, "overlay window must exist");
-        // SAFETY: posting a mouse message to our own overlay window.
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                HWND(raw as *mut core::ffi::c_void),
-                windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP,
-                WPARAM(0),
-                lparam(x, y),
-            );
-        }
-    }
-
     #[test]
     fn the_island_waits_for_the_person_until_it_is_told_that_it_is_done() {
         let _guard = lock();
@@ -1828,7 +1423,8 @@ mod tests {
         let shown = overlay.shown().expect("island");
         assert_eq!(shown.state, CompanionState::Waiting);
         assert_eq!(shown.detail, "Do the robot check. I will wait.");
-        assert!(shown.is_open() && shown.stoppable());
+        assert!(shown.is_open());
+        assert!(shown.hint.contains("stop"), "{}", shown.hint);
         overlay.set_waiting(None);
         assert_eq!(overlay.shown().unwrap().state, CompanionState::Working);
     }
@@ -1870,35 +1466,47 @@ mod tests {
         }
     }
 
+    /// Wait until the island has drawn the open question.
+    fn wait_until_shown(overlay: &super::Overlay) {
+        let began = Instant::now();
+        let is_shown = || {
+            let model = overlay.shared.model.lock();
+            model.question.as_ref().is_some_and(|q| q.shown.is_some())
+        };
+        while !is_shown() {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "no question shown"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
-    fn a_question_is_one_line_in_the_island_with_no_window_and_no_mouse() {
+    fn a_question_is_in_the_island_with_no_window_and_no_mouse() {
         let _guard = lock();
         let overlay = super::Overlay::start().expect("overlay window");
         overlay.set_stop_flag(Default::default());
         overlay.set_pill(CompanionState::Working, "Pressing Send");
         let before = windows_on_screen();
+        let early = Instant::now();
         let answer = std::thread::scope(|scope| {
             let asked = scope.spawn(|| overlay.ask("Press \"Send\"?", Duration::from_secs(5)));
-            while !overlay.is_asking() {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            wait_until_shown(&overlay);
             assert_eq!(windows_on_screen(), before, "a window was made");
             let shown = overlay.shown().unwrap();
             assert_eq!(shown.state, CompanionState::Waiting);
             assert_eq!(shown.detail, "Press \"Send\"? Say yes or no.");
-            // Not on the island, and not in the middle of the screen.
+            // No click stops at Blue Moon: not on the island, not elsewhere.
             let place = win::placement();
-            let (x, y) = center_of(&shown.rect(place.island_width()));
             let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
-            let (x, y) = place.island_window(x, y);
-            let island = (x + origin.x as f32, y + origin.y as f32);
-            for (x, y) in [island, (400.0, 400.0)] {
+            let (x, y) = place.island_window(place.island_width() * 0.5, 24.0);
+            for (x, y) in [(x + origin.x as f32, y + origin.y as f32), (400.0, 400.0)] {
                 assert_eq!(hit_test(&overlay, x, y), -1, "takes the mouse at {x} {y}");
             }
-            assert!(!overlay.answer(true), "too new to be about the question");
-            std::thread::sleep(Duration::from_millis(700));
-            assert!(overlay.answer(true));
+            // A "yes" that began before the question is about something else.
+            assert!(!overlay.answer(true, early));
+            assert!(overlay.answer(true, Instant::now()));
             asked.join().unwrap()
         });
         assert_eq!(answer, Some(true));
@@ -1907,11 +1515,33 @@ mod tests {
     }
 
     #[test]
+    fn two_questions_take_turns() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| overlay.ask("First?", Duration::from_secs(10)));
+            wait_until_shown(&overlay);
+            let second = scope.spawn(|| overlay.ask("Second?", Duration::from_secs(10)));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(overlay.shown().unwrap().detail.starts_with("First?"));
+            // One "yes", said once, answers only the question on the screen.
+            let said = Instant::now();
+            assert!(overlay.answer(true, said));
+            assert_eq!(first.join().unwrap(), Some(true));
+            wait_until_shown(&overlay);
+            assert!(overlay.shown().unwrap().detail.starts_with("Second?"));
+            assert!(!overlay.answer(true, said), "the old yes counted again");
+            assert!(overlay.answer(false, Instant::now()));
+            assert_eq!(second.join().unwrap(), Some(false));
+        });
+    }
+
+    #[test]
     fn silence_and_a_stop_mean_no() {
         let _guard = lock();
         let overlay = super::Overlay::start().expect("overlay window");
         assert_eq!(overlay.ask("Delete it?", Duration::from_millis(60)), None);
-        assert!(!overlay.is_asking() && !overlay.answer(true));
+        assert!(!overlay.is_asking() && !overlay.answer(true, Instant::now()));
 
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         overlay.set_stop_flag(stop.clone());
@@ -1929,18 +1559,37 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_stays_one_short_line() {
+    fn a_question_is_shown_whole() {
         use super::question_line;
         assert_eq!(question_line("Send this?"), "Send this? Say yes or no.");
-        let long = format!("Press \"{}\"? this sends a message", "word ".repeat(40));
+        let address = "Open accounts.google.com.verify.evil.ru/signin? This address hides \
+            where it goes.";
+        let line = question_line(address);
+        assert!(line.starts_with(address), "{line}");
+        let long = format!("Press \"{}\"? this sends a message", "word ".repeat(400));
         let line = question_line(&long);
-        assert!(line.chars().count() <= 88, "{line}");
+        assert!(line.chars().count() <= 620, "{line}");
         assert!(line.starts_with("Press \"word"), "{line}");
         assert!(
             line.ends_with("this sends a message? Say yes or no."),
             "{line}"
         );
         assert!(!question_line("Delete\nit").contains('\n'));
+    }
+
+    #[test]
+    fn the_heard_sentence_shows_at_once_and_a_stop_ends_it() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        overlay.set_pill(CompanionState::Done, "Old answer");
+        overlay.set_heard(" open notepad and type hello");
+        let shown = overlay.shown().unwrap();
+        assert_eq!(shown.heard, "Open notepad and type hello");
+        assert!(shown.detail.is_empty() && shown.is_open());
+        overlay.set_pill(CompanionState::Working, "Opening Notepad");
+        assert_eq!(overlay.shown().unwrap().lines().len(), 2);
+        overlay.set_pill(CompanionState::Paused, "Stopped");
+        assert!(overlay.shown().unwrap().heard.is_empty());
     }
 
     /// No source file of the program may open a dialog.
@@ -1989,36 +1638,5 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         overlay.clear();
         drop(overlay);
-    }
-
-    #[test]
-    fn pill_click_toggles_detail_in_the_real_window() {
-        let _guard = lock();
-        let overlay = super::Overlay::start().expect("overlay window");
-        overlay.set_pill(CompanionState::Working, "Reading the screen");
-        std::thread::sleep(Duration::from_millis(200));
-        let place = win::placement();
-        let p = {
-            let mut m = overlay.shared.model.lock();
-            let pill = m.pill.as_mut().unwrap();
-            let (cx, cy) = center_of(&pill.rect(place.island_width()));
-            place.island_window(cx, cy)
-        };
-        assert!(!overlay.pill_expanded());
-        post_click(&overlay, p.0, p.1);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !overlay.pill_expanded() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            overlay.pill_expanded(),
-            "clicking the pill expands its detail"
-        );
-        post_click(&overlay, p.0, p.1);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while overlay.pill_expanded() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!overlay.pill_expanded(), "clicking again collapses it");
     }
 }

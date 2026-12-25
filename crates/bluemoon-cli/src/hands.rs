@@ -28,8 +28,8 @@ use chain::{Left, Name};
 use check::read_window;
 pub(crate) use check::{CHECK_TIMED_OUT, CHECK_WAIT, DO_CHECK};
 use drawn::{draws_itself, is_drawing_key};
-pub(crate) use island::command_words;
 use island::step_words;
+pub(crate) use island::{command_words, question};
 use reply::Part;
 
 /// Looks at the window, at most. A task in a program with dialogs needs many.
@@ -919,7 +919,7 @@ fn may_go(window: &mut dyn Window, address: &str, task: &str) -> Result<(), Stri
     let Some(why) = bluemoon_safety::target::address_reason(address, task) else {
         return Ok(());
     };
-    let shown: String = address.chars().take(120).collect();
+    let shown = bluemoon_safety::target::shown_address(address);
     window
         .confirm(&format!("Open {shown}? {why}"))
         .then_some(())

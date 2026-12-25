@@ -400,6 +400,24 @@ fn bullet_item(sentence: &str) -> Option<String> {
     (order == "bullet point" && !key(&item).is_empty()).then_some(item)
 }
 
+/// Words that only mean: end what you do. The island has no button, so the
+/// usual ways to say it all count.
+pub fn is_stop_order(text: &str) -> bool {
+    let said = after_wake(text).map_or_else(|| key(text), |rest| key(&rest));
+    [
+        "stop",
+        "cancel",
+        "stop stop",
+        "stop stop stop",
+        "stop it",
+        "stop that",
+        "stop now",
+        "stop please",
+        "please stop",
+    ]
+    .contains(&said.as_str())
+}
+
 /// Decide what one transcript means. `awake` is false after "stop listening".
 pub fn route(text: &str, awake: bool) -> Action {
     route_in(text, awake, false)
@@ -429,13 +447,13 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
         return match k.as_str() {
             "" => Action::Ignore,
             "sleep" | "go to sleep" => Action::Sleep,
-            "stop" | "cancel" => Action::Stop,
+            _ if is_stop_order(&k) => Action::Stop,
             _ => Action::Command(crate::edit::plain(&rest)),
         };
     }
     let clean = polish(text);
     if control {
-        if k == "stop" {
+        if is_stop_order(&k) {
             return Action::Stop;
         }
         let said = crate::edit::plain(clean.trim_end_matches(END));
@@ -463,6 +481,33 @@ pub fn words_for_us(text: &str, control: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_usual_ways_to_say_stop_are_a_stop() {
+        for said in [
+            "Stop.",
+            "stop, stop",
+            "Blue Moon, stop it",
+            "Cancel!",
+            "please stop",
+        ] {
+            assert!(is_stop_order(said), "{said}");
+        }
+        for said in [
+            "stop the music",
+            "the bus stop",
+            "do not stop",
+            "stop listening",
+        ] {
+            assert!(!is_stop_order(said), "{said}");
+        }
+        assert_eq!(route_in("Blue Moon, stop that", true, false), Action::Stop);
+        assert_eq!(route_in("stop now", true, true), Action::Stop);
+        assert_eq!(
+            route_in("stop it", true, false),
+            Action::Type("stop it".into())
+        );
+    }
 
     #[test]
     fn talk_about_a_search_is_no_order() {

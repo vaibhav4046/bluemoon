@@ -27,7 +27,7 @@ The overlay is a floating capsule below the top edge of the screen (`crates/blue
 | Working | A moon that is more than half, with a moving ring |
 | Listening, done, error | A full moon |
 
-New text opens the island for a short time. A stop square appears when you can stop a task.
+New text opens the island for a short time. The island has no button: you stop and answer by voice. See [docs/ISLAND.md](docs/ISLAND.md) for each state.
 
 ## Popover
 
