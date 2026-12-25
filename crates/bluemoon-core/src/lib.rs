@@ -4,6 +4,9 @@
 //! This crate is OS-neutral: everything Windows-specific lives behind
 //! `cfg(windows)` or in the dedicated backend crates.
 
+/// Every click and key that Blue Moon sends carries this tag in `dwExtraInfo`.
+pub const OUR_TAG: usize = 0x05C7_D1FE;
+
 pub mod clipboard;
 pub mod config;
 pub mod connect;

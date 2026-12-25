@@ -16,7 +16,7 @@
 
 use crate::flight::{ClickRipple, Flight, FlightPose, SpeechBubble};
 use crate::ink::{CompanionState, InkItem};
-use crate::widgets::{ModalRequest, StatusPill};
+use crate::widgets::{ModalRequest, Placement, StatusPill};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -34,6 +34,18 @@ fn stall_text(state: CompanionState, silent_ms: u64) -> Option<String> {
     let busy = matches!(state, CompanionState::Thinking | CompanionState::Working);
     (busy && silent_ms >= 8_000)
         .then(|| format!("Still working, {} s. Esc twice stops.", silent_ms / 1000))
+}
+
+/// The island as it is on the screen now: it can peek, and a long silent step
+/// says so and says how to stop. Drawing, hit test and click all use this.
+fn on_screen(pill: &StatusPill, peek_until: u64, changed_at: u64, now: u64) -> StatusPill {
+    let mut shown = pill.clone();
+    shown.peek = now < peek_until;
+    if let Some(text) = stall_text(shown.state, now.saturating_sub(changed_at)) {
+        shown.detail = text;
+        shown.peek = true;
+    }
+    shown
 }
 
 /// How long new text stays open.
@@ -63,6 +75,8 @@ struct PendingModal {
     reply: Sender<bool>,
     started: Instant,
     timeout: Duration,
+    /// The card stays on the monitor where the question started.
+    place: Placement,
 }
 
 struct OverlayShared {
@@ -234,7 +248,11 @@ impl Overlay {
                     (p.x, p.y)
                 })
                 .or(m.last_pos)
-                .unwrap_or_else(|| crate::widgets::orb_center(vd.width.max(1) as f32));
+                .unwrap_or_else(|| {
+                    let place = win::placement();
+                    let (x, y) = crate::widgets::orb_center(place.island_width());
+                    place.island_window(x, y)
+                });
             m.flight = Some(Flight::plan(start, (lx, ly), now));
             m.last_pos = Some((lx, ly));
             if m.orb.is_none() {
@@ -278,6 +296,7 @@ impl Overlay {
                 reply: tx,
                 started: Instant::now(),
                 timeout,
+                place: win::placement(),
             });
         }
         self.shared.wake();
@@ -350,77 +369,75 @@ const WM_BLUEMOON_INK: u32 = 0x8001;
 mod win {
     use super::*;
     use crate::motion::{OrbAnimator, OrbFrame, Rgb};
+    use crate::tokens::{
+        ACCENT_INK, ACCENT_PRIMARY, BG_ELEVATED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
+        TEXT_PRIMARY, TEXT_SECONDARY,
+    };
     use crate::widgets::{
-        hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, Spring, StatusPill, PILL_H,
-        PILL_OPEN_H, PILL_OPEN_W, PILL_TOP, PILL_W, REST_H, REST_W,
+        fit_tail, orb_center, stop_hit, Glyph, Mark, ModalHit, ModalLayout, Spring, StatusPill,
+        CONFIRM_DELAY_MS, PILL_H, PILL_OPEN_H, PILL_OPEN_W, PILL_TOP, PILL_W, REST_H, REST_W,
     };
     use parking_lot::Mutex as PlMutex;
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
     use std::time::Instant;
     use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Foundation::Numerics::Matrix3x2;
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F as D2D1_POINT_2F,
         D2D_RECT_F as D2D1_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-        ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
+        ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+        D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
     };
     use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, UpdateWindow, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, KillTimer,
-        LoadCursorW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
-        SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageExtraInfo, GetMessageW,
+        KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
+        SetTimer, SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
         CW_USEDEFAULT, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
         WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
-    /// Token colors shared with `ui/tokens.css` (Canopy / Skydive dark tokens).
-    const BG_ELEVATED: &str = "#03060F";
-    const BG_SURFACE: &str = "#02040A";
-    const BORDER_SUBTLE: &str = "#132347";
-    const BORDER_STRONG: &str = "#2F5BB7";
-    const TEXT_PRIMARY: &str = "#EEF4FF";
-    const TEXT_SECONDARY: &str = "#9DB4E0";
-    const HOLD_AMBER: &str = "#FFBB2E";
-    /// Canopy Deep for Confirm CTA so white text clears WCAG AA.
-    const CONFIRM_FILL: &str = "#2563EB";
-
     const ORB_RADIUS: f32 = 9.0;
     const TIMER_ANIM: usize = 1;
 
-    /// Twice the center of the primary monitor, in window pixels. The window
-    /// covers all monitors, so its own center can be between two screens.
-    fn island_span(window_w: f32) -> f32 {
+    /// The monitor of the pointer, else the primary monitor. The window covers
+    /// all monitors, so its own center can be between two screens.
+    pub(super) fn placement() -> Placement {
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SM_CXSCREEN, SM_XVIRTUALSCREEN,
+            GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         };
         // SAFETY: reads system metrics, no preconditions.
-        let origin = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-        if let Some(active) = crate::monitors::active_cursor_monitor() {
-            let span = crate::monitors::span_for_monitor(active.rect, origin);
-            if span > 0.0 {
-                return span;
-            }
-        }
-        let primary = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let span = (primary - 2 * origin) as f32;
-        if span > 0.0 {
-            span
-        } else {
-            window_w
+        let (origin, primary) = unsafe {
+            (
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                ),
+                bluemoon_core::types::Rect::new(
+                    0,
+                    0,
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                ),
+            )
+        };
+        match crate::monitors::active_cursor_monitor() {
+            Some(m) => Placement::for_monitor(m.rect, m.dpi, origin),
+            None => Placement::for_monitor(primary, 96, origin),
         }
     }
 
@@ -428,7 +445,11 @@ mod win {
         /// Island size and the time of its last step.
         static ISLAND: std::cell::Cell<(Spring, u64)> = std::cell::Cell::new(Default::default());
     }
-    const ANIM_INTERVAL_MS: u32 = 16;
+    /// While something moves. Windows rounds up to its clock tick: 16 ms gave
+    /// about 40 frames each second on the test PC, 10 ms gave 60.
+    const MOVE_INTERVAL_MS: u32 = 10;
+    /// While only the state breathes or turns: less work for the same look.
+    const LOOP_INTERVAL_MS: u32 = 33;
 
     /// `WM_NCHITTEST` results (winuser.h values; spelled out to avoid type
     /// churn across windows-rs releases).
@@ -441,6 +462,9 @@ mod win {
         hwnd: HWND,
         target: ID2D1HwndRenderTarget,
         format: Option<IDWriteTextFormat>,
+        /// The text of the island: one line.
+        line: Option<IDWriteTextFormat>,
+        dwrite: Option<IDWriteFactory>,
         title: Option<IDWriteTextFormat>,
         center: Option<IDWriteTextFormat>,
         caption: Option<IDWriteTextFormat>,
@@ -451,7 +475,7 @@ mod win {
         static SHARED: RefCell<Option<Arc<OverlayShared>>> = const { RefCell::new(None) };
         static ANIM: RefCell<OrbAnimator> =
             RefCell::new(OrbAnimator::new(CompanionState::Idle, 0));
-        static TIMER_ON: Cell<bool> = const { Cell::new(false) };
+        static TIMER_ON: Cell<u32> = const { Cell::new(0) };
     }
 
     fn now_ms() -> u64 {
@@ -571,6 +595,10 @@ mod win {
             let title = make_format(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let center = make_format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let caption = make_format(26.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            let line = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
+            for one_line in [&line, &caption].into_iter().flatten() {
+                let _ = one_line.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            }
             // Left, so the first words stay in place while new words arrive.
             if let Some(c) = &caption {
                 let _ = c.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -584,6 +612,8 @@ mod win {
                     hwnd,
                     target,
                     format,
+                    line,
+                    dwrite,
                     title,
                     center,
                     caption,
@@ -644,18 +674,6 @@ mod win {
         }
     }
 
-    fn client_size(hwnd: HWND) -> (f32, f32) {
-        let mut rc = RECT::default();
-        // SAFETY: rc is a valid out pointer for our window.
-        unsafe {
-            let _ = GetClientRect(hwnd, &mut rc);
-        }
-        (
-            (rc.right - rc.left).max(0) as f32,
-            (rc.bottom - rc.top).max(0) as f32,
-        )
-    }
-
     /// Decode the signed 16-bit x/y packed into a mouse message's lParam.
     fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
         let x = (lparam.0 & 0xffff) as u16 as i16 as f32;
@@ -698,24 +716,27 @@ mod win {
             }
             WM_NCHITTEST => {
                 let (x, y) = client_point_from_screen(hwnd, lparam);
-                let (w, _h) = client_size(hwnd);
                 let hit = SHARED.with(|s| {
                     let shared = s.borrow();
                     let Some(shared) = shared.as_ref() else {
                         return HT_TRANSPARENT;
                     };
-                    let mut m = shared.model.lock();
+                    let m = shared.model.lock();
                     // While a safety modal is up the overlay swallows every
                     // click so the desktop behind it cannot be triggered.
                     if m.modal.is_some() {
                         return HT_CLIENT;
                     }
-                    // Hit-test the size that is on screen, also while it peeks.
-                    let peek = shared.elapsed_ms() < m.peek_until;
-                    if let Some(p) = m.pill.as_mut() {
-                        p.peek = peek;
-                    }
-                    if m.pill.as_ref().is_some_and(|p| p.hit(x, y, island_span(w))) {
+                    let now = shared.elapsed_ms();
+                    let place = placement();
+                    let (x, y) = place.island_local(x, y);
+                    if m.pill.as_ref().is_some_and(|p| {
+                        on_screen(p, m.peek_until, m.changed_at, now).hit(
+                            x,
+                            y,
+                            place.island_width(),
+                        )
+                    }) {
                         return HT_CLIENT;
                     }
                     HT_TRANSPARENT
@@ -725,7 +746,6 @@ mod win {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
             WM_LBUTTONUP => {
                 let (x, y) = lparam_xy(lparam);
-                let (w, h) = client_size(hwnd);
                 let mut reply: Option<(Sender<bool>, bool)> = None;
                 let mut changed = false;
                 SHARED.with(|s| {
@@ -734,10 +754,17 @@ mod win {
                         return;
                     };
                     let mut m = shared.model.lock();
-                    if m.modal.is_some() {
-                        let layout = modal_layout(w, h);
-                        match hit_modal(&layout, x, y) {
-                            ModalHit::Confirm => {
+                    if let Some(place) = m.modal.as_ref().map(|p| p.place) {
+                        match place.modal_hit(x, y) {
+                            // Blue Moon's own clicks carry a tag: the agent
+                            // cannot answer the question that stops the agent.
+                            ModalHit::Confirm
+                                if GetMessageExtraInfo().0 as usize != bluemoon_core::OUR_TAG
+                                    && m.modal.as_ref().is_some_and(|p| {
+                                        p.started.elapsed().as_millis()
+                                            >= u128::from(CONFIRM_DELAY_MS)
+                                    }) =>
+                            {
                                 if let Some(p) = m.modal.take() {
                                     reply = Some((p.reply, true));
                                 }
@@ -749,18 +776,25 @@ mod win {
                                 }
                                 changed = true;
                             }
-                            ModalHit::Inside | ModalHit::Outside => {}
+                            ModalHit::Confirm | ModalHit::Inside | ModalHit::Outside => {}
                         }
                     } else if m.pill.is_some() {
                         let stop_flag = m.stop_flag.clone();
                         let mut stopped = false;
                         let peek = shared.elapsed_ms() < m.peek_until;
-                        if let Some(pill) = m.pill.as_mut() {
+                        let place = placement();
+                        let (x, y) = place.island_local(x, y);
+                        let now = shared.elapsed_ms();
+                        let shown = m
+                            .pill
+                            .as_ref()
+                            .map(|p| on_screen(p, m.peek_until, m.changed_at, now));
+                        if let (Some(shown), Some(pill)) = (shown, m.pill.as_mut()) {
                             pill.peek = peek;
-                            if pill.hit(x, y, island_span(w)) {
-                                let r = pill.rect(island_span(w));
+                            if shown.hit(x, y, place.island_width()) {
+                                let r = shown.rect(place.island_width());
                                 if let Some(flag) =
-                                    stop_flag.filter(|_| x >= (r.x + r.width - 26) as f32)
+                                    stop_flag.filter(|_| shown.stoppable() && stop_hit(&r, x))
                                 {
                                     flag.store(true, Ordering::SeqCst);
                                     pill.state = CompanionState::Paused;
@@ -790,7 +824,7 @@ mod win {
                 LRESULT(0)
             }
             WM_DESTROY => {
-                if TIMER_ON.with(|t| t.replace(false)) {
+                if TIMER_ON.with(|t| t.replace(0)) != 0 {
                     let _ = KillTimer(hwnd, TIMER_ANIM);
                 }
                 PostQuitMessage(0);
@@ -833,23 +867,24 @@ mod win {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         };
-        const LINE_CHARS: f32 = 62.0;
-        const LINE_H: f32 = 36.0;
-        const MAX_LINES: usize = 3;
-        let left = -GetSystemMetrics(SM_XVIRTUALSCREEN) as f32;
-        let top = -GetSystemMetrics(SM_YVIRTUALSCREEN) as f32;
-        let screen_w = GetSystemMetrics(SM_CXSCREEN) as f32;
-        let screen_h = GetSystemMetrics(SM_CYSCREEN) as f32;
+        let scale = crate::monitors::list_monitors()
+            .iter()
+            .find(|m| m.is_primary)
+            .map_or(1.0, |m| m.dpi.max(96) as f32 / 96.0);
+        set_transform(
+            rt,
+            scale,
+            -GetSystemMetrics(SM_XVIRTUALSCREEN) as f32,
+            -GetSystemMetrics(SM_YVIRTUALSCREEN) as f32,
+        );
+        let screen_w = GetSystemMetrics(SM_CXSCREEN) as f32 / scale;
+        let screen_h = GetSystemMetrics(SM_CYSCREEN) as f32 / scale;
+        let w = 994.0f32.min(screen_w - 40.0);
+        let h = 60.0;
+        let x = (screen_w - w) * 0.5;
+        let y = screen_h - h - 90.0;
         // The end of a long text is what the user hears now.
-        let chars: Vec<char> = text.chars().collect();
-        let most = LINE_CHARS as usize * MAX_LINES;
-        let shown: String = chars[chars.len().saturating_sub(most)..].iter().collect();
-        let count = shown.chars().count() as f32;
-        let lines = (count / LINE_CHARS).ceil().max(1.0);
-        let w = (LINE_CHARS * 15.0 + 64.0).min(screen_w - 40.0);
-        let h = lines * LINE_H + 24.0;
-        let x = left + (screen_w - w) * 0.5;
-        let y = top + screen_h - h - 90.0;
+        let shown = fit_line(state, state.caption.as_ref(), text, w - 56.0);
         let rect = D2D1_RECT_F {
             left: x,
             top: y,
@@ -861,10 +896,10 @@ mod win {
             radiusX: 16.0,
             radiusY: 16.0,
         };
-        if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
+        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
         }
-        if let Some(b) = brush(rt, color("#F2F6FF", 1.0)) {
+        if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
             draw_text(
                 rt,
                 state.caption.as_ref(),
@@ -876,6 +911,45 @@ mod win {
                 &b,
             );
         }
+        set_transform(rt, 1.0, 0.0, 0.0);
+    }
+
+    /// Scale what follows, then move it.
+    unsafe fn set_transform(rt: &ID2D1RenderTarget, scale: f32, dx: f32, dy: f32) {
+        rt.SetTransform(&Matrix3x2 {
+            M11: scale,
+            M12: 0.0,
+            M21: 0.0,
+            M22: scale,
+            M31: dx,
+            M32: dy,
+        });
+    }
+
+    /// Scale what follows around one window pixel.
+    unsafe fn scale_around(rt: &ID2D1RenderTarget, scale: f32, x: f32, y: f32) {
+        set_transform(rt, scale, x * (1.0 - scale), y * (1.0 - scale));
+    }
+
+    /// `text` as one line of at most `max_w` DIP.
+    unsafe fn fit_line(
+        state: &RenderState,
+        format: Option<&IDWriteTextFormat>,
+        text: &str,
+        max_w: f32,
+    ) -> String {
+        let (Some(dwrite), Some(format)) = (&state.dwrite, format) else {
+            return text.to_string();
+        };
+        fit_tail(text, |s| {
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            dwrite
+                .CreateTextLayout(&wide, format, max_w, 100.0)
+                .and_then(|layout| layout.GetMetrics(&mut metrics))
+                .is_err()
+                || metrics.widthIncludingTrailingWhitespace <= max_w
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -903,7 +977,7 @@ mod win {
                 bottom,
             },
             b,
-            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
         );
     }
@@ -954,20 +1028,12 @@ mod win {
                     (
                         m.ink.clone(),
                         m.orb,
-                        m.pill.clone().map(|mut p| {
-                            p.peek = now < m.peek_until;
-                            // A long silent step says so, and says how to stop.
-                            if let Some(text) =
-                                stall_text(p.state, now.saturating_sub(m.changed_at))
-                            {
-                                p.detail = text;
-                                p.peek = true;
-                            }
-                            p
-                        }),
+                        m.pill
+                            .as_ref()
+                            .map(|p| on_screen(p, m.peek_until, m.changed_at, now)),
                         m.modal
                             .as_ref()
-                            .map(|p| (p.request.clone(), p.started, p.timeout)),
+                            .map(|p| (p.request.clone(), p.started, p.timeout, p.place)),
                         m.flight,
                         m.ripple,
                         m.bubble.clone(),
@@ -981,13 +1047,14 @@ mod win {
                 return;
             };
             let size = unsafe { rt.GetSize() };
-            let (win_w, win_h) = (size.width, size.height);
+            let win_w = size.width;
             let orb_frame: Option<(CompanionState, OrbFrame)> = orb.map(|st| {
                 let frame = ANIM.with(|a| a.borrow().frame(now, animate));
                 (st, frame)
             });
             let drop_pose: Option<FlightPose> = flight.map(|f| f.pose(now));
-            let top_w = island_span(win_w);
+            let place = placement();
+            let top_w = place.island_width();
             let target = pill
                 .as_ref()
                 .map_or((REST_W, REST_H), |p| p.target_size(top_w));
@@ -1009,6 +1076,7 @@ mod win {
                     b: 0.0,
                     a: 1.0,
                 }));
+                set_transform(&rt, 1.0, 0.0, 0.0);
                 for item in &ink {
                     draw_item(&rt, state, item);
                 }
@@ -1017,7 +1085,7 @@ mod win {
                 }
                 if let (Some(f), true) = (flight, animate) {
                     for dot in f.trail(now) {
-                        if let Some(b) = brush(&rt, color("#8AB4FF", dot.alpha)) {
+                        if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, dot.alpha)) {
                             rt.FillEllipse(
                                 &D2D1_ELLIPSE {
                                     point: D2D1_POINT_2F { x: dot.x, y: dot.y },
@@ -1031,7 +1099,7 @@ mod win {
                 }
                 if let (Some(rip), true) = (ripple, animate) {
                     if let Some((rad, alpha)) = rip.state(now) {
-                        if let Some(b) = brush(&rt, color("#8AB4FF", alpha)) {
+                        if let Some(b) = brush(&rt, color(ACCENT_PRIMARY, alpha)) {
                             rt.DrawEllipse(
                                 &D2D1_ELLIPSE {
                                     point: D2D1_POINT_2F { x: rip.x, y: rip.y },
@@ -1047,58 +1115,92 @@ mod win {
                 }
                 let mut resting_pose = None;
                 if let Some(p) = &pill {
+                    set_transform(&rt, place.scale, 0.0, place.top);
                     draw_pill(&rt, state, p, island, top_w, has_stop);
+                    set_transform(&rt, 1.0, 0.0, 0.0);
                     // Open: the moon moves left. Closed: it stays centered.
                     let open = ((island.w - PILL_W) / (PILL_OPEN_W - PILL_W)).clamp(0.0, 1.0);
                     let left = (top_w - island.w) * 0.5 + 26.0;
+                    let (x, y) = place.island_window(
+                        top_w * 0.5 + (left - top_w * 0.5) * open,
+                        PILL_TOP + island.h * 0.5,
+                    );
                     resting_pose = Some(FlightPose {
-                        x: top_w * 0.5 + (left - top_w * 0.5) * open,
-                        y: PILL_TOP + island.h * 0.5,
+                        x,
+                        y,
                         scale: (island.h / PILL_H).clamp(0.6, 1.1),
                         tilt_deg: 0.0,
                     });
                 }
                 if let Some((st, frame)) = orb_frame {
-                    draw_orb(&rt, state, st, frame, drop_pose.or(resting_pose), win_w);
+                    let home = {
+                        let (x, y) = orb_center(top_w);
+                        place.island_window(x, y)
+                    };
+                    let pose = drop_pose.or(resting_pose).unwrap_or(FlightPose {
+                        x: home.0,
+                        y: home.1,
+                        scale: 1.0,
+                        tilt_deg: 0.0,
+                    });
+                    scale_around(&rt, place.scale, pose.x, pose.y);
+                    draw_orb(&rt, state, st, frame, pose);
                     if let Some(bub) = &bubble {
-                        let (ox, oy) = drop_pose
-                            .map(|p| (p.x, p.y))
-                            .unwrap_or_else(|| orb_center(island_span(win_w)));
-                        draw_speech_bubble(&rt, state, bub, now, ox, oy, win_w);
+                        let (ox, oy) = drop_pose.map_or(home, |p| (p.x, p.y));
+                        scale_around(&rt, place.scale, ox, oy);
+                        // The window edges, as seen from the scaled drawing.
+                        let edge = |at: f32, end: f32| at + (end - at) / place.scale;
+                        draw_speech_bubble(
+                            &rt,
+                            state,
+                            bub,
+                            now,
+                            (ox, oy),
+                            (edge(ox, 0.0), edge(oy, place.top), edge(ox, win_w)),
+                        );
                     }
+                    set_transform(&rt, 1.0, 0.0, 0.0);
                 }
-                if let Some((req, started, timeout)) = &modal {
-                    draw_modal(&rt, state, req, *started, *timeout, win_w, win_h);
+                if let Some((req, started, timeout, at)) = &modal {
+                    set_transform(&rt, at.scale, at.left(), at.top);
+                    draw_modal(&rt, state, req, *started, *timeout, at.modal());
+                    set_transform(&rt, 1.0, 0.0, 0.0);
                 }
                 let _ = rt.EndDraw(None, None);
             }
-            let tick = (orb.is_some() && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
-                || (animate && (flight.is_some() || ripple.is_some()))
+            let moving =
+                !island.settled(target) || (animate && (flight.is_some() || ripple.is_some()));
+            let breathing = (orb.is_some()
+                && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
                 || bubble.is_some()
                 || modal.is_some()
-                || !island.settled(target)
                 || pill.as_ref().is_some_and(|p| p.peek);
-            update_timer(state.hwnd, tick);
+            let interval = match (moving, breathing) {
+                (true, _) => Some(MOVE_INTERVAL_MS),
+                (false, true) => Some(LOOP_INTERVAL_MS),
+                (false, false) => None,
+            };
+            update_timer(state.hwnd, interval);
         });
     }
 
-    fn update_timer(hwnd: HWND, tick: bool) {
+    /// Start, change or stop the animation timer. `TIMER_ON` holds its interval.
+    fn update_timer(hwnd: HWND, interval: Option<u32>) {
+        let wanted = interval.unwrap_or(0);
         TIMER_ON.with(|t| {
-            let mut on = t.get();
-            if tick && !on {
-                // SAFETY: hwnd is our window on this thread.
-                let id = unsafe { SetTimer(hwnd, TIMER_ANIM, ANIM_INTERVAL_MS, None) };
-                if id != 0 {
-                    on = true;
-                }
-            } else if !tick && on {
+            if t.get() == wanted {
+                return;
+            }
+            if wanted == 0 {
                 // SAFETY: hwnd is our window on this thread.
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_ANIM);
                 }
-                on = false;
+                t.set(0);
+            // SAFETY: hwnd is our window; the same id replaces the old timer.
+            } else if unsafe { SetTimer(hwnd, TIMER_ANIM, wanted, None) } != 0 {
+                t.set(wanted);
             }
-            t.set(on);
         });
     }
 
@@ -1107,16 +1209,11 @@ mod win {
         _state: &RenderState,
         orb: CompanionState,
         frame: OrbFrame,
-        flight_pose: Option<FlightPose>,
-        win_w: f32,
+        pose: FlightPose,
     ) {
-        let (cx0, cy0) = flight_pose
-            .map(|p| (p.x, p.y))
-            .unwrap_or_else(|| orb_center(win_w));
-        let cx = cx0 + frame.offset_x;
-        let cy = cy0 + frame.offset_y;
-        let fscale = flight_pose.map(|p| p.scale).unwrap_or(1.0);
-        let r = ORB_RADIUS * frame.radius_scale * fscale;
+        let cx = pose.x + frame.offset_x;
+        let cy = pose.y + frame.offset_y;
+        let r = ORB_RADIUS * frame.radius_scale * pose.scale;
 
         // Trailing / transition shockwave ring.
         if frame.trail_alpha > 0.0 {
@@ -1179,7 +1276,7 @@ mod win {
             }
         }
         // The Moon, drawn in dots. The phase dims the dots in shadow.
-        if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
+        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillEllipse(&disc(cx, cy, r), &b);
             let shadow = moon_shadow(orb);
             for &(x, y, v, d) in crate::moon_dots::DOTS {
@@ -1201,7 +1298,7 @@ mod win {
     /// Sea dots are deep blue, highland dots near white. Error turns them rose.
     fn dot_color(state: CompanionState, v: f32, shadowed: bool) -> D2D1_COLOR_F {
         let (dark, mid, light) = match state {
-            CompanionState::Error => (0xA8_3A_58, 0xFF_7A_95, 0xFF_E4_EA),
+            CompanionState::Error => (0xA8_3A_58, 0xFF_6B_87, 0xFF_E4_EA),
             _ => (0x2F_62_BE, 0x6F_A8_FF, 0xF6_F9_FF),
         };
         let (from, to, t) = if v < 0.55 {
@@ -1245,9 +1342,8 @@ mod win {
         state: &RenderState,
         bubble: &SpeechBubble,
         now_ms: u64,
-        ox: f32,
-        oy: f32,
-        win_w: f32,
+        (ox, oy): (f32, f32),
+        (left, top, right): (f32, f32, f32),
     ) {
         let alpha = bubble.opacity(now_ms);
         if alpha <= 0.01 {
@@ -1259,12 +1355,12 @@ mod win {
         }
         let bw = 236.0f32;
         let bh = 68.0f32;
-        let bx = if ox + 28.0 + bw > win_w - 12.0 {
-            (ox - 28.0 - bw).max(12.0)
+        let bx = if ox + 28.0 + bw > right - 12.0 {
+            (ox - 28.0 - bw).max(left + 12.0)
         } else {
             ox + 28.0
         };
-        let by = (oy - bh * 0.5).max(12.0);
+        let by = (oy - bh * 0.5).max(top + 12.0);
         let round = D2D1_ROUNDED_RECT {
             rect: D2D1_RECT_F {
                 left: bx,
@@ -1316,30 +1412,48 @@ mod win {
             radiusX: radius,
             radiusY: radius,
         };
-        if let Some(b) = brush(rt, color(BG_ELEVATED, 1.0)) {
+        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
         }
         if let Some(b) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
             rt.DrawRoundedRectangle(&round, &b, 1.0, None);
         }
+        let stop = has_stop && pill.stoppable() && w >= PILL_W * 0.9;
         // Text appears when the island is wide enough to hold it.
         let roomy = w > PILL_OPEN_W * 0.8 && h > PILL_OPEN_H * 0.8;
         if pill.is_open() && roomy {
             if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
+                // The glyph sits left of the stop square.
+                let right = x + w - if stop { 42.0 } else { 30.0 };
+                let shown = fit_line(state, state.line.as_ref(), &pill.detail, right - x - 58.0);
                 draw_text(
                     rt,
-                    state.format.as_ref(),
-                    &pill.detail,
+                    state.line.as_ref(),
+                    &shown,
                     x + 58.0,
                     y + 16.0,
-                    x + w - 30.0,
+                    right,
                     y + h - 4.0,
                     &b,
                 );
             }
         }
+        let from_right = if stop {
+            33.0
+        } else if w < PILL_W * 0.9 {
+            13.0
+        } else {
+            17.0
+        };
+        draw_glyph(
+            rt,
+            Glyph::for_state(pill.state),
+            pill.state.color(),
+            (x + w - from_right, y + h * 0.5),
+            (h / PILL_H).min(1.0),
+        );
         // A small stop square while a task can be stopped.
-        if has_stop && w >= PILL_W * 0.9 {
+        if stop {
             let (sx, sy) = (x + w - 16.0, y + h * 0.5);
             if let Some(sq) = brush(rt, color(TEXT_SECONDARY, 1.0)) {
                 let square = D2D1_ROUNDED_RECT {
@@ -1357,16 +1471,41 @@ mod win {
         }
     }
 
+    unsafe fn draw_glyph(
+        rt: &ID2D1RenderTarget,
+        glyph: Glyph,
+        hex: &str,
+        (cx, cy): (f32, f32),
+        k: f32,
+    ) {
+        let Some(b) = brush(rt, color(hex, 1.0)) else {
+            return;
+        };
+        let at = |x: f32, y: f32| D2D1_POINT_2F {
+            x: cx + x * k,
+            y: cy + y * k,
+        };
+        for mark in glyph.marks() {
+            match *mark {
+                Mark::Line(x1, y1, x2, y2, width) => {
+                    rt.DrawLine(at(x1, y1), at(x2, y2), &b, width * k, None)
+                }
+                Mark::Dot(x, y, r) => {
+                    let p = at(x, y);
+                    rt.FillEllipse(&disc(p.x, p.y, r * k), &b);
+                }
+            }
+        }
+    }
+
     unsafe fn draw_modal(
         rt: &ID2D1RenderTarget,
         state: &RenderState,
         req: &ModalRequest,
         started: Instant,
         timeout: Duration,
-        win_w: f32,
-        win_h: f32,
+        layout: ModalLayout,
     ) {
-        let layout: ModalLayout = modal_layout(win_w, win_h);
         let card = layout.card;
         let (x, y, w, h) = (
             card.x as f32,
@@ -1387,11 +1526,11 @@ mod win {
         if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
         }
-        if let Some(b) = brush(rt, color(HOLD_AMBER, 1.0)) {
+        if let Some(b) = brush(rt, color(ACCENT_PRIMARY, 1.0)) {
             rt.DrawRoundedRectangle(&round, &b, 1.5, None);
         }
         let pad = 20.0f32;
-        // Circular Hold-Amber countdown ring on top-right of the modal header.
+        // Circular countdown ring on top-right of the modal header.
         let total_s = timeout.as_secs_f32().max(0.1);
         let rem_s = timeout
             .saturating_sub(started.elapsed())
@@ -1418,7 +1557,7 @@ mod win {
             );
         }
         if frac > 0.01 {
-            if let Some(arc_b) = brush(rt, color(HOLD_AMBER, 1.0)) {
+            if let Some(arc_b) = brush(rt, color(ACCENT_PRIMARY, 1.0)) {
                 let segs = 24;
                 let max_i = ((segs as f32) * frac).ceil() as usize;
                 let start_a = -std::f32::consts::FRAC_PI_2;
@@ -1496,9 +1635,9 @@ mod win {
             state,
             &layout.confirm,
             &req.confirm_label,
-            CONFIRM_FILL,
-            CONFIRM_FILL,
-            "#ffffff",
+            ACCENT_PRIMARY,
+            ACCENT_PRIMARY,
+            ACCENT_INK,
         );
     }
 
@@ -1760,7 +1899,7 @@ use win::window_thread;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::widgets::{center_of, modal_layout, orb_center, ModalRequest};
+    use crate::widgets::{center_of, orb_center, ModalRequest};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
@@ -1814,14 +1953,12 @@ mod tests {
         let overlay = super::Overlay::start().expect("overlay window");
         overlay.set_pill(CompanionState::Working, "Reading the screen");
         std::thread::sleep(Duration::from_millis(200));
-        let vd = bluemoon_core::coord::VirtualDesktop::current();
-        let w = vd.width as f32;
+        let place = win::placement();
         let p = {
             let mut m = overlay.shared.model.lock();
             let pill = m.pill.as_mut().unwrap();
-            let r = pill.rect(w);
-            let (cx, cy) = center_of(&r);
-            (cx, cy)
+            let (cx, cy) = center_of(&pill.rect(place.island_width()));
+            place.island_window(cx, cy)
         };
         assert!(!overlay.pill_expanded());
         post_click(&overlay, p.0, p.1);
@@ -1845,8 +1982,7 @@ mod tests {
     fn modal_confirm_and_cancel_clicks_are_honoured() {
         let _guard = lock();
         let overlay = super::Overlay::start().expect("overlay window");
-        let vd = bluemoon_core::coord::VirtualDesktop::current();
-        let (w, h) = (vd.width as f32, vd.height as f32);
+        let place = win::placement();
 
         // Confirm click.
         let answer = std::thread::scope(|scope| {
@@ -1862,8 +1998,13 @@ mod tests {
             }
             assert!(overlay.modal_visible(), "modal becomes visible");
             std::thread::sleep(Duration::from_millis(60));
-            let layout = modal_layout(w, h);
-            let (cx, cy) = center_of(&layout.confirm);
+            let (cx, cy) = center_of(&place.modal().confirm);
+            let (cx, cy) = place.modal_window(cx, cy);
+            // A click at once was meant for what was below the card.
+            post_click(&overlay, cx, cy);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(overlay.modal_visible(), "an early click does not confirm");
+            std::thread::sleep(Duration::from_millis(600));
             post_click(&overlay, cx, cy);
             handle.join().unwrap()
         });
@@ -1883,8 +2024,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(15));
             }
             std::thread::sleep(Duration::from_millis(60));
-            let layout = modal_layout(w, h);
-            let (cx, cy) = center_of(&layout.cancel);
+            let (cx, cy) = center_of(&place.modal().cancel);
+            let (cx, cy) = place.modal_window(cx, cy);
             post_click(&overlay, cx, cy);
             handle.join().unwrap()
         });
@@ -1896,10 +2037,10 @@ mod tests {
     fn modal_times_out_fail_closed_and_ignores_clicks_inside_the_card() {
         let _guard = lock();
         let overlay = super::Overlay::start().expect("overlay window");
-        let vd = bluemoon_core::coord::VirtualDesktop::current();
-        let (w, h) = (vd.width as f32, vd.height as f32);
-        let layout = modal_layout(w, h);
-        let inside = (layout.card.x as f32 + 30.0, layout.card.y as f32 + 30.0);
+        let w = bluemoon_core::coord::VirtualDesktop::current().width as f32;
+        let place = win::placement();
+        let card = place.modal().card;
+        let inside = place.modal_window(card.x as f32 + 30.0, card.y as f32 + 30.0);
         let answer = std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
                 overlay.ask_modal(

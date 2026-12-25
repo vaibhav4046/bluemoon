@@ -105,7 +105,12 @@ pub fn router(state: Arc<DashboardState>) -> Router {
         .route("/api/act", post(api_act))
         .route("/api/task", post(api_task))
         .route("/api/voice", post(api_voice))
-        .route("/api/voice/settings", get(api_voice_settings_get))
+        .route(
+            "/api/voice/settings",
+            get(api_voice_settings_get)
+                .post(api_voice_settings_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/api/steer", post(api_steer))
         .route("/api/private", post(api_private))
         .route("/api/model", post(api_model))
@@ -428,14 +433,12 @@ async fn api_local_models() -> Json<Value> {
 
 async fn api_speech() -> Json<Value> {
     let recognizer = bluemoon_voice::recognizer_available();
-    let voices = bluemoon_voice::list_voices();
     let local_models = bluemoon_voice::local_speech::list_models();
     Json(json!({
         "native_stt": match recognizer {
             Ok(name) => json!({ "available": true, "recognizer": name }),
             Err(reason) => json!({ "available": false, "reason": reason }),
         },
-        "voices": voices,
         "local_models": local_models,
     }))
 }
@@ -1277,16 +1280,39 @@ async fn api_voice_settings_get(
     if let Some(deny) = require_auth(&headers, &s) {
         return deny;
     }
+    // The saved values, so that the form does not undo a change that waits
+    // for a restart.
+    let saved = crate::accounts::settings_file()
+        .ok()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| BlueMoonConfig::parse(&text).ok());
+    let cfg = saved.as_ref().unwrap_or(&s.cfg);
     Json(json!({
-        "microphone": s.cfg.voice.microphone,
-        "stt": s.cfg.model.stt,
-        "language": s.cfg.voice.language,
-        "guard_played_audio": s.cfg.voice.guard_played_audio,
-        "prewarm_on_vad": s.cfg.voice.prewarm_on_vad,
-        "pointer_tolerance_mode": s.cfg.safety.pointer_tolerance_mode,
-        "pointer_tolerance_px": s.cfg.safety.pointer_tolerance_px,
+        "microphone": cfg.voice.microphone,
+        "stt": cfg.model.stt,
+        "language": cfg.voice.language,
+        "guard_played_audio": cfg.voice.guard_played_audio,
+        "prewarm_on_vad": cfg.voice.prewarm_on_vad,
+        "pointer_tolerance_mode": cfg.safety.pointer_tolerance_mode,
+        "pointer_tolerance_px": cfg.safety.pointer_tolerance_px,
     }))
     .into_response()
+}
+
+async fn api_voice_settings_post(
+    State(s): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(deny) = require_auth(&headers, &s) {
+        return deny;
+    }
+    match crate::accounts::settings_file()
+        .and_then(|file| crate::accounts::save_voice(&file, &body))
+    {
+        Ok(()) => Json(json!({"ok": true, "restart_required": true})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
 }
 
 async fn api_windows(State(s): State<Arc<DashboardState>>) -> Json<Value> {
@@ -2013,6 +2039,33 @@ mod tests {
                 StatusCode::UNAUTHORIZED,
                 "{uri} must require auth"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_settings_need_the_token_and_a_small_body() {
+        use tower::ServiceExt;
+        let dir = fixture_runs();
+        // No case here gets as far as the settings file.
+        for (token, body, status) in [
+            (None, "{}".to_string(), StatusCode::UNAUTHORIZED),
+            (Some("wrong"), "{}".to_string(), StatusCode::UNAUTHORIZED),
+            (
+                Some("test-token"),
+                format!("{{\"microphone\":\"{}\"}}", "x".repeat(5000)),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/voice/settings")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let request = request.body(axum::body::Body::from(body)).unwrap();
+            let answer = router(state(dir.path())).oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), status);
         }
     }
 

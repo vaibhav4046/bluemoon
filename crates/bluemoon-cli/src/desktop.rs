@@ -45,9 +45,6 @@ impl LocalDesktop {
     pub fn new(cfg: BlueMoonConfig) -> Self {
         let mode = Mode::DryRun;
         bluemoon_mcp::accounts::prepare(&cfg);
-        if cfg.voice.speak_replies {
-            crate::speaker::set(true);
-        }
         let planner = cfg.model.planner.clone();
         let (events, _) = tokio::sync::broadcast::channel(128);
         let max_aps = cfg.safety.max_actions_per_second;
@@ -187,7 +184,6 @@ fn finish_task(
     message: String,
 ) {
     const KEEP: usize = 24;
-    crate::speaker::say(&message);
     // Not on the standard output: that is the data channel of the MCP server.
     eprintln!("        {status}: {message}");
     let entry = serde_json::json!({
@@ -215,6 +211,8 @@ fn finish_task(
 pub(crate) fn safe_to_remember(request: &str) -> bool {
     const SECRETS: &[&str] = &[
         "password", "passcode", "pin", "otp", "secret", "token", "key", "cvv", "card",
+        // A learned sentence runs again later: it must not destroy.
+        "delete", "remove", "erase",
     ];
     let risky = bluemoon_safety::scorer::HeuristicScorer::risk_of(request).0
         >= bluemoon_safety::gate::RISK_THRESHOLD;
@@ -505,7 +503,10 @@ impl DesktopControl for LocalDesktop {
                         // With the island, these are the words of the user.
                         // Without it, an MCP client sent them.
                         #[cfg(windows)]
-                        if verdict == Verdict::Allow && self.overlay.lock().is_none() {
+                        if verdict == Verdict::Allow
+                            && self.cfg.safety.confirm_risky
+                            && self.overlay.lock().is_none()
+                        {
                             if let Some(reason) = crate::risk::of(&cmd, mode, &ex.elements, None) {
                                 verdict = Verdict::Confirm { reason };
                             }
@@ -632,7 +633,9 @@ impl DesktopControl for LocalDesktop {
                     ));
                 }
                 let hidden = cfg.capture.exclude_apps.clone();
+                let asks = cfg.safety.confirm_risky;
                 let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
+                    window.asks = asks;
                     rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
                 });
                 let (status, message) = match outcome {
@@ -874,7 +877,7 @@ impl DesktopControl for LocalDesktop {
         let overlay = self.overlay.lock().clone();
 
         // If no dedicated realtime WebSocket model is configured, run native
-        // continuous hands-free voice loop (WASAPI VAD -> STT -> Planner -> TTS)
+        // continuous hands-free voice loop (WASAPI VAD -> STT -> Planner)
         // so Live Voice works with ANY BYOM model out of the box.
         if spec.is_empty() {
             let planner_spec = self.planner.lock().clone();
@@ -903,7 +906,6 @@ impl DesktopControl for LocalDesktop {
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
                 let provider: Arc<dyn bluemoon_llm::ModelProvider> = Arc::from(provider);
-                let tts = bluemoon_voice::tts::WindowsTts::start().ok();
                 let mic = bluemoon_voice::MicCapture::start().ok();
                 let mut vad = mic
                     .as_ref()
@@ -1070,17 +1072,18 @@ impl DesktopControl for LocalDesktop {
                             t.status = format!("{:?}", res.status).to_ascii_lowercase();
                             t.summary = summary.clone();
                         }
-                        if let Some(speaker) = &tts {
-                            if !summary.is_empty() && summary != "instant command" {
-                                let _ = speaker.speak_blocking(&summary);
-                            }
-                        }
                         #[cfg(windows)]
                         if let Some(ov) = &overlay {
-                            if !stop.load(Ordering::SeqCst) {
+                            // The answer stays in view: nothing says it aloud.
+                            if !stop.load(Ordering::SeqCst) && summary.is_empty() {
                                 ov.set_pill(
                                     bluemoon_overlay::CompanionState::Listening,
                                     "Hands-free listening",
+                                );
+                            } else if !stop.load(Ordering::SeqCst) {
+                                ov.set_pill(
+                                    bluemoon_overlay::CompanionState::Done,
+                                    summary.clone(),
                                 );
                             }
                         }
@@ -1185,9 +1188,6 @@ impl DesktopControl for LocalDesktop {
             }
             if let Ok(mic) = bluemoon_voice::MicCapture::start() {
                 brain = brain.with_mic(mic);
-            }
-            if let Some(player) = bluemoon_voice::AudioPlayer::start() {
-                brain = brain.with_audio_out(Arc::new(player));
             }
             let _ = rt.block_on(brain.run_live(backend.as_mut()));
             running.store(false, Ordering::SeqCst);

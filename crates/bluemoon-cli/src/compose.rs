@@ -11,6 +11,8 @@ pub struct Compose {
     pub text: Option<String>,
     /// Press Enter after the text.
     pub send: bool,
+    /// Save the file after the text.
+    pub save: bool,
     /// Type the next sentences as dictation.
     pub dictate: bool,
 }
@@ -79,6 +81,23 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
             break;
         }
     }
+    // "type ..., then save the file": the order after the comma is not text.
+    let mut save = false;
+    for ending in [
+        &["then", "save", "the", "file"][..],
+        &["and", "save", "the", "file"],
+        &["then", "save", "it"],
+        &["then", "save"],
+    ] {
+        let Some(at) = rest.len().checked_sub(ending.len()).filter(|&at| at > 0) else {
+            continue;
+        };
+        let after_stop = rest[at - 1].0.ends_with([',', '.']);
+        if after_stop && starts(&rest[at..], ending) {
+            (rest, save) = (&rest[..at], true);
+            break;
+        }
+    }
     if verb == "ask" && is_one_of(rest.first(), &["it"]) {
         rest = &rest[1..];
     }
@@ -88,10 +107,16 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
     }
     let text = rest.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
     let text = without_quotes(&text);
+    let text = if save {
+        text.trim_end_matches(',').to_string()
+    } else {
+        text
+    };
     let dictate = text.is_empty();
     Compose {
         app,
         send: send && !dictate,
+        save,
         text: (!dictate).then_some(text),
         dictate,
     }
@@ -116,14 +141,39 @@ fn is_a_job(rest: &[Word]) -> bool {
         "review",
         "poem",
         "story",
+        "function",
+        "script",
+        "code",
+        "program",
+        "class",
+        "method",
+        "list",
+        "table",
+        "paragraph",
+        "note",
     ];
+    // The recognizer can drop "a": "write mail to Sam".
+    let is_to_someone = rest.len() > 2 && KINDS.contains(&rest[0].1.as_str()) && rest[1].1 == "to";
     let starts = is_one_of(rest.first(), &["a", "an", "the", "my"]);
-    starts
-        && rest
-            .iter()
-            .skip(1)
-            .take(3)
-            .any(|w| KINDS.contains(&w.1.as_str()))
+    // "my zip code is 560001" is a statement. A job ends at the kind of thing,
+    // or says next what it is for.
+    const AFTER: &[&str] = &[
+        "to", "that", "for", "about", "with", "called", "which", "of", "saying", "named", "in",
+        "on", "from",
+    ];
+    let is_the_thing = |i: usize| {
+        let next = rest.get(i + 1);
+        KINDS.contains(&rest[i].1.as_str())
+            && (rest[i].0.ends_with([',', '.'])
+                || next.is_none_or(|n| AFTER.contains(&n.1.as_str())))
+    };
+    is_to_someone || starts && (1..rest.len().min(4)).any(is_the_thing)
+}
+
+/// "Write a mail to Sam ..." is clearly work for the screen agent.
+pub fn is_job(task: &str) -> bool {
+    let all = words(task);
+    all.first().is_some_and(|w| w.1 == "write") && is_a_job(&all[1..])
 }
 
 pub fn parse(spoken: &str) -> Option<Compose> {
@@ -181,13 +231,18 @@ pub fn parse(spoken: &str) -> Option<Compose> {
                 .contains(&app.len())
                 .then(|| finish(Some(name(app)), &w[at].1, &w[at + 1..]));
         }
+        // "github.com" keeps a dot inside the word. A full stop does not.
+        let is_address = |said: &str| said.trim_end_matches(['.', ',', '?', '!']).contains('.');
         let plain = go_to
             && (1..=3).contains(&w.len())
-            && !w.iter().any(|x| NOT_APPS.contains(&x.1.as_str()));
+            && !w
+                .iter()
+                .any(|x| NOT_APPS.contains(&x.1.as_str()) || is_address(x.0));
         return plain.then(|| Compose {
             app: Some(name(w)),
             text: None,
             send: false,
+            save: false,
             dictate: false,
         });
     }
@@ -225,6 +280,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn save_after_typing_is_an_order_and_code_is_a_job() {
+        let ask = parse("type the harbor is near the meadow, then save the file").unwrap();
+        assert_eq!(ask.text.as_deref(), Some("the harbor is near the meadow"));
+        assert!(ask.save && !ask.send);
+        let ask = parse("type I will work hard and save it").unwrap();
+        assert!(!ask.save, "no comma, so all words are text");
+        assert!(is_job("write a Python function called add, then save"));
+        assert!(is_job(
+            "write a list with three lines, river, falcon, and water"
+        ));
+    }
+
+    #[test]
+    fn a_writing_job_is_known_at_once() {
+        assert!(is_job("write a mail to Sam that says I am late"));
+        assert!(is_job("Write mail to Sam."));
+        assert!(!is_job("write I will be late"));
+    }
+
+    #[test]
     fn typed_text_keeps_the_word_that() {
         is(
             "type that sounds good",
@@ -242,6 +317,7 @@ mod tests {
                 app: app.map(str::to_string),
                 text: text.map(str::to_string),
                 send,
+                save: false,
                 dictate,
             }),
             "{spoken:?}"
@@ -354,6 +430,10 @@ mod tests {
     fn other_speech_is_not_taken() {
         for spoken in [
             "go to sleep",
+            // A web address is not an application name. The recognizer can
+            // hear it wrong, so the model reads it.
+            "go to gethub.com",
+            "go to arciv.org.",
             "go back",
             "go to the next tab",
             "open Notepad",
@@ -363,9 +443,35 @@ mod tests {
             "click Save",
             "type in the hello",
             "type in the hello, where my cursor is there, just the hello, not the full words",
+            "write mail to Sam",
             "open Notepad and type in the box",
         ] {
             assert_eq!(parse(spoken), None, "{spoken:?}");
         }
+    }
+    #[test]
+    fn words_that_name_a_place_are_work() {
+        for said in [
+            "type Blue Moon in the text input box and then submit the form",
+            "type Sam in the name field",
+        ] {
+            assert_eq!(parse(said), None, "{said}");
+        }
+        assert!(parse("type the cat is in the house").is_some());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn a_statement_is_text_and_and_save_it_is_text() {
+        assert!(!is_job("write my zip code is 560001"));
+        assert!(!is_job("write the class starts at nine"));
+        assert!(is_job("write a short reply."));
+        assert!(is_job("write the mail to Sam"));
+        let ask = parse("type cut out the coupon, and save it.").unwrap();
+        assert!(!ask.save);
     }
 }

@@ -7,6 +7,7 @@ pub mod monitors;
 #[cfg(windows)]
 mod moon_dots;
 pub mod motion;
+pub mod tokens;
 pub mod widgets;
 
 #[cfg(windows)]
@@ -18,5 +19,6 @@ pub use flight::{ClickRipple, Flight, FlightPose, SpeechBubble, TrailDot};
 pub use ink::{CompanionState, InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
 pub use motion::{OrbAnimator, OrbFrame, Rgb};
 pub use widgets::{
-    center_of, hit_modal, modal_layout, orb_center, ModalHit, ModalLayout, ModalRequest, StatusPill,
+    center_of, fit_tail, hit_modal, modal_layout, orb_center, Glyph, ModalHit, ModalLayout,
+    ModalRequest, Placement, StatusPill,
 };

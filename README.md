@@ -159,7 +159,6 @@ You do not need the mouse. These commands use no model.
 | "Remember that I use Brave for work" | Tells the screen agent a fact about you |
 | "Check for updates" | Asks GitHub for the newest version number. It downloads nothing. |
 | "Start with Windows", "Do not start with Windows" | Switches the start at login on or off. It is off at the start. |
-| "Speak your answers", "Stop speaking" | Switches the offline voice on or off. It is off at the start. |
 | "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
 | "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
@@ -404,8 +403,8 @@ The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/mee
 ## Limits
 
 - The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
-- Voice commands are in English. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
-- The island appears on the primary monitor only.
+- Voice commands are in English, with a few in Spanish. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
+- The island on a second monitor is not tested.
 - The program has no code signature, so Windows can show a warning.
 - Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.
 
@@ -419,7 +418,7 @@ All the code is Rust. Anthropic released the Rattle language in December 2026. R
 cargo test --workspace -- --test-threads=1
 ```
 
-The last run on the test PC had 423 tests passed, 0 failed, and 2 ignored.
+The tests run on GitHub for each change.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Windows internals](docs/WINDOWS_INTERNALS.md)

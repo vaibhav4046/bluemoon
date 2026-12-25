@@ -14,6 +14,7 @@ use bluemoon_core::secrets;
 use bluemoon_llm::{ChatRequest, Message, Role};
 use futures_util::StreamExt;
 use serde::Serialize;
+use serde_json::Value;
 
 /// A service with its own sign-in program.
 #[derive(Debug, Clone, Copy)]
@@ -646,7 +647,7 @@ pub fn with_model(text: &str, spec: &str, server: Option<(&str, &str)>) -> Resul
     Ok(text)
 }
 
-fn settings_file() -> Result<PathBuf, String> {
+pub fn settings_file() -> Result<PathBuf, String> {
     // The same file that `BlueMoonConfig::load` reads.
     if let Some(file) = std::env::var_os("BLUEMOON_CONFIG").map(PathBuf::from) {
         return Ok(file);
@@ -660,19 +661,107 @@ fn settings_file() -> Result<PathBuf, String> {
 
 /// Save the model, so the next start uses it too.
 pub fn save_model(spec: &str, server: Option<(&str, &str)>) -> Result<(), String> {
-    let path = settings_file()?;
-    let old = match std::fs::read_to_string(&path) {
+    let hermes = spec
+        .starts_with("hermes:")
+        .then_some(("hermes", HERMES_BRIDGE));
+    change_file(&settings_file()?, |old| {
+        with_model(old, spec, server.or(hermes))
+    })
+}
+
+/// Read the settings text, change it, and put the new text in place in one step.
+fn change_file(
+    path: &std::path::Path,
+    change: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    // Two saves at the same time would share one temporary file.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let old = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
-    let hermes = spec
-        .starts_with("hermes:")
-        .then_some(("hermes", HERMES_BRIDGE));
-    let new = with_model(&old, spec, server.or(hermes))?;
+    let new = change(&old)?;
     let temporary = path.with_extension("new.toml");
-    std::fs::write(&temporary, new).map_err(|e| e.to_string())?;
-    std::fs::rename(&temporary, &path).map_err(|e| e.to_string())
+    let mut file = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, new.as_bytes()).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(&temporary, path).map_err(|e| e.to_string())
+}
+
+/// One setting of the voice page, checked. Nothing else can be written.
+fn voice_value(key: &str, value: &Value) -> Option<(&'static str, &'static str, toml_edit::Value)> {
+    let text = value.as_str();
+    Some(match key {
+        "microphone" => {
+            let name = text?;
+            let fits = name.chars().count() <= 128 && !name.chars().any(char::is_control);
+            ("voice", "microphone", fits.then(|| name.into())?)
+        }
+        "language" => {
+            let code = text?;
+            let fits = code.is_empty()
+                || (code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()));
+            ("voice", "language", fits.then(|| code.into())?)
+        }
+        "guard_played_audio" => ("voice", "guard_played_audio", value.as_bool()?.into()),
+        "pointer_tolerance_mode" => {
+            let mode = text.filter(|m| ["normal", "assistive"].contains(m))?;
+            ("safety", "pointer_tolerance_mode", mode.into())
+        }
+        "pointer_tolerance_px" => {
+            // A very large value turns off the stop on mouse movement.
+            let px = value.as_i64().filter(|px| (1..=400).contains(px))?;
+            // The limit for the page is checked against the file, in `with_voice`.
+            ("safety", "pointer_tolerance_px", px.into())
+        }
+        _ => return None,
+    })
+}
+
+/// The settings text with new voice settings. All other lines and keys stay.
+pub fn with_voice(text: &str, changes: &Value) -> Result<String, String> {
+    let changes = changes
+        .as_object()
+        .filter(|c| !c.is_empty())
+        .ok_or("Send one or more settings.")?;
+    let broken = |e: &dyn std::fmt::Display| format!("The settings file has an error: {e}");
+    let now = BlueMoonConfig::parse(text).map_err(|e| broken(&e))?;
+    // An agent can reach this page. It must not loosen what protects the owner.
+    let off = changes.get("guard_played_audio") == Some(&Value::Bool(false));
+    let wider = changes
+        .get("pointer_tolerance_px")
+        .and_then(Value::as_i64)
+        .is_some_and(|px| px > 100 && px != i64::from(now.safety.pointer_tolerance_px));
+    if (off && now.voice.guard_played_audio) || wider {
+        return Err(
+            "Make this change in the settings file. The page cannot make safety weaker.".into(),
+        );
+    }
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| broken(&e))?;
+    for (key, value) in changes {
+        let (table, name, value) = voice_value(key, value)
+            .ok_or_else(|| format!("The value of \"{key}\" is not correct."))?;
+        if !doc.contains_key(table) {
+            doc[table] = toml_edit::table();
+        }
+        let mut value = value;
+        // A comment on the same line stays.
+        if let Some(old) = doc[table].get(name).and_then(toml_edit::Item::as_value) {
+            *value.decor_mut() = old.decor().clone();
+        }
+        doc[table][name] = toml_edit::Item::Value(value);
+    }
+    let text = doc.to_string();
+    BlueMoonConfig::parse(&text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+/// Save the voice settings. They work after a restart.
+pub fn save_voice(path: &std::path::Path, changes: &Value) -> Result<(), String> {
+    change_file(path, |old| with_voice(old, changes))
 }
 
 /// The name and the address of a server that the user typed in.
@@ -722,6 +811,53 @@ mod tests {
                 "big-pro-5"
             ]
         );
+    }
+
+    #[test]
+    fn voice_settings_are_saved_and_other_keys_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bluemoon.toml");
+        let old = "# mine\n[model]\nplanner = \"a:b\" # old\n\n[providers.own]\nbase_url = \"https://ai.example.com/v1\"\napi_key_env = \"MY_KEY\"\n\n[voice]\nprewarm_on_vad = false\n";
+        std::fs::write(&file, old).unwrap();
+        let changes = serde_json::json!({
+            "microphone": "head \"set\"", "language": "de", "guard_played_audio": true,
+            "pointer_tolerance_mode": "assistive", "pointer_tolerance_px": 80,
+        });
+        save_voice(&file, &changes).unwrap();
+        let new = std::fs::read_to_string(&file).unwrap();
+        for line in old.lines() {
+            assert!(new.contains(line), "lost: {line}");
+        }
+        let cfg = BlueMoonConfig::parse(&new).unwrap();
+        assert_eq!(cfg.voice.microphone, "head \"set\"");
+        assert_eq!(cfg.voice.language, "de");
+        assert!(cfg.voice.guard_played_audio && !cfg.voice.prewarm_on_vad);
+        assert_eq!(cfg.safety.pointer_tolerance_mode, "assistive");
+        assert_eq!(cfg.safety.pointer_tolerance_px, 80);
+
+        for bad in [
+            serde_json::json!({}),
+            // The page cannot make safety weaker.
+            serde_json::json!({"guard_played_audio": false}),
+            serde_json::json!({"pointer_tolerance_px": 400}),
+            serde_json::json!([1]),
+            serde_json::json!({"api_key": "x"}),
+            serde_json::json!({"microphone": "x".repeat(129)}),
+            serde_json::json!({"microphone": "a\nb"}),
+            serde_json::json!({"language": "English"}),
+            serde_json::json!({"guard_played_audio": "no"}),
+            serde_json::json!({"pointer_tolerance_mode": "off"}),
+            serde_json::json!({"pointer_tolerance_px": 100_000}),
+            // One bad value stops the good ones too.
+            serde_json::json!({"language": "fr", "pointer_tolerance_px": 0}),
+        ] {
+            assert!(save_voice(&file, &bad).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        // A broken file is not replaced.
+        std::fs::write(&file, "[voice\n").unwrap();
+        assert!(save_voice(&file, &changes).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[voice\n");
     }
 
     #[test]

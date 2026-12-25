@@ -54,7 +54,10 @@ enum Heard {
 /// Actions that do something on the PC. Played audio must not give them.
 /// Plain text and "stop" stay allowed.
 fn needs_a_person(action: &Action) -> bool {
-    matches!(action, Action::Command(_) | Action::Press(_) | Action::Undo)
+    matches!(
+        action,
+        Action::Command(_) | Action::Press(_) | Action::Bullet(_) | Action::Undo
+    )
 }
 
 /// Sound louder than this on the output is something that plays.
@@ -251,6 +254,22 @@ pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
     }
 }
 
+/// Two or more steps in one sentence: work for the screen agent. The model that
+/// reads the meaning cannot make one command of it, and it costs about 3 s.
+fn is_many_steps(task: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "add", "choose", "click", "close", "compress", "copy", "cut", "delete", "find", "fix",
+        "go", "join", "look", "make", "move", "open", "play", "press", "rename", "replace", "save",
+        "scroll", "search", "select", "show", "sort", "start", "submit", "turn", "type", "write",
+    ];
+    let said = key(task);
+    let words: Vec<&str> = said.split(' ').collect();
+    words.windows(2).enumerate().any(|(at, pair)| {
+        // "and roll" is not a step, "and then open" and "and play" are.
+        at > 0 && ["and", "then"].contains(&pair[0]) && VERBS.contains(&pair[1])
+    })
+}
+
 /// True when `task` is handled deterministically by local rules without calling
 /// the context-aware intent model.
 fn is_direct_rule(task: &str) -> bool {
@@ -260,7 +279,6 @@ fn is_direct_rule(task: &str) -> bool {
         || crate::edit::tabs(task).is_some()
         || crate::autostart::parse(&k).is_some()
         || crate::update::is_asked(&k)
-        || crate::speaker::parse(&k).is_some()
         || crate::captions::parse(&k).is_some()
         || is_guide(&k)
         || file_ask(task).is_some()
@@ -551,7 +569,7 @@ pub fn listen(
                     continue;
                 }
             }
-            // The same answer to "Say confirm to close ...".
+            // The same answer to "Say confirm to click ...".
             match answer.and_then(|yes| session.answered(yes)) {
                 Some("") => {
                     session.say("Nothing changed.");
@@ -570,7 +588,6 @@ pub fn listen(
             if let Some(answer) = ours.as_deref().and_then(crate::math::answer) {
                 println!("        = {answer}");
                 session.say(&format!("= {answer}"));
-                crate::speaker::say(&answer);
                 session.answer = Some(answer);
                 spoken_to = Instant::now();
                 continue;
@@ -657,7 +674,8 @@ pub fn listen(
                 // The other words get the usual way: memory, then a model.
                 let is_named = words_for_us(&text, false).is_some();
                 text = unknown.join(" and ");
-                if is_named && !session.control.load(Ordering::SeqCst) {
+                // The name covers the whole sentence, so the rest keeps it in all modes.
+                if is_named {
                     text = format!("Blue Moon, {text}");
                 }
             }
@@ -679,6 +697,7 @@ pub fn listen(
             // Text for the screen gets the user's own shortcuts.
             action = match action {
                 Action::Type(text) => Action::Type(memory.expand(&text)),
+                Action::Bullet(text) => Action::Bullet(memory.expand(&text)),
                 Action::Command(task)
                     if crate::compose::parse(&task).is_some_and(|c| c.text.is_some()) =>
                 {
@@ -691,6 +710,36 @@ pub fn listen(
                 && crate::phrases::is_talk_about_search(&text);
             if is_talk {
                 action = Action::Ignore;
+            }
+            // "at two, actually three": the words that were taken back go.
+            // The model sees the text only, so it cannot remove the word "type".
+            let dictated = match &action {
+                Action::Type(words) | Action::Bullet(words) => Some(words.as_str()),
+                Action::Command(task) if key(task).starts_with("type ") => {
+                    task.split_once(' ').map(|(_, text)| text)
+                }
+                _ => None,
+            };
+            if let Some(words) = dictated.filter(|w| crate::tidy::has_correction(w)) {
+                let mut share = settings.with_saved_services();
+                share.model.planner = planner.clone().unwrap_or_default();
+                // A model gets the words only after the user agreed to its company.
+                // Words said over a private app stay on this PC.
+                let agreed = if desktop.private_app().is_none()
+                    && crate::consent::is_given(&share, |_| false)
+                {
+                    models.as_slice()
+                } else {
+                    &[]
+                };
+                if let Some(clean) = runtime.block_on(crate::tidy::correct(agreed, words)) {
+                    println!("        cleaned: {clean}");
+                    action = match action {
+                        Action::Type(_) => Action::Type(clean),
+                        Action::Bullet(_) => Action::Bullet(clean),
+                        _ => Action::Command(format!("type {clean}")),
+                    };
+                }
             }
             if session.end_live(&action) {
                 record(&heard, &action, level);
@@ -719,7 +768,16 @@ pub fn listen(
                     Action::Ignore => {
                         session.control.load(Ordering::SeqCst) && key(&text).contains(' ')
                     }
-                    Action::Command(task) => !is_direct_rule(task),
+                    // A clear writing job goes to the agent at once.
+                    // With the name, a sentence of two or more steps is a task.
+                    Action::Command(task) => {
+                        !is_direct_rule(task)
+                            && !crate::compose::is_job(task)
+                            // A heard address can be wrong, and that call corrects it.
+                            && !(has_name
+                                && is_many_steps(task)
+                                && !crate::stream::names_an_address(task))
+                    }
                     _ => false,
                 };
             // The words for Blue Moon: all in control mode, else after its name.
@@ -936,6 +994,7 @@ pub fn listen(
         .with_detector(detector)
         .with_hangover_ms(HANGOVER_MS);
     let mut held: Vec<i16> = Vec::new();
+    let mut gain = bluemoon_voice::Gain::default();
     let keys = hold_keys(&cfg.voice.push_to_talk);
     let long_enough = |u: &[i16]| u.len() as f64 >= MIN_UTTERANCE_S * f64::from(rate);
     // A held key proves that a person speaks, so hold mode needs no guard.
@@ -957,7 +1016,10 @@ pub fn listen(
         };
         vad.set_hangover_ms(usual.max(f64::from(pause.load(Ordering::SeqCst))));
         let mut so_far: Option<Vec<i16>> = None;
-        let chunk = mic.next_chunk(Duration::from_millis(100));
+        let chunk = mic.next_chunk(Duration::from_millis(100)).map(|mut c| {
+            gain.raise(&mut c);
+            c
+        });
         if let Some(watch) = &mut speaker {
             if watch.playing() {
                 playing += 1;
@@ -1135,6 +1197,7 @@ mod tests {
     fn played_audio_cannot_act_but_text_and_stop_can_pass() {
         assert!(needs_a_person(&Action::Command("click Send".into())));
         assert!(needs_a_person(&Action::Press("enter")));
+        assert!(needs_a_person(&Action::Bullet("milk".into())));
         assert!(!needs_a_person(&Action::Type("hello".into())));
         assert!(!needs_a_person(&Action::Stop));
     }
@@ -1177,5 +1240,29 @@ mod tests {
         assert_eq!(hold_keys("rightalt"), vec![0xA5]);
         assert_eq!(hold_keys("control+space").len(), 2);
         assert_eq!(hold_keys("nonsense"), vec![0xA3]);
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::is_many_steps;
+
+    #[test]
+    fn a_sentence_of_many_steps_is_known_without_a_model() {
+        for said in [
+            "go to Wikipedia, search for Ada Lovelace and open the article",
+            "open the rust lang repository and then open its issues",
+            "search for wireless mouse and sort the results by price",
+        ] {
+            assert!(is_many_steps(said), "{said}");
+        }
+        for said in [
+            "search for rock and roll",
+            "open the documentation for the print function",
+            "show me the drag and drop option",
+            "and open",
+        ] {
+            assert!(!is_many_steps(said), "{said}");
+        }
     }
 }

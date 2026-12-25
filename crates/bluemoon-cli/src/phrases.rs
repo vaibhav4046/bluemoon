@@ -12,6 +12,8 @@ pub enum Action {
     Type(String),
     Press(&'static str),
     Command(String),
+    /// "bullet point <text>": a list item on a new line.
+    Bullet(String),
     Undo,
     Stop,
     Sleep,
@@ -53,7 +55,11 @@ pub fn is_open_ended(partial: &str) -> bool {
     ]
     .iter()
     .any(|w| said == *w || said.ends_with(&format!(" {w}")));
-    (teaches && !has_text) || unfinished
+    // Words that ask for more. A comma does too.
+    let trails = ["but", "because", "so", "or", "an", "of", "if"]
+        .iter()
+        .any(|w| said.ends_with(&format!(" {w}")));
+    (teaches && !has_text) || unfinished || trails || partial.trim_end().ends_with(',')
 }
 
 /// True when a sentence can end here: every rule knows it, and the name that it
@@ -101,7 +107,7 @@ pub fn polish(text: &str) -> String {
         .split_whitespace()
         .filter(|w| !FILLERS.contains(&key(w).as_str()))
         .collect();
-    let mut out = words.join(" ");
+    let mut out = crate::tidy::drop_stutters(&words.join(" "));
     if let Some(first) = out.chars().next() {
         if text.starts_with(char::is_uppercase) {
             out.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
@@ -129,7 +135,6 @@ fn is_instant(words: &str) -> bool {
         || crate::edit::keys(words).is_some()
         || close_target(words).is_some()
         || crate::captions::parse(words).is_some()
-        || crate::speaker::parse(words).is_some()
         || crate::autostart::parse(words).is_some()
         || crate::update::is_asked(words)
         || file_ask(words).is_some()
@@ -205,8 +210,7 @@ pub fn yes_or_no(words: &str) -> Option<bool> {
 /// Commands that a video may give without harm: at worst it pauses itself. The
 /// user needs them exactly while something plays.
 pub fn is_safe_over_sound(words: &str) -> bool {
-    let is_harmless =
-        crate::captions::parse(words).is_some() || crate::speaker::parse(words) == Some(false);
+    let is_harmless = crate::captions::parse(words).is_some();
     if words.starts_with("volume ") || is_harmless {
         return true;
     }
@@ -387,6 +391,15 @@ pub fn close_target(words: &str) -> Option<String> {
     (rest.split(' ').count() <= 3).then(|| rest.to_string())
 }
 
+/// "bullet point milk": the words of the list item. The order must start the
+/// sentence, so talk about bullet points stays text.
+fn bullet_item(sentence: &str) -> Option<String> {
+    let mut words = sentence.split_whitespace();
+    let order = format!("{} {}", key(words.next()?), key(words.next()?));
+    let item = words.collect::<Vec<_>>().join(" ");
+    (order == "bullet point" && !key(&item).is_empty()).then_some(item)
+}
+
 /// Decide what one transcript means. `awake` is false after "stop listening".
 pub fn route(text: &str, awake: bool) -> Action {
     route_in(text, awake, false)
@@ -408,6 +421,9 @@ pub fn route_in(text: &str, awake: bool, control: bool) -> Action {
         "control mode" | "command mode" => return Action::Control(true),
         "dictation mode" => return Action::Control(false),
         _ => {}
+    }
+    if let Some(item) = bullet_item(&polish(command.as_deref().unwrap_or(text))) {
+        return Action::Bullet(item);
     }
     if let Some(rest) = command {
         return match k.as_str() {
@@ -693,6 +709,39 @@ mod tests {
             route("a new line of shoes", true),
             Action::Type(_)
         ));
+    }
+
+    #[test]
+    fn layout_and_arrow_words_must_be_the_whole_order() {
+        for said in [
+            "Bullet point, milk and eggs.",
+            "Um, bullet point milk and eggs.",
+        ] {
+            let item = Action::Bullet("milk and eggs.".into());
+            assert_eq!(route(said, true), item, "{said}");
+            assert_eq!(route_in(said, true, true), item, "{said}");
+        }
+        assert_eq!(
+            route("Blue Moon, bullet point milk", true),
+            Action::Bullet("milk".into())
+        );
+        for said in ["New paragraph.", "Arrow up.", "arrow left"] {
+            assert!(matches!(route(said, true), Action::Command(_)), "{said}");
+            assert!(
+                matches!(route_in(said, true, true), Action::Command(_)),
+                "{said}"
+            );
+        }
+        for talk in [
+            "I made a bullet point about it",
+            "Bullet points are useful",
+            "Bullet point.",
+            "Start a new paragraph here",
+            "The arrow up there is red",
+        ] {
+            assert!(matches!(route(talk, true), Action::Type(_)), "{talk}");
+        }
+        assert_eq!(route("bullet point milk", false), Action::Ignore);
     }
 
     #[test]

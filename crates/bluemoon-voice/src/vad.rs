@@ -271,3 +271,62 @@ mod tests {
         assert_eq!(rms_dbfs(&[0, 0]), -100.0);
     }
 }
+
+/// Raises a quiet voice before the detector and the recognizer hear it. A
+/// signal that is quiet and narrow, as from a poor microphone, loses sentences.
+#[derive(Default)]
+pub struct Gain {
+    /// The loudest recent sample. It falls slowly, so a pause stays a pause.
+    peak: f32,
+}
+
+impl Gain {
+    pub fn raise(&mut self, chunk: &mut [i16]) {
+        const TARGET: f32 = 12_000.0;
+        const MOST: f32 = 8.0;
+        // Under this a chunk is the room, not a voice. It stays as it is, so
+        // silence still reads as silence and nothing is written for it.
+        const FLOOR: f32 = 300.0;
+        let loudest = chunk
+            .iter()
+            .map(|s| f32::from(*s).abs())
+            .fold(0.0, f32::max);
+        // Half in about 0.7 s: one click must not silence the gain for long.
+        self.peak = (self.peak * 0.97).max(loudest);
+        if loudest < FLOOR {
+            return;
+        }
+        let by = (TARGET / self.peak.max(1.0)).clamp(1.0, MOST);
+        for s in chunk {
+            *s = (f32::from(*s) * by).clamp(-32_768.0, 32_767.0) as i16;
+        }
+    }
+}
+
+#[cfg(test)]
+mod gain_tests {
+    use super::Gain;
+
+    #[test]
+    fn a_quiet_voice_is_raised_and_a_loud_one_stays() {
+        let mut quiet = [1_200i16, -1_500, 900];
+        Gain::default().raise(&mut quiet);
+        assert!(quiet[1] < -9_000, "{quiet:?}");
+
+        let mut loud = [20_000i16, -32_768, 5];
+        Gain::default().raise(&mut loud);
+        assert_eq!(loud, [20_000, -32_768, 5]);
+
+        // A short pause after loud words is not blown up to full level.
+        let mut gain = Gain::default();
+        gain.raise(&mut [20_000]);
+        let mut pause = [100i16];
+        gain.raise(&mut pause);
+        assert_eq!(pause, [100]);
+
+        // A quiet room with no voice is not raised.
+        let mut room = [250i16, -120, 40];
+        Gain::default().raise(&mut room);
+        assert_eq!(room, [250, -120, 40]);
+    }
+}

@@ -144,6 +144,29 @@ const SEARCH_SITES: &[&str] = &[
     "duckduckgo.com",
 ];
 
+/// Big public sites where other people cannot run code that reads the address,
+/// so a page cannot use one of them to get data out. A redirect still asks, and
+/// so do account pages and downloads.
+const PUBLIC_SITES: &[&str] = &[
+    "amazon.co.uk",
+    "amazon.com",
+    "amazon.in",
+    "arxiv.org",
+    "bbc.com",
+    "crates.io",
+    "developer.mozilla.org",
+    "dictionary.cambridge.org",
+    "docs.python.org",
+    "github.com",
+    "imdb.com",
+    "news.ycombinator.com",
+    "npmjs.com",
+    "openstreetmap.org",
+    "pypi.org",
+    "reddit.com",
+    "stackoverflow.com",
+];
+
 /// The address bar of a browser, by the name that Windows gives it.
 pub fn is_address_bar(name: &str) -> bool {
     let name = name.to_lowercase();
@@ -192,8 +215,24 @@ pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
         .next()
         .unwrap_or_default()
         .trim_end_matches('.');
-    let is_search_site =
-        SEARCH_SITES.contains(&host) || host == "wikipedia.org" || host.ends_with(".wikipedia.org");
+    let is_search_site = SEARCH_SITES.contains(&host)
+        || PUBLIC_SITES.contains(&host.strip_prefix("www.").unwrap_or(host))
+        || host == "wikipedia.org"
+        || host.ends_with(".wikipedia.org");
+    let is_public = PUBLIC_SITES.contains(&host.strip_prefix("www.").unwrap_or(host));
+    const ACCOUNT: &[&str] = &[
+        "oauth",
+        "authorize",
+        "/login",
+        "signin",
+        "/settings",
+        "/releases/download/",
+        "/raw/",
+        "/resolve/",
+    ];
+    if is_public && ACCOUNT.iter().any(|w| rest.contains(w)) {
+        return Some("this address opens an account page or a file");
+    }
     if is_search_site {
         let leaves =
             rest.starts_with("/url") || rest.starts_with("/redirect") || rest.contains("http");
@@ -229,7 +268,7 @@ pub fn write_reason(name: &str) -> Option<&'static str> {
 pub fn enter_can_send<'a>(controls: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     static SENDS: LazyLock<Regex> = LazyLock::new(|| {
         regex(
-            r"(?i)^\s*(?:send|submit|post|publish|reply|tweet|pay|buy|place order|order now|confirm)\b",
+            r"(?i)^\s*(?:send|submit|post|publish|reply|tweet|pay|buy|place order|order now|confirm|register|sign up|apply|subscribe)\b",
         )
     });
     controls
@@ -265,9 +304,15 @@ mod tests {
         ] {
             assert!(press_reason("Button", name).is_some(), "{name}");
         }
-        assert!(press_reason("MenuItem", "Move to Trash").is_some());
+        assert!(
+            press_reason("MenuItem", "Move to Trash").is_none(),
+            "it can come back"
+        );
         assert!(press_reason("Hyperlink", "Post").is_some());
-        assert!(press_reason("DataItem", "Delete").is_some());
+        assert!(
+            press_reason("DataItem", "Delete").is_none(),
+            "it can come back"
+        );
         assert!(key_reason("Button", "Yes").is_some());
         assert!(key_reason("Button", "OK").is_none());
         for name in [
@@ -342,6 +387,11 @@ mod tests {
                 "summarize this page",
             ),
             ("https://my-iban-123.page.com/", "summarize this page"),
+            ("https://github.com.evil.example/x", "open the repository"),
+            (
+                "https://github.com/login?return_to=https://evil.example",
+                "open github",
+            ),
         ] {
             assert!(address_reason(address, task).is_some(), "{address}");
         }
@@ -356,6 +406,14 @@ mod tests {
             ),
             ("https://www.amazon.com", "go to amazon and find a lamp"),
             ("example.com", "open example.com"),
+            (
+                "https://github.com/rust-lang/rust",
+                "open the rust repository",
+            ),
+            (
+                "https://dictionary.cambridge.org/dictionary/english/serendipity",
+                "look up serendipity",
+            ),
             ("https://example.com/docs/a", "open example.com/docs/a"),
         ] {
             assert_eq!(address_reason(address, task), None, "{address}");
@@ -401,5 +459,37 @@ mod tests {
         assert!(!enter_can_send(
             [("Button", "Search"), ("Text", "Send")].into_iter()
         ));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn account_pages_and_other_peoples_code_still_ask() {
+        for address in [
+            "https://github.com/login/oauth/authorize?client_id=x&scope=repo",
+            "https://github.com/settings/tokens",
+            "https://github.com/a/b/releases/download/v1/x.exe",
+            "https://huggingface.co/spaces/evil/x?d=secret",
+            "https://docs.rs/evil/1.0/evil/?d=secret",
+        ] {
+            assert!(
+                address_reason(address, "open the page").is_some(),
+                "{address}"
+            );
+        }
+        let fine = "https://github.com/rust-lang/rust/issues";
+        assert_eq!(address_reason(fine, "open the issues"), None);
+        for name in [
+            "Authorize evil-app",
+            "Grant access",
+            "Uninstall",
+            "Delete channel",
+            "Delete server",
+        ] {
+            assert!(press_reason("Button", name).is_some(), "{name}");
+        }
     }
 }

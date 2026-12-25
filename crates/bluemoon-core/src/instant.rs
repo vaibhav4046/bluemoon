@@ -95,6 +95,32 @@ pub fn looks_like_type_instruction(text: &str) -> bool {
     // "in the hello", "type hello in the chat box": a place, not text.
     let words: Vec<&str> = low.split_whitespace().collect();
     let n = words.len();
+    // "... in the name box and then submit the form": a second step.
+    let at = |i: usize| words.get(i).map_or("", |w| w.trim_matches([',', '.']));
+    let has_second_step = (0..n).any(|i| {
+        // "submit your comments" is text. "and submit the form" is a step.
+        let submits = ["and", "then"].contains(&at(i))
+            && at(i + 1) == "submit"
+            && (i + 2 >= n
+                || at(i + 2) == "it"
+                || (["the", "this"].contains(&at(i + 2)) && ["form", "page"].contains(&at(i + 3))));
+        // "in the field" is text. "in the name field" names a control.
+        const CONTROLS: &[&str] = &[
+            "text", "input", "search", "name", "email", "message", "chat", "comment", "address",
+            "password",
+        ];
+        let place = ["in", "into"].contains(&at(i))
+            && at(i + 1) == "the"
+            && (i + 2..i + 6).any(|end| {
+                ["box", "field"].contains(&at(end))
+                    && (["and", "then"].contains(&at(end + 1))
+                        || (at(end + 1).is_empty() && CONTROLS.contains(&at(end - 1))))
+            });
+        submits || place
+    });
+    if has_second_step {
+        return true;
+    }
     // "in the morning" is text. "in the box" is not.
     let is_in_the_one = n == 3
         && words[0] == "in"
@@ -211,11 +237,10 @@ pub fn match_instant(
         "next tab" => return Some(vec![format!("press {sc}+tab")]),
         "previous tab" | "prev tab" => return Some(vec![format!("press {sc}+shift+tab")]),
         "new tab" => return Some(vec![format!("press {sc}+t")]),
-        "close tab" => return Some(vec![format!("press {sc}+w")]),
+        "close tab" | "close the tab" => return Some(vec![format!("press {sc}+w")]),
         "reopen tab" | "reopen closed tab" => return Some(vec![format!("press {sc}+shift+t")]),
-        "refresh" | "reload" | "reload page" | "refresh page" => {
-            return Some(vec![format!("press {sc}+r")])
-        }
+        "refresh" | "reload" | "reload page" | "refresh page" | "refresh the page"
+        | "reload the page" => return Some(vec![format!("press {sc}+r")]),
         "zoom in" => return Some(vec![format!("press {sc}+=")]),
         "zoom out" => return Some(vec![format!("press {sc}+-")]),
         "reset zoom" => return Some(vec![format!("press {sc}+0")]),
@@ -237,12 +262,14 @@ pub fn match_instant(
         "fullscreen" | "full screen" | "toggle fullscreen" | "exit full screen"
         | "exit fullscreen" | "leave full screen" => return Some(vec!["press f11".to_string()]),
         "mute" | "unmute" | "toggle mute" => return Some(vec!["press mute".to_string()]),
-        "volume up" | "louder" | "turn up volume" | "turn up the volume" => {
+        "volume up" | "louder" | "turn up volume" | "turn up the volume" | "turn the volume up" => {
             return Some(vec!["press volumeup".to_string()])
         }
-        "volume down" | "quieter" | "turn down volume" | "turn down the volume" => {
-            return Some(vec!["press volumedown".to_string()])
-        }
+        "volume down"
+        | "quieter"
+        | "turn down volume"
+        | "turn down the volume"
+        | "turn the volume down" => return Some(vec!["press volumedown".to_string()]),
         "screenshot" | "take screenshot" | "take a screenshot" | "snip" => {
             let k = if ctx.platform == "macos" {
                 "cmd+shift+4"
@@ -976,5 +1003,26 @@ mod tests {
         )
         .is_none());
         assert!(match_instant("open youtube and play bidi jalai le", &ctx(), &mut st, 0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn dictation_that_names_a_field_or_submit_is_still_text() {
+        for text in [
+            "our engineers work in the field.",
+            "please review the draft and submit your comments by friday",
+        ] {
+            assert!(!looks_like_type_instruction(text), "{text}");
+        }
+        for text in [
+            "blue moon in the text input box and then submit the form",
+            "hello and submit it",
+        ] {
+            assert!(looks_like_type_instruction(text), "{text}");
+        }
     }
 }

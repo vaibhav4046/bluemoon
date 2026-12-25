@@ -1504,10 +1504,6 @@ impl Brain {
                                 format!("Reminder: {label}"),
                             );
                         }
-                        #[cfg(windows)]
-                        if let Ok(tts) = bluemoon_voice::tts::WindowsTts::start() {
-                            let _ = tts.speak_blocking(&format!("Reminder. {label}"));
-                        }
                     },
                 );
                 let human = bluemoon_core::timer::describe_duration(ms);

@@ -70,8 +70,6 @@ pub struct Session {
     typed_in: Option<isize>,
     /// The last calculation, for "type the answer".
     pub answer: Option<String>,
-    /// A window that waits for "confirm" before it closes.
-    closing: Option<(String, Instant, Option<isize>)>,
     #[cfg(windows)]
     ui: crate::voice_ui::VoiceUi,
     pub overlay: Option<Arc<Overlay>>,
@@ -188,7 +186,9 @@ fn close_window(_: &str) -> Result<String, String> {
 /// `level` is how loud the voice was, in dBFS.
 pub fn record(heard: &str, action: &Action, level: f64) {
     record_line(&match action {
-        Action::Type(text) => format!("{level:.0} dB  typed {} characters", text.chars().count()),
+        Action::Type(text) | Action::Bullet(text) => {
+            format!("{level:.0} dB  typed {} characters", text.chars().count())
+        }
         other => format!("{level:.0} dB  {other:?} from {:?}", heard.trim()),
     });
 }
@@ -305,19 +305,8 @@ impl Session {
         }
         if crate::update::is_asked(&words) {
             return Some(crate::update::check().map(|text| {
-                crate::speaker::say(&text);
                 self.say(&text);
             }));
-        }
-        if let Some(is_on) = crate::speaker::parse(&words) {
-            crate::speaker::set(is_on);
-            crate::speaker::say("I speak my answers now.");
-            self.say(if is_on {
-                "I speak my answers"
-            } else {
-                "I am quiet"
-            });
-            return Some(Ok(()));
         }
         match crate::captions::parse(&words) {
             Some(crate::captions::Ask::Stop) => {
@@ -395,29 +384,11 @@ impl Session {
         Some(do_lines(desktop, &lines))
     }
 
-    /// "close Notepad" waits for "confirm", because work can be lost.
+    /// "close Notepad" closes it. No question: the window gets a normal close
+    /// request, so the application can still offer to save.
     fn close(&mut self, task: &str) -> Option<Result<(), String>> {
-        if key(task) == "confirm" {
-            let (app, asked, window) = self.closing.take()?;
-            if asked.elapsed() > Duration::from_secs(10) {
-                return Some(Err("Too late. Say the command again.".into()));
-            }
-            if app.is_empty() && window != front_window() {
-                return Some(Err("The window changed. Say close again.".into()));
-            }
-            return Some(close_window(&app).map(|name| self.say(&format!("Closed {name}"))));
-        }
-        self.closing = None;
         let app = close_target(task)?;
-        let name = if app.is_empty() {
-            "this window"
-        } else {
-            app.as_str()
-        };
-        self.say(&format!("Say confirm to close {name}"));
-        self.offered_task = None;
-        self.closing = Some((app, Instant::now(), front_window()));
-        Some(Ok(()))
+        Some(close_window(&app).map(|name| self.say(&format!("Closed {name}"))))
     }
 
     /// Open the application, then type. Nothing is typed when the application
@@ -471,6 +442,13 @@ impl Session {
                 }
                 send(&press("enter"))?;
             }
+            if ask.save {
+                std::thread::sleep(Duration::from_millis(300));
+                if app.is_some_and(|a| !in_front(a)) {
+                    return Err("The window changed. Say press control s.".into());
+                }
+                send(&press("control+s"))?;
+            }
             #[cfg(windows)]
             let has_field = self.ui.can_type(true);
             #[cfg(not(windows))]
@@ -491,22 +469,16 @@ impl Session {
     /// "yes" or "no" to "Say confirm to ...". The answer is the command to run,
     /// or an empty text when the user said no.
     pub fn answered(&mut self, is_yes: bool) -> Option<&'static str> {
-        const VALID: Duration = Duration::from_secs(10);
-        let closes = self
-            .closing
-            .as_ref()
-            .is_some_and(|(_, at, _)| at.elapsed() < VALID);
         #[cfg(windows)]
         let presses = self.ui.is_waiting();
         #[cfg(not(windows))]
         let presses = false;
-        if !closes && !presses {
+        if !presses {
             return None;
         }
         if is_yes {
             return Some("confirm");
         }
-        self.closing = None;
         #[cfg(windows)]
         self.ui.forget();
         Some("")
@@ -562,7 +534,6 @@ impl Session {
     /// The agent can change much, so a task that a model guessed needs a "yes".
     pub fn offer_task(&mut self, task: &str) {
         // "yes" answers the newest question only.
-        self.closing = None;
         #[cfg(windows)]
         self.ui.forget();
         self.say(&format!("Say yes to start: {task}"));
@@ -651,6 +622,14 @@ impl Session {
         match action {
             Action::Type(text) => {
                 let text = format!("{text} ");
+                self.last_typed = text.chars().count();
+                self.typed_in = front_window();
+                send(&Command::Type { text })
+            }
+            Action::Bullet(item) => {
+                // Shift+Enter, because a plain Enter sends a chat message.
+                send(&press("shift+enter"))?;
+                let text = format!("- {item} ");
                 self.last_typed = text.chars().count();
                 self.typed_in = front_window();
                 send(&Command::Type { text })
@@ -780,10 +759,7 @@ impl Session {
                 }
                 Ok(())
             }
-            Action::Stop => {
-                crate::speaker::stop();
-                desktop.stop()
-            }
+            Action::Stop => desktop.stop(),
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
         }
     }

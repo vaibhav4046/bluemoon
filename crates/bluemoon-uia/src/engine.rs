@@ -27,7 +27,7 @@ pub enum UiaError {
 
 /// A handle to the COM thread.
 pub struct UiaEngine {
-    tx: Sender<UiaRequest>,
+    tx: Sender<(std::time::Instant, UiaRequest)>,
 }
 
 type Reply<T> = Sender<Result<T, UiaError>>;
@@ -87,7 +87,7 @@ pub enum Focus {
 impl UiaEngine {
     /// Start the COM thread and wait until UIA answered once.
     pub fn spawn() -> Result<Self, UiaError> {
-        let (tx, rx) = unbounded::<UiaRequest>();
+        let (tx, rx) = unbounded::<(std::time::Instant, UiaRequest)>();
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(), UiaError>>(1);
         std::thread::Builder::new()
             .name("bluemoon-uia".into())
@@ -98,6 +98,19 @@ impl UiaEngine {
             Ok(Err(e)) => Err(e),
             Err(_) => Err(UiaError::NoAnswer),
         }
+    }
+
+    /// Send one request and wait at most `limit` for its answer.
+    fn ask<T>(
+        &self,
+        limit: std::time::Duration,
+        request: impl FnOnce(crossbeam_channel::Sender<Result<T, UiaError>>) -> UiaRequest,
+    ) -> Result<T, UiaError> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        self.tx
+            .send((std::time::Instant::now() + limit, request(reply)))
+            .map_err(|_| UiaError::NoAnswer)?;
+        rx.recv_timeout(limit).map_err(|_| UiaError::NoAnswer)?
     }
 
     /// The numbered element table for a window, in reading order.
@@ -112,42 +125,29 @@ impl UiaEngine {
         max: usize,
         limit: std::time::Duration,
     ) -> Result<Vec<UiaElement>, UiaError> {
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::Tree { hwnd, max, reply })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(limit).map_err(|_| UiaError::NoAnswer)?
+        self.ask(limit, |reply| UiaRequest::Tree { hwnd, max, reply })
     }
 
     /// What has the keyboard focus now, on the whole PC.
     pub fn focus(&self) -> Result<Focus, UiaError> {
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::Focus { reply })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| UiaError::NoAnswer)?
+        self.ask(std::time::Duration::from_secs(2), |reply| {
+            UiaRequest::Focus { reply }
+        })
     }
 
     /// The text of the page or the document in a window, up to `max` characters.
     pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::Text { hwnd, max, reply })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(3))
-            .map_err(|_| UiaError::NoAnswer)?
+        self.ask(std::time::Duration::from_secs(3), |reply| {
+            UiaRequest::Text { hwnd, max, reply }
+        })
     }
 
     /// The control at a position on the screen now, and the controls around it.
     /// With no position: the control that has the keyboard focus.
     pub fn under(&self, at: Option<(i32, i32)>) -> Result<Vec<Named>, UiaError> {
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::Under { at, reply })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| UiaError::NoAnswer)?
+        self.ask(std::time::Duration::from_secs(2), |reply| {
+            UiaRequest::Under { at, reply }
+        })
     }
 
     /// Collect on-screen bounding rectangles for all password fields (uncapped)
@@ -163,15 +163,11 @@ impl UiaEngine {
         if hwnds.is_empty() {
             return Ok(Vec::new());
         }
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::PasswordRects {
-                hwnds: hwnds.to_vec(),
-                mask_labeled_secrets,
-                reply,
-            })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(timeout).map_err(|_| UiaError::NoAnswer)?
+        self.ask(timeout, |reply| UiaRequest::PasswordRects {
+            hwnds: hwnds.to_vec(),
+            mask_labeled_secrets,
+            reply,
+        })
     }
 
     /// Act on one element from the last table. Fails with StaleTarget if
@@ -183,18 +179,27 @@ impl UiaEngine {
         action: UiaAction,
         value: Option<&str>,
     ) -> Result<(), UiaError> {
-        let (reply, rx) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(UiaRequest::Act {
+        self.ask(std::time::Duration::from_secs(20), |reply| {
+            UiaRequest::Act {
                 hwnd,
                 target: Box::new(target.clone()),
                 action,
                 value: value.map(str::to_string),
                 reply,
-            })
-            .map_err(|_| UiaError::NoAnswer)?;
-        rx.recv_timeout(std::time::Duration::from_secs(20))
-            .map_err(|_| UiaError::NoAnswer)?
+            }
+        })
+    }
+}
+
+/// The next request whose caller still waits.
+fn next_live<T>(rx: &crossbeam_channel::Receiver<(std::time::Instant, T)>) -> Option<T> {
+    loop {
+        let (until, request) = rx.recv().ok()?;
+        // A request that timed out must not run later: it delays the next one,
+        // and an action would happen after its caller said that it failed.
+        if std::time::Instant::now() < until {
+            return Some(request);
+        }
     }
 }
 
@@ -203,7 +208,10 @@ impl UiaEngine {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<(), UiaError>>) {
+fn com_thread(
+    rx: crossbeam_channel::Receiver<(std::time::Instant, UiaRequest)>,
+    ready: Sender<Result<(), UiaError>>,
+) {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     // SAFETY: MTA init on this dedicated thread; balanced by CoUninitialize.
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -214,7 +222,7 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
     match win::Automation::new() {
         Ok(mut automation) => {
             let _ = ready.send(Ok(()));
-            while let Ok(req) = rx.recv() {
+            while let Some(req) = next_live(&rx) {
                 match req {
                     UiaRequest::Tree { hwnd, max, reply } => {
                         let _ = reply.send(automation.tree(hwnd, max));
@@ -256,7 +264,10 @@ fn com_thread(rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<
 }
 
 #[cfg(not(windows))]
-fn com_thread(_rx: crossbeam_channel::Receiver<UiaRequest>, ready: Sender<Result<(), UiaError>>) {
+fn com_thread(
+    _rx: crossbeam_channel::Receiver<(std::time::Instant, UiaRequest)>,
+    ready: Sender<Result<(), UiaError>>,
+) {
     let _ = ready.send(Err(UiaError::Com("UI Automation is Windows-only".into())));
 }
 
@@ -280,8 +291,8 @@ mod win {
         UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
         UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
-        UIA_RuntimeIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-        UIA_ValuePatternId, UIA_ValueValuePropertyId,
+        UIA_RuntimeIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
     };
 
     pub struct Automation {
@@ -320,6 +331,7 @@ mod win {
                     UIA_IsOffscreenPropertyId,
                     UIA_ValueValuePropertyId,
                     UIA_RuntimeIdPropertyId,
+                    UIA_SelectionItemIsSelectedPropertyId,
                 ] {
                     cache.AddProperty(p).map_err(com_err)?;
                 }
@@ -744,6 +756,14 @@ mod win {
                 if matches!(raw.role.as_str(), "CheckBox" | "RadioButton") {
                     raw.value = Self::is_on(el).map(|on| if on { "on" } else { "off" }.into());
                 }
+                // SAFETY: a cached property read on the COM thread.
+                let selected =
+                    unsafe { el.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId) };
+                if matches!(raw.role.as_str(), "ListItem" | "DataItem" | "TreeItem")
+                    && selected.is_ok_and(|v| bool::try_from(&v).unwrap_or(false))
+                {
+                    raw.patterns.push("selected".into());
+                }
                 raw.runtime_id = self.cached_runtime_id(el);
                 raws.push(raw);
             }
@@ -803,6 +823,15 @@ mod win {
                         )
                         .map_err(com_err)?
                         .Select()
+                        .map_err(com_err)
+                },
+                ActPlan::AddSelect => unsafe {
+                    target_el
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                        .map_err(com_err)?
+                        .AddToSelection()
                         .map_err(com_err)
                 },
                 ActPlan::Expand => unsafe {
@@ -915,6 +944,19 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_request_that_nobody_waits_for_does_not_run() {
+        use std::time::{Duration, Instant};
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send((Instant::now() - Duration::from_secs(1), "late"))
+            .unwrap();
+        tx.send((Instant::now() + Duration::from_secs(60), "wanted"))
+            .unwrap();
+        drop(tx);
+        assert_eq!(super::next_live(&rx), Some("wanted"));
+        assert_eq!(super::next_live(&rx), None);
+    }
+
     use super::*;
 
     #[test]

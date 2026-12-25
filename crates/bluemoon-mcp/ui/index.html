@@ -124,7 +124,7 @@
                 <span class="wf-live-dot" id="live-dot" aria-hidden="true"></span>
                 <div>
                   <div class="wf-live-title">Live conversation</div>
-                  <div class="wf-meta" id="live-sub">Always-listening voice + screen + spoken replies</div>
+                  <div class="wf-meta" id="live-sub">Always-listening voice and screen</div>
                 </div>
               </div>
               <button class="wf-switch" id="live-toggle" type="button" role="switch" aria-checked="false" aria-label="Live mode">
@@ -256,6 +256,37 @@
             <textarea class="wf-input" id="setting-notes" rows="3" placeholder="One preference per line"></textarea>
           </div>
           <button class="wf-button" type="button" id="save-notes">Save notes</button>
+          <form class="wf-apps-block" id="voice-form" aria-labelledby="voice-h">
+            <div class="wf-subhead">
+              <span class="wf-section-label" id="voice-h">Voice</span>
+            </div>
+            <div class="wf-field">
+              <label for="voice-mic">Microphone (a part of its name)</label>
+              <input class="wf-input" id="voice-mic" maxlength="128" autocomplete="off" placeholder="Empty: the Windows microphone">
+            </div>
+            <div class="wf-field">
+              <label for="voice-language">Language (two letters, for example en)</label>
+              <input class="wf-input" id="voice-language" maxlength="2" pattern="[a-z]{2}" autocomplete="off" placeholder="Empty: automatic">
+            </div>
+            <div class="wf-field">
+              <label for="voice-guard">Refuse commands while the PC plays sound</label>
+              <input id="voice-guard" type="checkbox" style="align-self: flex-start">
+              <p class="wf-meta wf-copy">You can switch this off only in the settings file.</p>
+            </div>
+            <div class="wf-field">
+              <label for="voice-pointer-mode">Pointer tolerance mode</label>
+              <select class="wf-input" id="voice-pointer-mode">
+                <option value="normal">Normal</option>
+                <option value="assistive">Assistive pointer (120 px or more)</option>
+              </select>
+            </div>
+            <div class="wf-field">
+              <label for="voice-pointer-px">Pointer tolerance (pixels of movement that stop a task)</label>
+              <input class="wf-input" id="voice-pointer-px" type="number" min="1" max="400" required>
+            </div>
+            <button class="wf-button" type="submit" id="save-voice" disabled>Save voice settings</button>
+            <p class="wf-meta wf-copy" id="voice-note" role="status">Restart Blue Moon after you save. The new settings then work.</p>
+          </form>
           <div class="wf-apps-block">
             <div class="wf-subhead">
               <span class="wf-section-label">AI Setup &amp; Offline Voice</span>
