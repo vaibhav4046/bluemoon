@@ -205,7 +205,8 @@ def attempt(name, start, say, patterns, voice, agent):
                 if 'gives up:' in said or 'stopped:' in said:
                     break
             if flow.poll() is None:
-                flow.kill()
+                # With its children: freefall.exe only starts Python, which would act on.
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(flow.pid)], capture_output=True, check=False)
             if not took:  # An agent that ended on its own can leave the page still loading.
                 time.sleep(3)
                 seen = address()
