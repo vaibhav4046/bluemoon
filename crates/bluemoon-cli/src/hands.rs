@@ -10,19 +10,26 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bluemoon_llm::ModelProvider;
+use bluemoon_overlay::CompanionState;
 use bluemoon_uia::UiaElement;
 
 mod chain;
+mod check;
 mod drawn;
+mod island;
 mod reply;
 
 use crate::files::{self, FileAct};
 pub(crate) use chain::is_loading;
 use chain::{Left, Name};
+use check::read_window;
+pub(crate) use check::{CHECK_TIMED_OUT, CHECK_WAIT, DO_CHECK};
 use drawn::{draws_itself, is_drawing_key};
+pub(crate) use island::command_words;
+use island::step_words;
 use reply::Part;
 
 /// Looks at the window, at most. A task in a program with dialogs needs many.
@@ -255,24 +262,12 @@ impl Act {
 pub(crate) const STOPPED: &str = "stopped by the user";
 pub const HIDDEN: &str = "you hid this application from Blue Moon";
 pub const WINDOW_CHANGED: &str = "another window came to the front";
-/// A check for robots is for the person. This is what Blue Moon says.
-pub const HUMAN_CHECK: &str = "Do the robot check, then say your request again.";
-
-/// Read the window. A check for robots is for the person, so the work ends.
-fn read_window(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
-    let controls = window.read()?;
-    let seen = controls
-        .iter()
-        .map(|c| (c.role.as_str(), c.name.as_str(), c.value.as_deref()));
-    if bluemoon_safety::target::is_human_check(&window.title(), seen) {
-        return Err(HUMAN_CHECK.into());
-    }
-    Ok(controls)
-}
+/// What a live session says at a check for robots.
+pub const HUMAN_CHECK: &str = "Do the robot check, then ask me to go on.";
 
 /// True for an error after which no other line may run.
 fn ends_work(error: &str) -> bool {
-    [WINDOW_CHANGED, HIDDEN, HUMAN_CHECK].contains(&error)
+    [WINDOW_CHANGED, HIDDEN, CHECK_TIMED_OUT, STOPPED].contains(&error)
 }
 
 /// The window that the agent works in. The real one uses UI Automation.
@@ -326,6 +321,21 @@ pub trait Window {
     fn settle(&mut self);
     /// Words of the task. The controls with them stay in a list that is cut.
     fn look_for(&mut self, _: &str) {}
+    /// Show in the island what occurs now.
+    fn show(&mut self, _: CompanionState, _: &str) {}
+    /// The person now does a check for robots (`true`), or the wait is over.
+    fn hand_over(&mut self, _: bool) {}
+    /// How many of these waits are over.
+    fn hand_overs(&self) -> u32 {
+        0
+    }
+    /// The time and a short sleep, for a wait. A test has its own clock.
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+    fn nap(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
     /// The newest read ended before all of the window was read.
     fn is_cut(&self) -> bool {
         false
@@ -1111,7 +1121,15 @@ impl Changes {
                 break;
             }
             window.pause();
-            let now = read_window(window)?;
+            let passed = window.hand_overs();
+            let now = read_window(window, stop)?;
+            if window.hand_overs() != passed {
+                // The page can be new after a check: nothing is done again.
+                for result in results.iter_mut().filter(|r| r.is_none()) {
+                    *result = Some(Ok(UNSHOWN.into()));
+                }
+                break;
+            }
             for ((action, control), result) in work.iter().zip(&mut results) {
                 if result.is_some() {
                     continue;
@@ -1426,7 +1444,12 @@ struct Pressed {
     /// The handle of the window.
     window: isize,
     seen: String,
+    /// A check for robots came after this press.
+    is_before_check: bool,
 }
+
+const BEFORE_CHECK: &str = "not done again, this was pressed before the robot check. \
+    If the task is complete, say done";
 
 /// A shop has many "Add to cart" buttons, so the name is not enough.
 fn is_same(a: &UiaElement, b: &UiaElement) -> bool {
@@ -1448,6 +1471,15 @@ fn is_repeat(
     window: isize,
     seen: &str,
 ) -> Option<&'static str> {
+    // ponytail: after a check the page can be new, so a number and a place say
+    // nothing: any press with this name stays done, also "again".
+    let is_press = matches!(action, Act::Press(_) | Act::Again(_) | Act::Dbl(_));
+    let was_done = pressed.iter().any(|p| {
+        p.is_before_check && p.control.role == control.role && p.control.name == control.name
+    });
+    if is_press && was_done {
+        return Some(BEFORE_CHECK);
+    }
     let is_double = matches!(action, Act::Dbl(_));
     let last = pressed.iter().rev().find(|p| {
         p.is_double == is_double
@@ -1529,7 +1561,11 @@ fn is_question(task: &str) -> bool {
 /// Read the window. A browser makes the list of controls only after the first
 /// question, so an empty list gets more time. An empty tab gets it only after
 /// an address was opened: then the page is still on its way.
-fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaElement>, String> {
+fn first_read(
+    window: &mut dyn Window,
+    only_opened: bool,
+    stop: &AtomicBool,
+) -> Result<Vec<UiaElement>, String> {
     let mut last = Err("the window has almost no controls".to_string());
     let first = std::time::Instant::now();
     for _ in 0..FIRST_READS {
@@ -1538,7 +1574,7 @@ fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaEleme
             break;
         }
         let began = std::time::Instant::now();
-        let seen = read_window(window);
+        let seen = read_window(window, stop);
         if began.elapsed() > SLOW_READ {
             eprintln!(
                 "        the screen read took {} s",
@@ -1728,16 +1764,29 @@ async fn work(
     // The last folder that was in front, for a file that a program saves.
     let mut folder: Option<PathBuf> = None;
     let mut files_done: Vec<FileAct> = Vec::new();
+    // The checks for robots that the person did in this task.
+    let mut passed = window.hand_overs();
     for turn_number in 0..MAX_TURNS {
         if stop.load(Ordering::SeqCst) {
             return Outcome::Stopped("Stopped.".into());
         }
         let turn = std::time::Instant::now();
         add_words(window, steer, &mut task);
-        let controls = match first_read(window, so_far.only_opened) {
+        let controls = match first_read(window, so_far.only_opened, stop) {
             Ok(controls) => controls,
             Err(e) => return give_up(&so_far, &e),
         };
+        if window.hand_overs() != passed {
+            passed = window.hand_overs();
+            pressed.iter_mut().for_each(|p| p.is_before_check = true);
+            so_far.history.push(
+                "The person did the robot check. Go on with the next step. \
+                 Do not do an earlier step again."
+                    .into(),
+            );
+            before.clear();
+            only_repeats = false;
+        }
         let read = turn.elapsed();
         if draws_itself(&controls) && !so_far.is_changed {
             return give_up(&so_far, "this window draws its own content");
@@ -1777,6 +1826,7 @@ async fn work(
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();
+        window.show(CompanionState::Thinking, "Thinking");
         let Some(mut reply) = reply::ask(models, &prompt).await else {
             return give_up(&so_far, "the model gave no usable answer");
         };
@@ -1950,7 +2000,7 @@ async fn work(
                         Ok(false) => break,
                         Err(outcome) => return outcome,
                     }
-                    found = read_window(window).and_then(|list| {
+                    found = read_window(window, stop).and_then(|list| {
                         now = list;
                         chain::only_one(&now, name, window.is_cut())
                     });
@@ -1972,11 +2022,17 @@ async fn work(
                 let old = controls.iter().find(|c| c.id == number);
                 if left.take().is_some() {
                     window.pause();
-                    now = read_window(window).unwrap_or_default();
+                    now = match read_window(window, stop) {
+                        Err(e) if ends_work(&e) => return give_up(&so_far, &e),
+                        list => list.unwrap_or_default(),
+                    };
                     // Not there yet: the window is still busy, so wait for it.
                     if old.is_some_and(|c| again(c, &now).is_none()) {
                         window.settle();
-                        now = read_window(window).unwrap_or_default();
+                        now = match read_window(window, stop) {
+                            Err(e) if ends_work(&e) => return give_up(&so_far, &e),
+                            list => list.unwrap_or_default(),
+                        };
                     }
                 }
                 // An earlier line can move or replace the controls.
@@ -1995,8 +2051,11 @@ async fn work(
                 if let Some(step) = &left {
                     window.settle();
                     // A page that just opened can be a check: no key goes there.
-                    if step.is_page && matches!(read_window(window), Err(e) if e == HUMAN_CHECK) {
-                        return give_up(&so_far, HUMAN_CHECK);
+                    if step.is_page {
+                        match read_window(window, stop) {
+                            Err(e) if ends_work(&e) => return give_up(&so_far, &e),
+                            _ => {}
+                        }
                     }
                 }
                 None
@@ -2005,7 +2064,14 @@ async fn work(
             if stop.load(Ordering::SeqCst) {
                 return Outcome::Stopped("Stopped.".into());
             }
+            // This line was written before the person did the check.
+            if window.hand_overs() != passed {
+                not_done =
+                    Some("a robot check came: this line and the lines after it were not done");
+                break;
+            }
             if let (true, Some(control)) = (is_quiet(&action), &control) {
+                window.show(CompanionState::Working, &step_words(&action, Some(control)));
                 match changes.start(window, action, control.clone(), &task, stop) {
                     Ok(true) => continue,
                     Ok(false) => break,
@@ -2033,7 +2099,7 @@ async fn work(
                 // proof that the task is done. The model gets a turn for "again".
                 if why == AFTER_ERROR {
                     before.clear();
-                } else {
+                } else if why != BEFORE_CHECK {
                     repeats += 1;
                 }
                 eprintln!("        {action:?}{named}: {why}");
@@ -2042,6 +2108,10 @@ async fn work(
             }
             let step_began = std::time::Instant::now();
             let (old_title, old_window) = (window.title(), window.handle());
+            window.show(
+                CompanionState::Working,
+                &step_words(&action, control.as_ref()),
+            );
             let result = act(
                 window,
                 &action,
@@ -2062,6 +2132,7 @@ async fn work(
                     turn: turn_number,
                     window: old_window,
                     seen: seen.clone(),
+                    is_before_check: false,
                 });
             }
             let ms = step_began.elapsed().as_millis();
@@ -2101,7 +2172,7 @@ async fn work(
                     });
                     so_far.history.push(format!("{action:?}{named}: {said}"));
                 }
-                Err(e) if ends_work(&e) || e == STOPPED => return give_up(&so_far, &e),
+                Err(e) if ends_work(&e) => return give_up(&so_far, &e),
                 Err(e) => {
                     // A part of the items can be in the new folder.
                     so_far.is_changed |= matches!(action, Act::File(FileAct::Move(..)));
@@ -2145,7 +2216,7 @@ fn give_up(so_far: &SoFar, why: &str) -> Outcome {
     if why == HIDDEN {
         return Outcome::Stopped(format!("I stopped: {HIDDEN}."));
     }
-    if why == HUMAN_CHECK {
+    if why == CHECK_TIMED_OUT {
         return Outcome::Stopped(why.into());
     }
     if why == WINDOW_CHANGED {
@@ -2177,7 +2248,6 @@ mod real {
     use bluemoon_overlay::{ModalRequest, Overlay};
     use bluemoon_uia::engine::Look;
     use bluemoon_uia::{UiaAction, UiaEngine, Wanted};
-    use std::time::Instant;
 
     const CONFIRM_TIME: Duration = Duration::from_secs(30);
 
@@ -2218,6 +2288,8 @@ mod real {
         stepped_from: Option<Seen>,
         /// All words of the user in this task.
         words: String,
+        /// The checks for robots that the person did.
+        hand_overs: u32,
         is_cut: bool,
         /// The first read can be the one that began while the person spoke.
         is_first: bool,
@@ -2253,6 +2325,7 @@ mod real {
                 newest_text: None,
                 stepped_from: None,
                 words: String::new(),
+                hand_overs: 0,
                 is_cut: false,
                 is_first: true,
                 asks: true,
@@ -2579,6 +2652,40 @@ mod real {
 
         fn look_for(&mut self, words: &str) {
             self.words = format!("{} {words}", self.words);
+        }
+
+        fn show(&mut self, state: CompanionState, text: &str) {
+            if let Some(ov) = &self.overlay {
+                // The waiting text stays until the wait is over.
+                if state == CompanionState::Waiting {
+                    ov.set_waiting(Some(text));
+                } else {
+                    ov.set_pill(state, text);
+                }
+            }
+        }
+
+        fn hand_over(&mut self, is_waiting: bool) {
+            self.last_read.drop_it();
+            if is_waiting {
+                // From now on only the window of the task counts. A window that
+                // the person opens is no result of an earlier step.
+                (self.acted, self.opened, self.launched) = (None, None, None);
+                return;
+            }
+            self.hand_overs += 1;
+            if let Some(ov) = &self.overlay {
+                ov.set_waiting(None);
+            }
+        }
+
+        fn hand_overs(&self) -> u32 {
+            self.hand_overs
+        }
+
+        fn nap(&mut self, time: Duration) {
+            self.last_read.drop_it();
+            std::thread::sleep(time);
         }
 
         fn is_cut(&self) -> bool {
@@ -3155,15 +3262,20 @@ mod tests {
             "New tab and 3 more pages - Personal - Microsoft\u{200b} Edge",
         ] {
             let mut tab = Tab(title, 0, false);
-            assert_eq!(first_read(&mut tab, false).unwrap().len(), 4);
+            assert_eq!(
+                first_read(&mut tab, false, &AtomicBool::new(false))
+                    .unwrap()
+                    .len(),
+                4
+            );
             assert_eq!(tab.1, 1, "{title}");
             // An address was opened, so a page comes.
             let mut tab = Tab(title, 0, false);
-            assert!(first_read(&mut tab, true).is_ok());
+            assert!(first_read(&mut tab, true, &AtomicBool::new(false)).is_ok());
             assert_eq!(tab.1, FIRST_READS, "{title}");
         }
         let mut tab = Tab("New York - Google Chrome", 0, false);
-        assert!(first_read(&mut tab, false).is_ok());
+        assert!(first_read(&mut tab, false, &AtomicBool::new(false)).is_ok());
         assert_eq!(tab.1, FIRST_READS);
     }
 
@@ -3338,17 +3450,6 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Stopped("Stopped.".into()));
         assert!(ended.recv_timeout(Duration::from_millis(500)).is_ok());
-    }
-
-    #[test]
-    fn a_robot_check_is_left_to_the_person() {
-        let mut page = Form::new();
-        page.controls[3] = control(4, "CheckBox", "I'm not a robot", Some("off"));
-        let (outcome, prompts) = go(&mut page, &["press #4"]);
-        assert_eq!(outcome, Outcome::Stopped(HUMAN_CHECK.into()));
-        assert!(HUMAN_CHECK.ends_with("say your request again."));
-        assert!(prompts.is_empty(), "{prompts:?}");
-        assert!(page.pressed.is_empty());
     }
 
     #[test]

@@ -175,6 +175,17 @@ fn may_look(
     window_is_open()
 }
 
+/// How a task ended, for the island. A task that stopped on its own failed,
+/// and the text says why.
+fn end_state(status: &str, message: &str, by_user: bool) -> bluemoon_overlay::CompanionState {
+    use bluemoon_overlay::CompanionState;
+    match status {
+        "done" => CompanionState::Done,
+        _ if by_user || message == crate::guard::STOPPED => CompanionState::Paused,
+        _ => CompanionState::Error,
+    }
+}
+
 fn finish_task(
     tasks: &Mutex<HashMap<u64, TaskState>>,
     chat: &Mutex<Vec<serde_json::Value>>,
@@ -682,7 +693,9 @@ impl DesktopControl for LocalDesktop {
                 };
                 if !status.is_empty() {
                     if let Some(ov) = &overlay {
-                        ov.set_pill(bluemoon_overlay::CompanionState::Done, message.as_str());
+                        ov.set_waiting(None);
+                        let state = end_state(status, &message, by_user.is_some());
+                        ov.set_pill(state, message.as_str());
                     }
                     finish_task(&tasks, &chat, &events, id, status, message);
                     return;

@@ -192,7 +192,7 @@ pub(super) fn find_after(
     // A control with these words, and its twins, stay in a list that is cut.
     window.look_for(&name.name);
     window.pause();
-    let mut controls = first_read(window, left.is_page)?;
+    let mut controls = first_read(window, left.is_page, stop)?;
     let mut why = UNMOVED;
     for look in 0..NAME_LOOKS {
         if stop.load(Ordering::SeqCst) {
@@ -213,7 +213,7 @@ pub(super) fn find_after(
         }
         if look + 1 < NAME_LOOKS {
             window.wait_for_page();
-            controls = read_window(window)?;
+            controls = read_window(window, stop)?;
         }
     }
     Err(why.into())
@@ -251,7 +251,7 @@ pub(super) fn wait_for_proof(
 ) -> Result<bool, String> {
     for look in 0..PROOF_LOOKS {
         // Reading also checks that the window is still the one of the task.
-        let controls = read_window(window)?;
+        let controls = read_window(window, stop)?;
         if is_shown(proof, &window.title(), &controls, opened) {
             return Ok(true);
         }

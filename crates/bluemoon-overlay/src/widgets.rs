@@ -192,6 +192,8 @@ pub enum Glyph {
     Check,
     Bang,
     Square,
+    /// A question mark: the person must act.
+    Question,
 }
 
 /// One part of a glyph, in DIP from its center.
@@ -213,6 +215,7 @@ impl Glyph {
             CompanionState::Done => Glyph::Check,
             CompanionState::Error => Glyph::Bang,
             CompanionState::Paused => Glyph::Square,
+            CompanionState::Waiting => Glyph::Question,
         }
     }
 
@@ -247,6 +250,14 @@ impl Glyph {
             ],
             Glyph::Bang => &[Line(0.0, -5.0, 0.0, 1.5, 2.2), Dot(0.0, 4.2, 1.3)],
             Glyph::Square => &[Line(-3.5, 0.0, 3.5, 0.0, 7.0)],
+            Glyph::Question => &[
+                Line(-3.0, -2.8, -1.2, -4.8, 2.0),
+                Line(-1.2, -4.8, 1.8, -4.6, 2.0),
+                Line(1.8, -4.6, 3.0, -2.6, 2.0),
+                Line(3.0, -2.6, 0.0, 0.2, 2.0),
+                Line(0.0, 0.2, 0.0, 1.6, 2.0),
+                Dot(0.0, 4.6, 1.4),
+            ],
         }
     }
 }

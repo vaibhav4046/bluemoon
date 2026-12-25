@@ -37,9 +37,22 @@ fn stall_text(state: CompanionState, silent_ms: u64) -> Option<String> {
 }
 
 /// The island as it is on the screen now: it can peek, and a long silent step
-/// says so and says how to stop. Drawing, hit test and click all use this.
-fn on_screen(pill: &StatusPill, peek_until: u64, changed_at: u64, now: u64) -> StatusPill {
+/// says so and says how to stop. While the person must act, only that shows,
+/// whatever else the island was told. Drawing, hit test and click all use this.
+fn on_screen(
+    pill: &StatusPill,
+    waiting: Option<&str>,
+    peek_until: u64,
+    changed_at: u64,
+    now: u64,
+) -> StatusPill {
     let mut shown = pill.clone();
+    if let Some(text) = waiting {
+        shown.state = CompanionState::Waiting;
+        shown.detail = text.to_string();
+        shown.peek = true;
+        return shown;
+    }
     shown.peek = now < peek_until;
     if let Some(text) = stall_text(shown.state, now.saturating_sub(changed_at)) {
         shown.detail = text;
@@ -50,6 +63,12 @@ fn on_screen(pill: &StatusPill, peek_until: u64, changed_at: u64, now: u64) -> S
 
 /// How long new text stays open.
 const PEEK_MS: u64 = 2400;
+/// The reason of a failure takes longer to read.
+const ERROR_PEEK_MS: u64 = 6000;
+/// A spoken question stays open as long as its answer counts.
+const ANSWER_PEEK_MS: u64 = 15_000;
+/// What the island says while a question card is open.
+const ASKS_TEXT: &str = "Say yes or no.";
 
 struct Model {
     ink: Vec<InkItem>,
@@ -67,6 +86,33 @@ struct Model {
     peek_until: u64,
     /// When the state or the text last changed.
     changed_at: u64,
+    /// The person must act. The island says this until it is taken back.
+    waiting: Option<String>,
+}
+
+impl Model {
+    /// What the person must do now, if anything.
+    fn asks(&self) -> Option<&str> {
+        let question = self.modal.as_ref().map(|_| ASKS_TEXT);
+        self.waiting.as_deref().or(question)
+    }
+
+    /// The island as it is on the screen now.
+    fn island(&self, now: u64) -> Option<StatusPill> {
+        let pill = self.pill.as_ref()?;
+        Some(on_screen(
+            pill,
+            self.asks(),
+            self.peek_until,
+            self.changed_at,
+            now,
+        ))
+    }
+
+    /// The state of the moon.
+    fn moon(&self) -> Option<CompanionState> {
+        self.asks().map(|_| CompanionState::Waiting).or(self.orb)
+    }
 }
 
 struct PendingModal {
@@ -103,6 +149,7 @@ impl OverlayShared {
                 last_pos: None,
                 peek_until: 0,
                 changed_at: 0,
+                waiting: None,
             }),
             next_modal_id: AtomicU64::new(0),
             epoch: Instant::now(),
@@ -180,7 +227,12 @@ impl Overlay {
                 m.changed_at = self.shared.elapsed_ms();
             }
             if changed && !detail.trim().is_empty() {
-                m.peek_until = self.shared.elapsed_ms() + PEEK_MS;
+                let open = match state {
+                    CompanionState::Error => ERROR_PEEK_MS,
+                    CompanionState::Waiting => ANSWER_PEEK_MS,
+                    _ => PEEK_MS,
+                };
+                m.peek_until = self.shared.elapsed_ms() + open;
             }
             match &mut m.pill {
                 Some(p) => {
@@ -191,6 +243,25 @@ impl Overlay {
             }
         }
         self.shared.wake();
+    }
+
+    /// Ask the person to act, or take that back with `None`. Until then the
+    /// island stays open with this text, whatever else it is told.
+    pub fn set_waiting(&self, text: Option<&str>) {
+        {
+            let mut m = self.shared.model.lock();
+            m.waiting = text.map(str::to_string);
+            if text.is_some() && m.pill.is_none() {
+                m.pill = Some(StatusPill::new(CompanionState::Idle, ""));
+            }
+        }
+        self.shared.wake();
+    }
+
+    /// What the island shows now.
+    pub fn shown(&self) -> Option<StatusPill> {
+        let now = self.shared.elapsed_ms();
+        self.shared.model.lock().island(now)
     }
 
     /// Whether the status pill is currently expanded.
@@ -298,6 +369,9 @@ impl Overlay {
                 timeout,
                 place: win::placement(),
             });
+            if m.pill.is_none() {
+                m.pill = Some(StatusPill::new(CompanionState::Idle, ""));
+            }
         }
         self.shared.wake();
         let answer = match rx.recv_timeout(timeout) {
@@ -666,7 +740,7 @@ mod win {
         let state = SHARED.with(|s| {
             s.borrow()
                 .as_ref()
-                .and_then(|shared| shared.model.lock().orb)
+                .and_then(|shared| shared.model.lock().moon())
         });
         if let Some(state) = state {
             let now = now_ms();
@@ -730,13 +804,9 @@ mod win {
                     let now = shared.elapsed_ms();
                     let place = placement();
                     let (x, y) = place.island_local(x, y);
-                    if m.pill.as_ref().is_some_and(|p| {
-                        on_screen(p, m.peek_until, m.changed_at, now).hit(
-                            x,
-                            y,
-                            place.island_width(),
-                        )
-                    }) {
+                    if m.island(now)
+                        .is_some_and(|p| p.hit(x, y, place.island_width()))
+                    {
                         return HT_CLIENT;
                     }
                     HT_TRANSPARENT
@@ -785,10 +855,7 @@ mod win {
                         let place = placement();
                         let (x, y) = place.island_local(x, y);
                         let now = shared.elapsed_ms();
-                        let shown = m
-                            .pill
-                            .as_ref()
-                            .map(|p| on_screen(p, m.peek_until, m.changed_at, now));
+                        let shown = m.island(now);
                         if let (Some(shown), Some(pill)) = (shown, m.pill.as_mut()) {
                             pill.peek = peek;
                             if shown.hit(x, y, place.island_width()) {
@@ -1027,10 +1094,8 @@ mod win {
                     }
                     (
                         m.ink.clone(),
-                        m.orb,
-                        m.pill
-                            .as_ref()
-                            .map(|p| on_screen(p, m.peek_until, m.changed_at, now)),
+                        m.moon(),
+                        m.island(now),
                         m.modal
                             .as_ref()
                             .map(|p| (p.request.clone(), p.started, p.timeout, p.place)),
@@ -1299,6 +1364,7 @@ mod win {
     fn dot_color(state: CompanionState, v: f32, shadowed: bool) -> D2D1_COLOR_F {
         let (dark, mid, light) = match state {
             CompanionState::Error => (0xA8_3A_58, 0xFF_6B_87, 0xFF_E4_EA),
+            CompanionState::Waiting => (0x9A_62_00, 0xFF_C8_57, 0xFF_F3_D6),
             _ => (0x2F_62_BE, 0x6F_A8_FF, 0xF6_F9_FF),
         };
         let (from, to, t) = if v < 0.55 {
@@ -1333,7 +1399,10 @@ mod win {
             CompanionState::Paused => Some(0.35),
             CompanionState::Thinking => Some(1.0),
             CompanionState::Working => Some(1.45),
-            CompanionState::Listening | CompanionState::Done | CompanionState::Error => None,
+            CompanionState::Listening
+            | CompanionState::Done
+            | CompanionState::Error
+            | CompanionState::Waiting => None,
         }
     }
 
@@ -1415,8 +1484,14 @@ mod win {
         if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
             rt.FillRoundedRectangle(&round, &b);
         }
-        if let Some(b) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
-            rt.DrawRoundedRectangle(&round, &b, 1.0, None);
+        // While the person must act, the whole edge has that color.
+        let (edge, width) = if pill.state == CompanionState::Waiting {
+            (pill.state.color(), 2.0)
+        } else {
+            (BORDER_SUBTLE, 1.0)
+        };
+        if let Some(b) = brush(rt, color(edge, 1.0)) {
+            rt.DrawRoundedRectangle(&round, &b, width, None);
         }
         let stop = has_stop && pill.stoppable() && w >= PILL_W * 0.9;
         // Text appears when the island is wide enough to hold it.
@@ -1927,6 +2002,45 @@ mod tests {
                 lparam(x, y),
             );
         }
+    }
+
+    #[test]
+    fn the_island_waits_for_the_person_until_it_is_told_that_it_is_done() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        overlay.set_waiting(Some("Do the robot check. I will wait."));
+        // Heard words and steps must not hide what the person has to do.
+        overlay.set_pill(CompanionState::Listening, "what is that");
+        overlay.set_orb(CompanionState::Working);
+        let shown = overlay.shown().expect("island");
+        assert_eq!(shown.state, CompanionState::Waiting);
+        assert_eq!(shown.detail, "Do the robot check. I will wait.");
+        assert!(shown.is_open() && shown.stoppable());
+        overlay.set_waiting(None);
+        assert_eq!(overlay.shown().unwrap().state, CompanionState::Working);
+    }
+
+    #[test]
+    fn a_question_card_shows_as_waiting_until_it_is_answered() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        overlay.set_pill(CompanionState::Working, "Pressing Delete");
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| {
+                overlay.ask_modal(
+                    ModalRequest::new("delete", "cannot be undone"),
+                    Duration::from_secs(5),
+                )
+            });
+            while !overlay.modal_visible() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            assert_eq!(overlay.shown().unwrap().state, CompanionState::Waiting);
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(overlay.answer_modal(false));
+            asked.join().unwrap()
+        });
+        assert_eq!(overlay.shown().unwrap().state, CompanionState::Working);
     }
 
     #[test]

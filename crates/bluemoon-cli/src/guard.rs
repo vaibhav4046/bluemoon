@@ -40,11 +40,24 @@ fn is_asking() -> bool {
 /// Ask the user something while a task runs. The click on the answer is not a
 /// takeover. Esc two times still stops the task.
 pub fn while_asking<T>(ask: impl FnOnce() -> T) -> T {
+    let _turn = the_persons_turn();
+    ask()
+}
+
+/// The mouse and the keys are the person's until this is dropped, and for a
+/// moment after it. Only Esc two times, or a stop, ends the task.
+pub fn the_persons_turn() -> PersonsTurn {
     ASKING_UNTIL.store(u64::MAX, Ordering::SeqCst);
-    let answer = ask();
-    let until = now_ms() + AFTER_ANSWER.as_millis() as u64;
-    ASKING_UNTIL.store(until, Ordering::SeqCst);
-    answer
+    PersonsTurn
+}
+
+pub struct PersonsTurn;
+
+impl Drop for PersonsTurn {
+    fn drop(&mut self) {
+        let until = now_ms() + AFTER_ANSWER.as_millis() as u64;
+        ASKING_UNTIL.store(until, Ordering::SeqCst);
+    }
 }
 
 /// Run `work` until it ends, or until `is_over` is true. A model that is slow
@@ -94,10 +107,12 @@ impl Guard {
             };
             let monitor = UserMonitor::from_state(state);
             while !over.load(Ordering::SeqCst) {
-                if is_asking() {
+                let is_asking = is_asking();
+                if is_asking {
                     monitor.clear_takeover();
                 }
-                if let Some(text) = reason(monitor.signal(), stops_on_input) {
+                // A move can arrive just after the line above: it counts neither.
+                if let Some(text) = reason(monitor.signal(), stops_on_input && !is_asking) {
                     *said.lock() = Some(text);
                     stop.store(true, Ordering::SeqCst);
                     return;
@@ -274,5 +289,34 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(stop.load(Ordering::SeqCst));
         assert!(guard.why().is_some());
+    }
+
+    #[test]
+    fn in_the_persons_turn_only_esc_stops() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let turn = the_persons_turn();
+        let guard = Guard::watch(stop.clone(), true, 40);
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..20 {
+            shared_state(40).on_user_click();
+            shared_state(40).on_user_key();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!stop.load(Ordering::SeqCst), "{:?}", guard.why());
+        shared_state(40).on_escape(1);
+        shared_state(40).on_escape(2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(guard.why(), Some(STOPPED));
+        drop(guard);
+        drop(turn);
+
+        // After the turn, and its short end, a key is a takeover again.
+        std::thread::sleep(AFTER_ANSWER + Duration::from_millis(100));
+        let stop = Arc::new(AtomicBool::new(false));
+        let guard = Guard::watch(stop.clone(), true, 40);
+        std::thread::sleep(Duration::from_millis(300));
+        shared_state(40).on_user_key();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(stop.load(Ordering::SeqCst), "{:?}", guard.why());
     }
 }

@@ -1090,7 +1090,7 @@ pub fn listen(
                 // The only place that shows an error of a command.
                 Err(e) => {
                     eprintln!("{e}");
-                    session.say(&message(&e));
+                    session.fail(&message(&e));
                     memory.missed(&sentence);
                 }
             }

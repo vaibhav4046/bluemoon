@@ -16,6 +16,7 @@ pub const STATE_WORKING: &str = "#5AA2FF";
 pub const STATE_PAUSED: &str = "#A9B8DA";
 pub const STATE_DANGER: &str = "#FF6B87";
 pub const STATE_DONE: &str = "#CFE0FF";
+pub const STATE_WAITING: &str = "#FFC857";
 
 #[cfg(test)]
 mod tests {
@@ -43,6 +44,7 @@ mod tests {
             ("--state-paused", STATE_PAUSED),
             ("--state-danger", STATE_DANGER),
             ("--state-done", STATE_DONE),
+            ("--state-waiting", STATE_WAITING),
         ] {
             let theirs = dark
                 .lines()

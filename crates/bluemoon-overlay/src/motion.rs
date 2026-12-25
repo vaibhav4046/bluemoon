@@ -209,6 +209,12 @@ impl OrbAnimator {
                 frame.trail_radius = 6.0 + 11.0 * phase;
                 frame.trail_alpha = frame.trail_alpha.max(0.34 * (1.0 - phase));
             }
+            CompanionState::Waiting => {
+                // A wide, slow ring: it asks for the person until it ends.
+                let breath = 0.5 - 0.5 * (std::f32::consts::TAU * frac(now_ms, BREATH_MS)).cos();
+                frame.ring_radius = 5.0 + 9.0 * breath;
+                frame.ring_alpha = 0.90 - 0.45 * breath;
+            }
             CompanionState::Error => {
                 if elapsed < SHAKE_MS {
                     let q = elapsed as f32 / SHAKE_MS as f32;
@@ -241,7 +247,10 @@ impl OrbAnimator {
         }
         let elapsed = now_ms.saturating_sub(self.started_ms);
         match self.state {
-            CompanionState::Listening | CompanionState::Thinking | CompanionState::Working => true,
+            CompanionState::Listening
+            | CompanionState::Thinking
+            | CompanionState::Working
+            | CompanionState::Waiting => true,
             CompanionState::Error => elapsed < SHAKE_MS,
             CompanionState::Done => elapsed < DONE_BURST_MS,
             CompanionState::Idle | CompanionState::Paused => false,
@@ -422,6 +431,15 @@ mod tests {
     }
 
     #[test]
+    fn waiting_keeps_moving_unless_motion_is_off() {
+        let anim = OrbAnimator::new(CompanionState::Waiting, 0);
+        assert!(anim.needs_animation(3_600_000, true));
+        assert_ne!(anim.frame(0, true), anim.frame(BREATH_MS / 2, true));
+        assert!(!anim.needs_animation(0, false));
+        assert_eq!(anim.frame(0, false), anim.frame(BREATH_MS / 2, false));
+    }
+
+    #[test]
     fn every_state_settles_to_its_exact_token_color() {
         for state in [
             CompanionState::Idle,
@@ -431,6 +449,7 @@ mod tests {
             CompanionState::Paused,
             CompanionState::Error,
             CompanionState::Done,
+            CompanionState::Waiting,
         ] {
             let mut anim = OrbAnimator::new(CompanionState::Idle, 0);
             anim.set_state(state, 100);

@@ -536,7 +536,7 @@ impl Session {
         // "yes" answers the newest question only.
         #[cfg(windows)]
         self.ui.forget();
-        self.say(&format!("Say yes to start: {task}"));
+        self.say(&format!("{task}? Say yes to start."));
         self.offered_task = Some((task.to_string(), Instant::now()));
     }
 
@@ -587,9 +587,25 @@ impl Session {
 
     /// Show a short text in the island.
     pub fn say(&self, text: &str) {
+        // A question for a yes or a "confirm" waits for the person.
+        let asks = text.starts_with("Say confirm") || text.ends_with("Say yes to start.");
+        let state = if asks {
+            CompanionState::Waiting
+        } else {
+            CompanionState::Done
+        };
+        self.tell(state, text);
+    }
+
+    /// Say that something did not work, and why.
+    pub fn fail(&self, text: &str) {
+        self.tell(CompanionState::Error, text);
+    }
+
+    fn tell(&self, state: CompanionState, text: &str) {
         println!("        {text}");
         if let Some(ov) = &self.overlay {
-            ov.set_pill(CompanionState::Done, text);
+            ov.set_pill(state, text);
         }
     }
 
