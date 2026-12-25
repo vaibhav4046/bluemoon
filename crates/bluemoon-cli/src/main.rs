@@ -468,33 +468,26 @@ fn main() {
                     token: args.token,
                     overlay: !args.no_overlay,
                     voice: false,
+                    offer: None,
                 },
                 cfg,
             )
         }
         Cmd::Start(args) => {
             let mut cfg = load_config(config.as_deref());
-            // No settings yet: offer a model that is ready on this PC.
+            // No settings yet: offer a model that is ready on this PC. The
+            // question comes in the island, after the start.
             let settings = bluemoon_cli::memory::folder();
-            let is_new = config.is_none()
-                && settings
-                    .as_ref()
-                    .is_some_and(|d| !d.join("bluemoon.toml").exists());
-            if is_new {
-                let has_key = |p: &str| matches!(bluemoon_llm::key_for(&cfg, p), Ok(Some(_)));
-                let has_claude = bluemoon_llm::claude_code::find_claude().is_some();
-                if let Some(spec) = bluemoon_cli::start::suggest(&has_key, has_claude) {
-                    if bluemoon_cli::start::ask_to_use(spec) {
-                        cfg.model.planner = spec.to_string();
-                    }
-                    if let Some(Err(e)) = settings
-                        .as_ref()
-                        .map(|d| bluemoon_cli::start::save_choice(d, &cfg.model.planner))
-                    {
-                        eprintln!("cannot save the settings: {e}");
-                    }
-                }
-            }
+            let is_new =
+                config.is_none() && settings.is_some_and(|d| !d.join("bluemoon.toml").exists());
+            let has_key = |p: &str| matches!(bluemoon_llm::key_for(&cfg, p), Ok(Some(_)));
+            let offer = is_new
+                .then(|| {
+                    let has_claude = bluemoon_llm::claude_code::find_claude().is_some();
+                    bluemoon_cli::start::suggest(&has_key, has_claude)
+                })
+                .flatten()
+                .map(str::to_string);
             let provider = cfg.model.planner.split(':').next().unwrap_or("");
             let keyed = matches!(bluemoon_llm::key_for(&cfg, provider), Ok(Some(_)));
             // Ollama starts only when it is the choice: it needs much memory.
@@ -531,6 +524,7 @@ fn main() {
                     token: args.token,
                     overlay: !args.no_overlay,
                     voice: args.voice,
+                    offer,
                 },
                 cfg,
             )
@@ -756,21 +750,11 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
         None
     };
 
+    // A run from the terminal has no voice, so it asks in the terminal.
     let confirm: Box<dyn bluemoon_cli::brain::Confirmer> = if args.yes {
         Box::new(ScriptedYes)
     } else {
-        #[cfg(windows)]
-        {
-            if let Some(ov) = &overlay_handle {
-                Box::new(bluemoon_cli::brain::OverlayConfirmer(ov.clone()))
-            } else {
-                Box::new(TerminalConfirmer)
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            Box::new(TerminalConfirmer)
-        }
+        Box::new(TerminalConfirmer)
     };
 
     let trace_dir = bluemoon_core::trace::TraceStore::default_dir();

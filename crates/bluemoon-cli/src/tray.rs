@@ -17,6 +17,8 @@ pub struct TrayOptions {
     pub overlay: bool,
     /// Turn on hands-free voice at the start.
     pub voice: bool,
+    /// A hosted model that is ready on this PC, to ask about on a first start.
+    pub offer: Option<String>,
 }
 
 /// Build the compact Skydive Companion Popover URL from the dashboard root URL.
@@ -550,6 +552,27 @@ mod win {
         }
     }
 
+    /// Ask one time before a hosted model gets anything. An answer is saved, so
+    /// the next start does not ask. Silence is a no that is not saved.
+    fn offer_model(spec: &str, overlay: &Overlay, desktop: &LocalDesktop) {
+        let question = format!("Use {spec}? It gets your commands and screen.");
+        let wait = std::time::Duration::from_secs(60);
+        let Some(yes) = overlay.ask(&question, wait) else {
+            return;
+        };
+        if yes {
+            if let Err(e) = desktop.set_planner(spec) {
+                eprintln!("cannot use {spec}: {e}");
+                return;
+            }
+        }
+        let planner = desktop.current_planner().unwrap_or_default();
+        let folder = crate::memory::folder();
+        if let Some(Err(e)) = folder.map(|d| crate::start::save_choice(&d, &planner)) {
+            eprintln!("cannot save the settings: {e}");
+        }
+    }
+
     pub fn run_tray_win(opts: TrayOptions, cfg: BlueMoonConfig) -> i32 {
         let addr: std::net::SocketAddr = match opts.bind.parse() {
             Ok(a) => a,
@@ -626,6 +649,10 @@ mod win {
             if let Err(e) = desktop.clone().set_dictation("handsfree") {
                 eprintln!("voice: {e}");
             }
+        }
+        if let (Some(spec), Some(ov)) = (opts.offer, overlay.clone()) {
+            let desktop = desktop.clone();
+            std::thread::spawn(move || offer_model(&spec, &ov, desktop.as_ref()));
         }
         eprintln!("Blue Moon tray active: {}#token={token}", url);
         eprintln!("token for actions (auto-paired when launched from tray): {token}");

@@ -2245,7 +2245,7 @@ mod real {
     use super::*;
     use bluemoon_core::dsl::parse_command;
     use bluemoon_core::winlist;
-    use bluemoon_overlay::{ModalRequest, Overlay};
+    use bluemoon_overlay::Overlay;
     use bluemoon_uia::engine::Look;
     use bluemoon_uia::{UiaAction, UiaEngine, Wanted};
 
@@ -2372,6 +2372,12 @@ mod real {
                 self.opened = None;
             }
             Ok(now)
+        }
+
+        /// The window in front, and the control with the focus.
+        fn place(&mut self) -> (Option<isize>, Option<(String, String)>) {
+            let front = winlist::foreground().map(|w| w.hwnd);
+            (front, self.focused())
         }
 
         /// Note a step that can open another window.
@@ -2606,10 +2612,14 @@ mod real {
                 eprintln!("        not asked: {what}");
                 return true;
             }
-            self.overlay.as_ref().is_some_and(|ov| {
-                let question = ModalRequest::new(what, "Say yes or no.");
-                crate::guard::while_asking(|| ov.ask_modal(question, CONFIRM_TIME))
-            })
+            let Some(ov) = self.overlay.clone() else {
+                return false;
+            };
+            // Nothing covers the screen during a question, so the person can
+            // click on. Then the yes is about another place.
+            let before = self.place();
+            let yes = crate::guard::while_asking(|| ov.ask(what, CONFIRM_TIME)) == Some(true);
+            yes && self.place() == before
         }
 
         fn pause(&mut self) {

@@ -160,14 +160,10 @@ fn may_look(
         return window_is_open();
     };
     let is_agreed = crate::consent::is_given(cfg, |who| {
-        let question = bluemoon_overlay::ModalRequest::new(
-            format!("Share this screen with {who}?"),
-            "A task sends the text of the window, and sometimes its picture. I ask one time. Say yes or no.",
-        );
+        let question = format!("Share this screen with {who}? Text, sometimes a picture.");
         // The hand still moves after the answer. That is no takeover.
-        crate::guard::while_asking(|| {
-            overlay.ask_modal(question, std::time::Duration::from_secs(45))
-        })
+        let wait = std::time::Duration::from_secs(45);
+        crate::guard::while_asking(|| overlay.ask(&question, wait)) == Some(true)
     });
     if !is_agreed {
         return Err("You did not agree, so I sent nothing.".into());

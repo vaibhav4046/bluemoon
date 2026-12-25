@@ -4,8 +4,9 @@
 //! - Ex style `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
 //!   WS_EX_NOACTIVATE` plus a black color key: transparent pixels and every
 //!   non-widget pixel pass clicks through (`WM_NCHITTEST` returns
-//!   `HTTRANSPARENT`), so only the status pill and the safety modal are
-//!   interactive.
+//!   `HTTRANSPARENT`), so only the status pill is interactive. There is no
+//!   dialog and no card: a question is one line in the pill, and it takes no
+//!   mouse input.
 //! - `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: Blue Moon's own
 //!   drawings can never appear in its own screenshots (no feedback loop).
 //! - The companion orb animates with `OrbAnimator` driven by a 16 ms timer
@@ -16,7 +17,7 @@
 
 use crate::flight::{ClickRipple, Flight, FlightPose, SpeechBubble};
 use crate::ink::{CompanionState, InkItem};
-use crate::widgets::{ModalRequest, Placement, StatusPill};
+use crate::widgets::{Placement, StatusPill};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -67,14 +68,32 @@ const PEEK_MS: u64 = 2400;
 const ERROR_PEEK_MS: u64 = 6000;
 /// A spoken question stays open as long as its answer counts.
 const ANSWER_PEEK_MS: u64 = 15_000;
-/// What the island says while a question card is open.
-const ASKS_TEXT: &str = "Say yes or no.";
+
+/// One short line: the question, and how to answer it.
+pub fn question_line(what: &str) -> String {
+    const MOST: usize = 72;
+    const END: usize = 28;
+    let words = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line: Vec<char> = words.chars().collect();
+    // The start says what is done, the end says to what, or why.
+    if line.len() > MOST {
+        let end = line.split_off(line.len() - END);
+        line.truncate(MOST - END - 1);
+        line.push('\u{2026}');
+        line.extend(end);
+    }
+    let mut line: String = line.into_iter().collect();
+    if !line.ends_with(['?', '.', '!']) {
+        line.push('?');
+    }
+    format!("{line} Say yes or no.")
+}
 
 struct Model {
     ink: Vec<InkItem>,
     orb: Option<CompanionState>,
     pill: Option<StatusPill>,
-    modal: Option<PendingModal>,
+    question: Option<PendingQuestion>,
     flight: Option<Flight>,
     ripple: Option<ClickRipple>,
     bubble: Option<SpeechBubble>,
@@ -93,8 +112,8 @@ struct Model {
 impl Model {
     /// What the person must do now, if anything.
     fn asks(&self) -> Option<&str> {
-        let question = self.modal.as_ref().map(|_| ASKS_TEXT);
-        self.waiting.as_deref().or(question)
+        let question = self.question.as_ref().map(|q| q.line.as_str());
+        question.or(self.waiting.as_deref())
     }
 
     /// The island as it is on the screen now.
@@ -115,20 +134,18 @@ impl Model {
     }
 }
 
-struct PendingModal {
+struct PendingQuestion {
     id: u64,
-    request: ModalRequest,
+    /// The one line that the island shows.
+    line: String,
     reply: Sender<bool>,
     started: Instant,
-    timeout: Duration,
-    /// The card stays on the monitor where the question started.
-    place: Placement,
 }
 
 struct OverlayShared {
     hwnd: AtomicIsize,
     model: Mutex<Model>,
-    next_modal_id: AtomicU64,
+    next_question_id: AtomicU64,
     epoch: Instant,
 }
 
@@ -140,7 +157,7 @@ impl OverlayShared {
                 ink: Vec::new(),
                 orb: None,
                 pill: None,
-                modal: None,
+                question: None,
                 flight: None,
                 ripple: None,
                 bubble: None,
@@ -151,7 +168,7 @@ impl OverlayShared {
                 changed_at: 0,
                 waiting: None,
             }),
-            next_modal_id: AtomicU64::new(0),
+            next_question_id: AtomicU64::new(0),
             epoch: Instant::now(),
         }
     }
@@ -353,60 +370,74 @@ impl Overlay {
         self.shared.wake();
     }
 
-    /// Show the safety confirmation modal and wait for a click, up to
-    /// `timeout`. Returns `true` only for an explicit Confirm click; Cancel,
-    /// timeout and overlay shutdown all answer `false` (fail closed).
-    pub fn ask_modal(&self, request: ModalRequest, timeout: Duration) -> bool {
+    /// Ask one yes or no question, as a line in the island. There is no window,
+    /// card or button, and the island takes no mouse input meanwhile. The
+    /// answer comes from [`Self::answer`], a spoken word. `Some(false)` is a
+    /// "no" or Esc. `None` is silence or a stop, which also mean no.
+    pub fn ask(&self, what: &str, timeout: Duration) -> Option<bool> {
         let (tx, rx): (Sender<bool>, Receiver<bool>) = mpsc::channel();
-        let id = self.shared.next_modal_id.fetch_add(1, Ordering::SeqCst) + 1;
-        {
+        let id = self.shared.next_question_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let (stop, was_stopped) = {
             let mut m = self.shared.model.lock();
-            m.modal = Some(PendingModal {
+            m.question = Some(PendingQuestion {
                 id,
-                request,
+                line: question_line(what),
                 reply: tx,
                 started: Instant::now(),
-                timeout,
-                place: win::placement(),
             });
             if m.pill.is_none() {
                 m.pill = Some(StatusPill::new(CompanionState::Idle, ""));
             }
-        }
+            let stop = m.stop_flag.clone();
+            // The flag of an earlier task can still be set.
+            let was = stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+            (stop, was)
+        };
         self.shared.wake();
-        let answer = match rx.recv_timeout(timeout) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => false,
+        let began = Instant::now();
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(answer) => break Some(answer),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if win::is_esc_down() {
+                break Some(false);
+            }
+            let is_stopped = stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+            if is_stopped && !was_stopped || began.elapsed() >= timeout {
+                break None;
+            }
         };
         {
             let mut m = self.shared.model.lock();
-            if m.modal.as_ref().is_some_and(|p| p.id == id) {
-                m.modal = None;
+            if m.question.as_ref().is_some_and(|q| q.id == id) {
+                m.question = None;
             }
         }
         self.shared.wake();
         answer
     }
 
-    /// Answer the open question without the mouse. False when no question is
-    /// open, or when it is so new that the words cannot be about it.
-    pub fn answer_modal(&self, answer: bool) -> bool {
+    /// Answer the open question. False when no question is open, or when it is
+    /// so new that the words cannot be about it.
+    pub fn answer(&self, yes: bool) -> bool {
         const READING_TIME: Duration = Duration::from_millis(600);
         let pending = {
             let mut model = self.shared.model.lock();
-            let is_read = |p: &PendingModal| p.started.elapsed() >= READING_TIME;
-            if !model.modal.as_ref().is_some_and(is_read) {
+            let is_read = |q: &PendingQuestion| q.started.elapsed() >= READING_TIME;
+            if !model.question.as_ref().is_some_and(is_read) {
                 return false;
             }
-            model.modal.take()
+            model.question.take()
         };
         self.shared.wake();
-        pending.is_some_and(|p| p.reply.send(answer).is_ok())
+        pending.is_some_and(|q| q.reply.send(yes).is_ok())
     }
 
-    /// Whether a safety confirmation modal is on screen right now.
-    pub fn modal_visible(&self) -> bool {
-        self.shared.model.lock().modal.is_some()
+    /// Whether a question waits for its answer.
+    pub fn is_asking(&self) -> bool {
+        self.shared.model.lock().question.is_some()
     }
 
     /// Close the window and join its thread.
@@ -444,17 +475,16 @@ mod win {
     use super::*;
     use crate::motion::{OrbAnimator, OrbFrame, Rgb};
     use crate::tokens::{
-        ACCENT_INK, ACCENT_PRIMARY, BG_ELEVATED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
-        TEXT_PRIMARY, TEXT_SECONDARY,
+        ACCENT_PRIMARY, BG_ELEVATED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, TEXT_PRIMARY,
+        TEXT_SECONDARY,
     };
     use crate::widgets::{
-        fit_tail, orb_center, stop_hit, Glyph, Mark, ModalHit, ModalLayout, Spring, StatusPill,
-        CONFIRM_DELAY_MS, PILL_H, PILL_OPEN_H, PILL_OPEN_W, PILL_TOP, PILL_W, REST_H, REST_W,
+        fit_tail, orb_center, stop_hit, Glyph, Mark, Spring, StatusPill, PILL_H, PILL_OPEN_H,
+        PILL_OPEN_W, PILL_TOP, PILL_W, REST_H, REST_W,
     };
     use parking_lot::Mutex as PlMutex;
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
-    use std::time::Instant;
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Foundation::Numerics::Matrix3x2;
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -477,9 +507,9 @@ mod win {
     use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, UpdateWindow, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageExtraInfo, GetMessageW,
-        KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
-        SetTimer, SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, LoadCursorW,
+        PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
+        SetWindowDisplayAffinity, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
         CW_USEDEFAULT, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
         WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -487,6 +517,13 @@ mod win {
 
     const ORB_RADIUS: f32 = 9.0;
     const TIMER_ANIM: usize = 1;
+
+    /// Esc, read without the focus: the island never takes it.
+    pub(super) fn is_esc_down() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        // SAFETY: reads the state of one key.
+        unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 }
+    }
 
     /// The monitor of the pointer, else the primary monitor. The window covers
     /// all monitors, so its own center can be between two screens.
@@ -539,7 +576,6 @@ mod win {
         /// The text of the island: one line.
         line: Option<IDWriteTextFormat>,
         dwrite: Option<IDWriteFactory>,
-        title: Option<IDWriteTextFormat>,
         center: Option<IDWriteTextFormat>,
         caption: Option<IDWriteTextFormat>,
     }
@@ -666,7 +702,6 @@ mod win {
                 .ok()
             };
             let format = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
-            let title = make_format(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let center = make_format(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let caption = make_format(26.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let line = make_format(15.0, DWRITE_FONT_WEIGHT_NORMAL);
@@ -688,7 +723,6 @@ mod win {
                     format,
                     line,
                     dwrite,
-                    title,
                     center,
                     caption,
                 });
@@ -709,7 +743,7 @@ mod win {
 
             // Unblock any thread waiting on a modal answer (fail closed).
             if let Some(shared) = SHARED.with(|s| s.borrow().clone()) {
-                shared.model.lock().modal = None;
+                shared.model.lock().question = None;
             }
             STATE.with(|s| *s.borrow_mut() = None);
         }
@@ -796,10 +830,9 @@ mod win {
                         return HT_TRANSPARENT;
                     };
                     let m = shared.model.lock();
-                    // While a safety modal is up the overlay swallows every
-                    // click so the desktop behind it cannot be triggered.
-                    if m.modal.is_some() {
-                        return HT_CLIENT;
+                    // A question takes no click: what is below stays usable.
+                    if m.question.is_some() {
+                        return HT_TRANSPARENT;
                     }
                     let now = shared.elapsed_ms();
                     let place = placement();
@@ -816,7 +849,6 @@ mod win {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
             WM_LBUTTONUP => {
                 let (x, y) = lparam_xy(lparam);
-                let mut reply: Option<(Sender<bool>, bool)> = None;
                 let mut changed = false;
                 SHARED.with(|s| {
                     let shared = s.borrow();
@@ -824,31 +856,7 @@ mod win {
                         return;
                     };
                     let mut m = shared.model.lock();
-                    if let Some(place) = m.modal.as_ref().map(|p| p.place) {
-                        match place.modal_hit(x, y) {
-                            // Blue Moon's own clicks carry a tag: the agent
-                            // cannot answer the question that stops the agent.
-                            ModalHit::Confirm
-                                if GetMessageExtraInfo().0 as usize != bluemoon_core::OUR_TAG
-                                    && m.modal.as_ref().is_some_and(|p| {
-                                        p.started.elapsed().as_millis()
-                                            >= u128::from(CONFIRM_DELAY_MS)
-                                    }) =>
-                            {
-                                if let Some(p) = m.modal.take() {
-                                    reply = Some((p.reply, true));
-                                }
-                                changed = true;
-                            }
-                            ModalHit::Cancel => {
-                                if let Some(p) = m.modal.take() {
-                                    reply = Some((p.reply, false));
-                                }
-                                changed = true;
-                            }
-                            ModalHit::Confirm | ModalHit::Inside | ModalHit::Outside => {}
-                        }
-                    } else if m.pill.is_some() {
+                    if m.question.is_none() && m.pill.is_some() {
                         let stop_flag = m.stop_flag.clone();
                         let mut stopped = false;
                         let peek = shared.elapsed_ms() < m.peek_until;
@@ -878,9 +886,6 @@ mod win {
                         }
                     }
                 });
-                if let Some((tx, answer)) = reply {
-                    let _ = tx.send(answer);
-                }
                 if changed {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1059,7 +1064,7 @@ mod win {
             };
             let now = now_ms();
             let animate = animations_enabled();
-            let (ink, orb, pill, modal, flight, ripple, bubble, has_stop, caption) =
+            let (ink, orb, pill, asks, flight, ripple, bubble, has_stop, caption) =
                 SHARED.with(|sh| {
                     let shared = sh.borrow();
                     let Some(shared) = shared.as_ref() else {
@@ -1067,7 +1072,7 @@ mod win {
                             Vec::new(),
                             None,
                             None,
-                            None,
+                            false,
                             None,
                             None,
                             None,
@@ -1096,13 +1101,11 @@ mod win {
                         m.ink.clone(),
                         m.moon(),
                         m.island(now),
-                        m.modal
-                            .as_ref()
-                            .map(|p| (p.request.clone(), p.started, p.timeout, p.place)),
+                        m.question.is_some(),
                         m.flight,
                         m.ripple,
                         m.bubble.clone(),
-                        m.stop_flag.is_some(),
+                        m.stop_flag.is_some() && m.question.is_none(),
                         m.caption.clone(),
                     )
                 });
@@ -1226,11 +1229,6 @@ mod win {
                     }
                     set_transform(&rt, 1.0, 0.0, 0.0);
                 }
-                if let Some((req, started, timeout, at)) = &modal {
-                    set_transform(&rt, at.scale, at.left(), at.top);
-                    draw_modal(&rt, state, req, *started, *timeout, at.modal());
-                    set_transform(&rt, 1.0, 0.0, 0.0);
-                }
                 let _ = rt.EndDraw(None, None);
             }
             let moving =
@@ -1238,7 +1236,7 @@ mod win {
             let breathing = (orb.is_some()
                 && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
                 || bubble.is_some()
-                || modal.is_some()
+                || asks
                 || pill.as_ref().is_some_and(|p| p.peek);
             let interval = match (moving, breathing) {
                 (true, _) => Some(MOVE_INTERVAL_MS),
@@ -1573,191 +1571,6 @@ mod win {
         }
     }
 
-    unsafe fn draw_modal(
-        rt: &ID2D1RenderTarget,
-        state: &RenderState,
-        req: &ModalRequest,
-        started: Instant,
-        timeout: Duration,
-        layout: ModalLayout,
-    ) {
-        let card = layout.card;
-        let (x, y, w, h) = (
-            card.x as f32,
-            card.y as f32,
-            card.width as f32,
-            card.height as f32,
-        );
-        let round = D2D1_ROUNDED_RECT {
-            rect: D2D1_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: 14.0,
-            radiusY: 14.0,
-        };
-        if let Some(b) = brush(rt, color(BG_SURFACE, 1.0)) {
-            rt.FillRoundedRectangle(&round, &b);
-        }
-        if let Some(b) = brush(rt, color(ACCENT_PRIMARY, 1.0)) {
-            rt.DrawRoundedRectangle(&round, &b, 1.5, None);
-        }
-        let pad = 20.0f32;
-        // Circular countdown ring on top-right of the modal header.
-        let total_s = timeout.as_secs_f32().max(0.1);
-        let rem_s = timeout
-            .saturating_sub(started.elapsed())
-            .as_secs_f32()
-            .max(0.0);
-        let frac = (rem_s / total_s).clamp(0.0, 1.0);
-        let secs_ceil = rem_s.ceil() as u64;
-        let ring_cx = x + w - pad - 14.0;
-        let ring_cy = y + 28.0;
-        let ring_r = 12.0;
-        if let Some(track) = brush(rt, color(BORDER_SUBTLE, 1.0)) {
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D1_POINT_2F {
-                        x: ring_cx,
-                        y: ring_cy,
-                    },
-                    radiusX: ring_r,
-                    radiusY: ring_r,
-                },
-                &track,
-                2.4,
-                None,
-            );
-        }
-        if frac > 0.01 {
-            if let Some(arc_b) = brush(rt, color(ACCENT_PRIMARY, 1.0)) {
-                let segs = 24;
-                let max_i = ((segs as f32) * frac).ceil() as usize;
-                let start_a = -std::f32::consts::FRAC_PI_2;
-                let mut prev: Option<D2D1_POINT_2F> = None;
-                for i in 0..=max_i.min(segs) {
-                    let a = start_a + std::f32::consts::TAU * (i as f32 / segs as f32);
-                    let pt = D2D1_POINT_2F {
-                        x: ring_cx + ring_r * a.cos(),
-                        y: ring_cy + ring_r * a.sin(),
-                    };
-                    if let Some(p0) = prev {
-                        rt.DrawLine(p0, pt, &arc_b, 2.4, None);
-                    }
-                    prev = Some(pt);
-                }
-            }
-        }
-        if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
-            draw_text(
-                rt,
-                state.center.as_ref(),
-                &secs_ceil.to_string(),
-                ring_cx - 12.0,
-                ring_cy - 12.0,
-                ring_cx + 12.0,
-                ring_cy + 12.0,
-                &b,
-            );
-            draw_text(
-                rt,
-                state.title.as_ref(),
-                &req.title,
-                x + pad,
-                y + 16.0,
-                x + w - pad - 36.0,
-                y + 40.0,
-                &b,
-            );
-        }
-        if let Some(b) = brush(rt, color(TEXT_PRIMARY, 1.0)) {
-            draw_text(
-                rt,
-                state.format.as_ref(),
-                &req.command,
-                x + pad,
-                y + 46.0,
-                x + w - pad,
-                y + 100.0,
-                &b,
-            );
-        }
-        if let Some(b) = brush(rt, color(TEXT_SECONDARY, 1.0)) {
-            draw_text(
-                rt,
-                state.format.as_ref(),
-                &req.reason,
-                x + pad,
-                y + 102.0,
-                x + w - pad,
-                y + 172.0,
-                &b,
-            );
-        }
-        draw_button(
-            rt,
-            state,
-            &layout.cancel,
-            &req.cancel_label,
-            BORDER_SUBTLE,
-            BORDER_STRONG,
-            TEXT_PRIMARY,
-        );
-        draw_button(
-            rt,
-            state,
-            &layout.confirm,
-            &req.confirm_label,
-            ACCENT_PRIMARY,
-            ACCENT_PRIMARY,
-            ACCENT_INK,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_button(
-        rt: &ID2D1RenderTarget,
-        state: &RenderState,
-        rect: &bluemoon_core::types::Rect,
-        label: &str,
-        fill: &str,
-        border: &str,
-        text_color: &str,
-    ) {
-        let (x, y) = (rect.x as f32, rect.y as f32);
-        let (w, h) = (rect.width as f32, rect.height as f32);
-        let round = D2D1_ROUNDED_RECT {
-            rect: D2D1_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: 8.0,
-            radiusY: 8.0,
-        };
-        if let Some(b) = brush(rt, color(fill, 1.0)) {
-            rt.FillRoundedRectangle(&round, &b);
-        }
-        if let Some(b) = brush(rt, color(border, 1.0)) {
-            rt.DrawRoundedRectangle(&round, &b, 1.0, None);
-        }
-        if let Some(b) = brush(rt, color(text_color, 1.0)) {
-            draw_text(
-                rt,
-                state.center.as_ref(),
-                label,
-                x + 4.0,
-                y,
-                x + w - 4.0,
-                y + h,
-                &b,
-            );
-        }
-    }
-
     unsafe fn draw_item(rt: &ID2D1RenderTarget, state: &RenderState, item: &InkItem) {
         let stroke = 3.0f32;
         match item {
@@ -1974,7 +1787,7 @@ use win::window_thread;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::widgets::{center_of, orb_center, ModalRequest};
+    use crate::widgets::center_of;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
@@ -2020,27 +1833,144 @@ mod tests {
         assert_eq!(overlay.shown().unwrap().state, CompanionState::Working);
     }
 
+    /// The top-level windows of this process that can be seen.
+    fn windows_on_screen() -> usize {
+        use windows::Win32::Foundation::BOOL;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        unsafe extern "system" fn count(hwnd: HWND, found: LPARAM) -> BOOL {
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == std::process::id() && IsWindowVisible(hwnd).as_bool() {
+                *(found.0 as *mut usize) += 1;
+            }
+            BOOL(1)
+        }
+        let mut found = 0usize;
+        // SAFETY: the counter outlives the call.
+        unsafe {
+            let _ = EnumWindows(Some(count), LPARAM(std::ptr::addr_of_mut!(found) as isize));
+        }
+        found
+    }
+
+    /// What the overlay answers to "is the mouse on you?" at a screen point.
+    fn hit_test(overlay: &super::Overlay, x: f32, y: f32) -> isize {
+        let raw = overlay.shared.hwnd.load(Ordering::SeqCst);
+        // SAFETY: a question to our own window.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                HWND(raw as *mut core::ffi::c_void),
+                windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST,
+                WPARAM(0),
+                lparam(x, y),
+            )
+            .0
+        }
+    }
+
     #[test]
-    fn a_question_card_shows_as_waiting_until_it_is_answered() {
+    fn a_question_is_one_line_in_the_island_with_no_window_and_no_mouse() {
         let _guard = lock();
         let overlay = super::Overlay::start().expect("overlay window");
-        overlay.set_pill(CompanionState::Working, "Pressing Delete");
-        std::thread::scope(|scope| {
-            let asked = scope.spawn(|| {
-                overlay.ask_modal(
-                    ModalRequest::new("delete", "cannot be undone"),
-                    Duration::from_secs(5),
-                )
-            });
-            while !overlay.modal_visible() {
+        overlay.set_stop_flag(Default::default());
+        overlay.set_pill(CompanionState::Working, "Pressing Send");
+        let before = windows_on_screen();
+        let answer = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| overlay.ask("Press \"Send\"?", Duration::from_secs(5)));
+            while !overlay.is_asking() {
                 std::thread::sleep(Duration::from_millis(15));
             }
-            assert_eq!(overlay.shown().unwrap().state, CompanionState::Waiting);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(windows_on_screen(), before, "a window was made");
+            let shown = overlay.shown().unwrap();
+            assert_eq!(shown.state, CompanionState::Waiting);
+            assert_eq!(shown.detail, "Press \"Send\"? Say yes or no.");
+            // Not on the island, and not in the middle of the screen.
+            let place = win::placement();
+            let (x, y) = center_of(&shown.rect(place.island_width()));
+            let origin = bluemoon_core::coord::VirtualDesktop::current().origin;
+            let (x, y) = place.island_window(x, y);
+            let island = (x + origin.x as f32, y + origin.y as f32);
+            for (x, y) in [island, (400.0, 400.0)] {
+                assert_eq!(hit_test(&overlay, x, y), -1, "takes the mouse at {x} {y}");
+            }
+            assert!(!overlay.answer(true), "too new to be about the question");
             std::thread::sleep(Duration::from_millis(700));
-            assert!(overlay.answer_modal(false));
+            assert!(overlay.answer(true));
             asked.join().unwrap()
         });
+        assert_eq!(answer, Some(true));
+        assert!(!overlay.is_asking());
         assert_eq!(overlay.shown().unwrap().state, CompanionState::Working);
+    }
+
+    #[test]
+    fn silence_and_a_stop_mean_no() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        assert_eq!(overlay.ask("Delete it?", Duration::from_millis(60)), None);
+        assert!(!overlay.is_asking() && !overlay.answer(true));
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        overlay.set_stop_flag(stop.clone());
+        let began = Instant::now();
+        let answer = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| overlay.ask("Delete it?", Duration::from_secs(20)));
+            while !overlay.is_asking() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            stop.store(true, Ordering::SeqCst);
+            asked.join().unwrap()
+        });
+        assert_eq!(answer, None);
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_long_question_stays_one_short_line() {
+        use super::question_line;
+        assert_eq!(question_line("Send this?"), "Send this? Say yes or no.");
+        let long = format!("Press \"{}\"? this sends a message", "word ".repeat(40));
+        let line = question_line(&long);
+        assert!(line.chars().count() <= 88, "{line}");
+        assert!(line.starts_with("Press \"word"), "{line}");
+        assert!(
+            line.ends_with("this sends a message? Say yes or no."),
+            "{line}"
+        );
+        assert!(!question_line("Delete\nit").contains('\n'));
+    }
+
+    /// No source file of the program may open a dialog.
+    #[test]
+    fn no_source_file_can_open_a_message_box() {
+        fn walk(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        walk(&crates, &mut files);
+        assert!(files.len() > 50);
+        // Split, so that this file does not match itself.
+        let calls = [
+            concat!("MessageBox", "W"),
+            concat!("TaskDialog", "Indirect"),
+        ];
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            for call in calls {
+                assert!(!text.contains(call), "{} has {call}", file.display());
+            }
+        }
     }
 
     #[test]
@@ -2090,94 +2020,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!overlay.pill_expanded(), "clicking again collapses it");
-    }
-
-    #[test]
-    fn modal_confirm_and_cancel_clicks_are_honoured() {
-        let _guard = lock();
-        let overlay = super::Overlay::start().expect("overlay window");
-        let place = win::placement();
-
-        // Confirm click.
-        let answer = std::thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                overlay.ask_modal(
-                    ModalRequest::new("format disk", "irreversible"),
-                    Duration::from_secs(5),
-                )
-            });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !overlay.modal_visible() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            assert!(overlay.modal_visible(), "modal becomes visible");
-            std::thread::sleep(Duration::from_millis(60));
-            let (cx, cy) = center_of(&place.modal().confirm);
-            let (cx, cy) = place.modal_window(cx, cy);
-            // A click at once was meant for what was below the card.
-            post_click(&overlay, cx, cy);
-            std::thread::sleep(Duration::from_millis(100));
-            assert!(overlay.modal_visible(), "an early click does not confirm");
-            std::thread::sleep(Duration::from_millis(600));
-            post_click(&overlay, cx, cy);
-            handle.join().unwrap()
-        });
-        assert!(answer, "explicit Confirm click answers true");
-        assert!(!overlay.modal_visible(), "modal closes after answering");
-
-        // Cancel click.
-        let answer = std::thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                overlay.ask_modal(
-                    ModalRequest::new("delete folder", "cannot be undone"),
-                    Duration::from_secs(5),
-                )
-            });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !overlay.modal_visible() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            std::thread::sleep(Duration::from_millis(60));
-            let (cx, cy) = center_of(&place.modal().cancel);
-            let (cx, cy) = place.modal_window(cx, cy);
-            post_click(&overlay, cx, cy);
-            handle.join().unwrap()
-        });
-        assert!(!answer, "Cancel click answers false");
-        assert!(!overlay.modal_visible());
-    }
-
-    #[test]
-    fn modal_times_out_fail_closed_and_ignores_clicks_inside_the_card() {
-        let _guard = lock();
-        let overlay = super::Overlay::start().expect("overlay window");
-        let w = bluemoon_core::coord::VirtualDesktop::current().width as f32;
-        let place = win::placement();
-        let card = place.modal().card;
-        let inside = place.modal_window(card.x as f32 + 30.0, card.y as f32 + 30.0);
-        let answer = std::thread::scope(|scope| {
-            let handle = scope.spawn(|| {
-                overlay.ask_modal(
-                    ModalRequest::new("rm -rf build", "recursive delete"),
-                    Duration::from_millis(350),
-                )
-            });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !overlay.modal_visible() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            std::thread::sleep(Duration::from_millis(40));
-            post_click(&overlay, inside.0, inside.1);
-            handle.join().unwrap()
-        });
-        assert!(!answer, "timeout defaults to no");
-        assert!(!overlay.modal_visible(), "timed-out modal is cleared");
-
-        // Orb geometry and animation smoke check on the live window.
-        overlay.set_orb(CompanionState::Thinking);
-        let (ox, oy) = orb_center(w);
-        assert!(ox > 0.0 && oy > 0.0);
-        std::thread::sleep(Duration::from_millis(80));
-        drop(overlay);
     }
 }

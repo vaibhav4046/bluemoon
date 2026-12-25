@@ -215,17 +215,11 @@ fn offer_louder_mic(overlay: &Overlay) {
     let now = if volume.muted {
         "Your microphone is muted.".to_string()
     } else {
-        format!("Your microphone volume is {:.0} %.", volume.level * 100.0)
+        format!("Your microphone is at {:.0} %.", volume.level * 100.0)
     };
     record_line(&now);
-    let mut ask = bluemoon_overlay::ModalRequest::new(
-        format!("{now} Blue Moon cannot understand a quiet voice."),
-        "This changes the volume of the microphone in Windows.",
-    );
-    ask.title = "Make the microphone louder?".into();
-    ask.confirm_label = "Make it louder".into();
-    ask.cancel_label = "Not now".into();
-    if overlay.ask_modal(ask, Duration::from_secs(60)) && mic_volume::set(GOOD) {
+    let question = format!("{now} Make it louder?");
+    if overlay.ask(&question, Duration::from_secs(60)) == Some(true) && mic_volume::set(GOOD) {
         overlay.set_pill(CompanionState::Done, "The microphone is louder now.");
         record_line("microphone volume set to 95 %");
     }
@@ -685,9 +679,9 @@ pub fn listen(
                 &crate::phrases::after_wake(&text).unwrap_or(text.clone())
             ))
             .filter(|_| session.awake && !over_audio);
-            let asks = worker_overlay.as_ref().filter(|o| o.modal_visible());
+            let asks = worker_overlay.as_ref().filter(|o| o.is_asking());
             if let (Some(answer), Some(overlay)) = (answer, asks) {
-                if overlay.answer_modal(answer) {
+                if overlay.answer(answer) {
                     println!("        answer: {}", if answer { "yes" } else { "no" });
                     if key(&text).ends_with("stop") {
                         // Stopping is safe, so its result needs no message.

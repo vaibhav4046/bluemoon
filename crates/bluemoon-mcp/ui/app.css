@@ -1081,7 +1081,7 @@ html[data-view="popover"] .privacy-pill { display: none; }
   border: 2px dashed var(--border-strong);
 }
 
-/* ---------- ConfirmPill modal & top-layer animation ---------- */
+/* ---------- setup dialog & top-layer animation ---------- */
 
 dialog.wf-modal {
   border-radius: var(--radius-lg);
@@ -1145,11 +1145,6 @@ dialog.wf-modal::backdrop {
 
 .wf-modal h2 { margin-bottom: var(--space-1); }
 .wf-modal .wf-modal-actions { display: flex; gap: var(--space-2); justify-content: flex-end; margin-top: var(--space-4); }
-.wf-countdown { color: var(--state-paused); font-weight: 700; font-variant-numeric: tabular-nums; }
-
-.wf-confirm-head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
-.wf-ring-wrap { position: relative; width: 32px; height: 32px; display: grid; place-items: center; flex: none; }
-.wf-ring-num { position: absolute; font-family: var(--font-mono); font-size: 0.6875rem; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 
 /* ---------- toast & forms ---------- */
 

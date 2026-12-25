@@ -1,6 +1,6 @@
-//! Pure overlay widget geometry: the status pill under the orb and the safety
-//! confirmation modal. Hit-testing lives here so click decisions are unit
-//! tested without a window; the Direct2D layer only draws what these return.
+//! Pure overlay widget geometry: the status pill under the orb. Hit-testing
+//! lives here so click decisions are unit tested without a window; the
+//! Direct2D layer only draws what these return.
 
 use crate::ink::CompanionState;
 use bluemoon_core::types::Rect;
@@ -18,6 +18,8 @@ pub const PILL_H: f32 = 30.0;
 /// Open, to show one or two lines of text.
 pub const PILL_OPEN_W: f32 = 340.0;
 pub const PILL_OPEN_H: f32 = 52.0;
+/// Wider, so that a question is one line that can be read.
+pub const PILL_ASK_W: f32 = 660.0;
 /// Moon center of a working island.
 pub const ORB_Y: f32 = PILL_TOP + PILL_H * 0.5;
 
@@ -82,10 +84,6 @@ impl Spring {
     }
 }
 
-/// A card that just appeared must not take a click that was meant for what was
-/// below it. "No" works at once.
-pub const CONFIRM_DELAY_MS: u64 = 600;
-
 /// True on the stop square of the open island. The closed island has none.
 pub fn stop_hit(pill: &Rect, x: f32) -> bool {
     pill.width as f32 >= PILL_W * 0.9 && x >= (pill.x + pill.width - 26) as f32
@@ -136,30 +134,6 @@ impl Placement {
     /// An island point in window pixels.
     pub fn island_window(&self, x: f32, y: f32) -> (f32, f32) {
         (x * self.scale, self.top + y * self.scale)
-    }
-
-    /// The left edge of the monitor, from the left of the window.
-    pub fn left(&self) -> f32 {
-        (self.span - self.width) * 0.5
-    }
-
-    /// The question card, in DIP from the top left of the monitor.
-    pub fn modal(&self) -> ModalLayout {
-        modal_layout(self.width / self.scale, self.height / self.scale)
-    }
-
-    /// A point of [`Self::modal`] in window pixels.
-    pub fn modal_window(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.left() + x * self.scale, self.top + y * self.scale)
-    }
-
-    /// What a click at this window pixel hits.
-    pub fn modal_hit(&self, x: f32, y: f32) -> ModalHit {
-        hit_modal(
-            &self.modal(),
-            (x - self.left()) / self.scale,
-            (y - self.top) / self.scale,
-        )
     }
 }
 
@@ -315,8 +289,10 @@ impl StatusPill {
 
     /// The size that the island grows or shrinks to.
     pub fn target_size(&self, window_w: f32) -> (f32, f32) {
+        let is_long = self.detail.chars().count() > 34;
         let (w, h) = if self.is_open() {
-            (PILL_OPEN_W, PILL_OPEN_H)
+            let waits = self.state == CompanionState::Waiting && is_long;
+            (if waits { PILL_ASK_W } else { PILL_OPEN_W }, PILL_OPEN_H)
         } else if matches!(self.state, CompanionState::Idle | CompanionState::Paused) {
             (REST_W, REST_H)
         } else {
@@ -338,98 +314,6 @@ impl StatusPill {
     /// Point-in-pill test in window-local pixels.
     pub fn hit(&self, x: f32, y: f32, window_w: f32) -> bool {
         point_in(&self.rect(window_w), x, y)
-    }
-}
-
-/// A safety confirmation request shown as the native modal. Mirrors the
-/// fields `Confirmer::confirm` receives in the CLI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModalRequest {
-    pub title: String,
-    pub command: String,
-    pub reason: String,
-    pub confirm_label: String,
-    pub cancel_label: String,
-}
-
-impl ModalRequest {
-    pub fn new(command: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            title: "Confirm action".into(),
-            command: command.into(),
-            reason: reason.into(),
-            confirm_label: "Confirm".into(),
-            cancel_label: "Cancel".into(),
-        }
-    }
-}
-
-/// Where the modal card and its two buttons sit in window-local pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ModalLayout {
-    pub card: Rect,
-    pub confirm: Rect,
-    pub cancel: Rect,
-}
-
-/// Where a click landed relative to the modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModalHit {
-    Confirm,
-    Cancel,
-    /// Inside the card but not on a button.
-    Inside,
-    /// Outside the card. The overlay passes these through to the desktop;
-    /// nothing is decided without an explicit button click.
-    Outside,
-}
-
-/// Compute the modal layout centered in a window of `window_w x window_h`.
-pub fn modal_layout(window_w: f32, window_h: f32) -> ModalLayout {
-    let card_w = 520.0f32.min((window_w - 32.0).max(280.0));
-    let card_h = 236.0f32.min((window_h - 32.0).max(170.0));
-    let x = ((window_w - card_w) / 2.0).max(0.0);
-    let y = ((window_h - card_h) / 2.0).max(0.0);
-    let card = Rect::new(
-        x.round() as i32,
-        y.round() as i32,
-        card_w.round() as i32,
-        card_h.round() as i32,
-    );
-
-    let button_w = 116.0f32.min((card_w - 48.0) / 2.0);
-    let button_h = 36.0f32.min((card_h - 72.0).max(24.0));
-    let pad = 20.0f32.min((card_w - 2.0 * button_w) / 3.0).max(8.0);
-    let bottom = y + card_h - pad;
-    let confirm_x = x + card_w - pad - button_w;
-    let cancel_x = confirm_x - pad - button_w;
-    let top = bottom - button_h;
-    ModalLayout {
-        card,
-        confirm: Rect::new(
-            confirm_x.round() as i32,
-            top.round() as i32,
-            button_w.round() as i32,
-            button_h.round() as i32,
-        ),
-        cancel: Rect::new(
-            cancel_x.max(x + 8.0).round() as i32,
-            top.round() as i32,
-            button_w.round() as i32,
-            button_h.round() as i32,
-        ),
-    }
-}
-
-pub fn hit_modal(layout: &ModalLayout, x: f32, y: f32) -> ModalHit {
-    if point_in(&layout.confirm, x, y) {
-        ModalHit::Confirm
-    } else if point_in(&layout.cancel, x, y) {
-        ModalHit::Cancel
-    } else if point_in(&layout.card, x, y) {
-        ModalHit::Inside
-    } else {
-        ModalHit::Outside
     }
 }
 
@@ -534,42 +418,6 @@ mod tests {
         assert!(r.x + r.width <= 300 - EDGE_MARGIN as i32);
     }
 
-    #[test]
-    fn modal_buttons_hit_test_and_do_not_overlap() {
-        let layout = modal_layout(1920.0, 1080.0);
-        let card = layout.card;
-        assert!((card.x as f32 + card.width as f32 / 2.0 - 960.0).abs() < 1e-6);
-        assert!((card.y as f32 + card.height as f32 / 2.0 - 540.0).abs() < 1e-6);
-        assert!(layout.confirm.x > layout.cancel.x);
-        assert!(layout.cancel.x + layout.cancel.width <= layout.confirm.x);
-        assert!(layout.confirm.y == layout.cancel.y);
-        assert!(layout.confirm.y + layout.confirm.height <= card.y + card.height);
-
-        let (cx, cy) = center_of(&layout.confirm);
-        let (nx, ny) = center_of(&layout.cancel);
-        let (ix, iy) = (card.x as f32 + 20.0, card.y as f32 + 20.0);
-        assert_eq!(hit_modal(&layout, cx, cy), ModalHit::Confirm);
-        assert_eq!(hit_modal(&layout, nx, ny), ModalHit::Cancel);
-        assert_eq!(hit_modal(&layout, ix, iy), ModalHit::Inside);
-        assert_eq!(hit_modal(&layout, 5.0, 5.0), ModalHit::Outside);
-        // The gap between the buttons is inside the card, not a button.
-        let gap_x = (layout.cancel.x + layout.cancel.width + layout.confirm.x) as f32 / 2.0;
-        assert_eq!(hit_modal(&layout, gap_x, cy), ModalHit::Inside);
-    }
-
-    #[test]
-    fn modal_layout_shrinks_to_small_windows() {
-        let layout = modal_layout(360.0, 260.0);
-        assert!(layout.card.x >= 0 && layout.card.y >= 0);
-        assert!(layout.card.x + layout.card.width <= 360);
-        assert!(layout.card.y + layout.card.height <= 260);
-        assert!(layout.confirm.width > 20);
-        let (nx, ny) = center_of(&layout.cancel);
-        let (cx, cy) = center_of(&layout.confirm);
-        assert_eq!(hit_modal(&layout, nx, ny), ModalHit::Cancel);
-        assert_eq!(hit_modal(&layout, cx, cy), ModalHit::Confirm);
-    }
-
     /// One unit of width for each character.
     fn most(max: usize) -> impl Fn(&str) -> bool {
         move |s| s.chars().count() <= max
@@ -606,6 +454,7 @@ mod tests {
             (Done, Glyph::Check),
             (Error, Glyph::Bang),
             (Paused, Glyph::Square),
+            (Waiting, Glyph::Question),
         ];
         for (i, (state, glyph)) in table.iter().enumerate() {
             assert_eq!(Glyph::for_state(*state), *glyph);
@@ -620,7 +469,6 @@ mod tests {
         let p = Placement::for_monitor(Rect::new(0, 0, 1920, 1080), 96, (0, 0));
         assert_eq!(p.island_width(), 1920.0);
         assert_eq!(p.island_window(960.0, 8.0), (960.0, 8.0));
-        assert_eq!(p.modal(), modal_layout(1920.0, 1080.0));
     }
 
     #[test]
@@ -630,11 +478,10 @@ mod tests {
             p.island_window(p.island_width() * 0.5, PILL_TOP),
             (2880.0, 1088.0)
         );
-        assert_eq!(p.left(), 1920.0);
     }
 
     #[test]
-    fn stop_area_and_confirm_buttons_scale_at_150_percent() {
+    fn the_stop_area_scales_at_150_percent() {
         let p = Placement::for_monitor(Rect::new(0, 0, 2880, 1620), 144, (0, 0));
         assert_eq!(p.scale, 1.5);
         let mut pill = StatusPill::new(CompanionState::Working, "Reading the screen");
@@ -655,27 +502,16 @@ mod tests {
         }
         let (lx, ly) = p.island_local(right + 2.0, 40.0);
         assert!(!pill.hit(lx, ly, p.island_width()));
-
-        let card = p.modal();
-        assert_eq!(card, modal_layout(1920.0, 1080.0));
-        for (button, hit) in [
-            (card.confirm, ModalHit::Confirm),
-            (card.cancel, ModalHit::Cancel),
-        ] {
-            let (cx, cy) = center_of(&button);
-            let (x, y) = p.modal_window(cx, cy);
-            assert_eq!((x, y), (cx * 1.5, cy * 1.5));
-            assert_eq!(p.modal_hit(x, y), hit);
-            // The place of the button at 100% is not the button now.
-            assert_ne!(p.modal_hit(cx, cy), hit);
-        }
     }
 
     #[test]
-    fn modal_request_defaults_are_explicit() {
-        let req = ModalRequest::new("format disk", "irreversible");
-        assert_eq!(req.confirm_label, "Confirm");
-        assert_eq!(req.cancel_label, "Cancel");
-        assert!(req.title.contains("Confirm"));
+    fn only_a_long_question_makes_the_island_wider() {
+        let mut pill = StatusPill::new(CompanionState::Waiting, "Do the robot check.");
+        pill.peek = true;
+        assert_eq!(pill.target_size(1920.0), (PILL_OPEN_W, PILL_OPEN_H));
+        pill.detail = "Press \"Send\"? This sends a message. Say yes or no.".into();
+        assert_eq!(pill.target_size(1920.0), (PILL_ASK_W, PILL_OPEN_H));
+        pill.state = CompanionState::Done;
+        assert_eq!(pill.target_size(1920.0), (PILL_OPEN_W, PILL_OPEN_H));
     }
 }

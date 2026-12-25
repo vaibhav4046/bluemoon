@@ -1,5 +1,5 @@
 //! Blue Moon overlay: the click-through Direct2D layer - teach-mode ink, the
-//! status pill and the safety confirmation modal.
+//! status pill.
 
 pub mod flight;
 pub mod ink;
@@ -18,7 +18,4 @@ pub use overlay::Overlay;
 pub use flight::{ClickRipple, Flight, FlightPose, SpeechBubble, TrailDot};
 pub use ink::{CompanionState, InkBoard, InkItem, DEFAULT_TTL_MS, MAX_ITEMS};
 pub use motion::{OrbAnimator, OrbFrame, Rgb};
-pub use widgets::{
-    center_of, fit_tail, hit_modal, modal_layout, orb_center, Glyph, ModalHit, ModalLayout,
-    ModalRequest, Placement, StatusPill,
-};
+pub use widgets::{center_of, fit_tail, orb_center, Glyph, Placement, StatusPill};

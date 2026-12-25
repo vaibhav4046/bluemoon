@@ -149,19 +149,29 @@ impl Confirmer for TerminalConfirmer {
     }
 }
 
-/// Ask the user through the native Direct2D overlay confirmation modal.
+/// Ask with one line in the island. The person answers with a spoken word; no
+/// answer means no.
 #[cfg(windows)]
 pub struct OverlayConfirmer(pub Arc<bluemoon_overlay::Overlay>);
 
 #[cfg(windows)]
 impl Confirmer for OverlayConfirmer {
     fn confirm(&mut self, command: &str, reason: &str, countdown_s: u64) -> bool {
-        let req = bluemoon_overlay::ModalRequest::new(command, reason);
-        crate::guard::while_asking(|| {
-            self.0
-                .ask_modal(req, std::time::Duration::from_secs(countdown_s.max(1)))
-        })
+        // The raw line can hold typed text, so the island does not show it.
+        let words = parse_command(command)
+            .map_or("This step".into(), |c| crate::hands::command_words(&c, &[]));
+        let what = format!("{words}: {}. Go on?", reason.trim_end_matches(['.', '?']));
+        let time = std::time::Duration::from_secs(countdown_s.max(1));
+        crate::guard::while_asking(|| self.0.ask(&what, time)) == Some(true)
     }
+}
+
+/// The number of the window in front.
+fn front_window() -> Option<isize> {
+    #[cfg(windows)]
+    return bluemoon_core::winlist::foreground().map(|w| w.hwnd);
+    #[cfg(not(windows))]
+    None
 }
 
 /// Tuning for one run.
@@ -1918,7 +1928,13 @@ impl Brain {
             Verdict::Allow => Verdict::Allow,
             Verdict::Confirm { reason } => {
                 self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, &reason);
-                let approved = self.confirm.confirm(line, &reason, 30);
+                let front = front_window();
+                let mut approved = self.confirm.confirm(line, &reason, 30);
+                // Nothing covers the screen during a question. A click lands in
+                // the window in front, so that must still be the same one.
+                if self.executor.mode == bluemoon_core::Mode::Drive {
+                    approved &= front_window() == front;
+                }
                 // The user can stop the task while the question is open.
                 if self.stopped() {
                     return (None, false);

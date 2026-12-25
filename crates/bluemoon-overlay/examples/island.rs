@@ -4,7 +4,7 @@
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    use bluemoon_overlay::{CompanionState as State, ModalRequest, Overlay};
+    use bluemoon_overlay::{CompanionState as State, Overlay};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -44,11 +44,8 @@ fn main() -> Result<(), String> {
 
     overlay.set_caption("");
     overlay.set_pill(State::Paused, "");
-    mark("confirm");
-    overlay.ask_modal(
-        ModalRequest::new("Delete the folder build", "You cannot undo this."),
-        SHOW,
-    );
+    mark("question");
+    overlay.ask("Delete the folder build? You cannot undo this.", SHOW);
     Ok(())
 }
 
