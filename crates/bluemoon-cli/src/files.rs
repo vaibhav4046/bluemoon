@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+pub(crate) mod find;
 #[cfg(windows)]
 mod media;
 mod replace;
