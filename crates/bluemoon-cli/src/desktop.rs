@@ -282,6 +282,24 @@ impl LocalDesktop {
     }
 }
 
+/// True when the quick path would open a site that looks like a known one.
+fn opens_a_look_alike(text: &str) -> bool {
+    let ctx = bluemoon_core::instant::InstantCtx {
+        frame: None,
+        pointer: None,
+        platform: "windows",
+    };
+    let mut state = bluemoon_core::instant::InstantState::default();
+    let lines = bluemoon_core::instant::match_instant(text, &ctx, &mut state, 0);
+    lines.into_iter().flatten().any(|line| {
+        matches!(
+            parse_command(&line),
+            Ok(bluemoon_core::dsl::Command::Open { target })
+                if bluemoon_safety::target::looks_like(&target).is_some()
+        )
+    })
+}
+
 impl DesktopControl for LocalDesktop {
     fn dictation(&self) -> String {
         match self.dictation.lock().0.as_str() {
@@ -451,7 +469,9 @@ impl DesktopControl for LocalDesktop {
         // Sub-5ms native fast-path for instant commands (`open google`, `open sheets`,
         // `next tab`, `press ...`, `type ...`, `window ...`, media keys) without
         // waiting on WGC capture, UIA, or an LLM roundtrip.
-        if provider.is_none() {
+        // A heard name that looks like a known site goes the way that can ask.
+        let is_doubtful = opens_a_look_alike(text);
+        if provider.is_none() && !is_doubtful {
             let fast_ctx = bluemoon_core::instant::InstantCtx {
                 frame: None,
                 pointer: None,
@@ -586,7 +606,7 @@ impl DesktopControl for LocalDesktop {
         let text = text.to_string();
         let only_app = self.private_app.lock().clone();
         #[cfg(windows)]
-        let use_hands = mode == Mode::Drive && !has_provider && only_app.is_none();
+        let use_hands = mode == Mode::Drive && !has_provider && only_app.is_none() && !is_doubtful;
         #[cfg(windows)]
         let overlay = self.overlay.lock().clone();
         let (stx, srx) = std::sync::mpsc::channel::<String>();
@@ -1469,6 +1489,14 @@ impl DesktopControl for LocalDesktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misheard_site_leaves_the_quick_path() {
+        assert!(opens_a_look_alike("open arcsiv.org"));
+        for fine in ["open arxiv.org", "open notepad", "scroll down"] {
+            assert!(!opens_a_look_alike(fine), "{fine}");
+        }
+    }
 
     #[test]
     fn mask_secret_rects_fails_closed_without_list() {
