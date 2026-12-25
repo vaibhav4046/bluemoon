@@ -16,6 +16,7 @@ use bluemoon_llm::ModelProvider;
 use bluemoon_overlay::CompanionState;
 use bluemoon_uia::UiaElement;
 
+mod canvas;
 mod chain;
 mod check;
 mod drawn;
@@ -313,6 +314,13 @@ pub trait Window {
         None
     }
     fn focus(&mut self, _: &UiaElement) {}
+    /// All the text of an editor that draws it, through the clipboard.
+    fn editor_text(&mut self) -> Result<String, String> {
+        Err("this window has no such text".into())
+    }
+    fn set_editor_text(&mut self, _old: &str, _new: &str) -> Result<(), String> {
+        Err("this window has no such text".into())
+    }
     /// The text of the page, for questions and for data that no control has.
     fn text(&mut self) -> String {
         String::new()
@@ -1811,6 +1819,9 @@ async fn work(
         }
         let read = turn.elapsed();
         if draws_itself(&controls) && !so_far.is_changed {
+            if let Some(end) = canvas::work(models, window, &mut task, stop, steer).await {
+                return end;
+            }
             return give_up(&so_far, "this window draws its own content");
         }
         if let Some((down, old)) = scrolled.take() {
@@ -2490,6 +2501,16 @@ mod real {
             self.last_read.keep(hwnd, &controls, began.elapsed());
             self.newest = Some((self.title(), list(&controls)));
             Ok(controls)
+        }
+
+        fn editor_text(&mut self) -> Result<String, String> {
+            let hwnd = self.front()?;
+            canvas::read(&mut canvas::Keys::new(hwnd))
+        }
+
+        fn set_editor_text(&mut self, old: &str, new: &str) -> Result<(), String> {
+            let hwnd = self.front()?;
+            canvas::replace(&mut canvas::Keys::new(hwnd), old, new)
         }
 
         fn text(&mut self) -> String {

@@ -15,6 +15,7 @@ mod replace;
 mod shell;
 
 pub use replace::Known;
+pub(crate) use replace::{asks_to_write, own_words};
 
 #[cfg(windows)]
 pub use shell::folder_of;
@@ -167,7 +168,7 @@ pub fn parse(verb: &str, rest: &str) -> Option<FileAct> {
 }
 
 /// `\n` and `\t` as the model writes them.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

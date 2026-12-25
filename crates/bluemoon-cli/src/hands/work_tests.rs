@@ -559,3 +559,27 @@ fn a_scroll_that_moves_nothing_is_told_and_a_full_list_too() {
     let (_, prompts) = go(&mut page, "sort it", &["done \"ok\""]);
     assert!(prompts[0].contains("more controls than this list"));
 }
+
+/// Needs a signed-in Claude Code CLI. It puts one small file into the Recycle
+/// Bin: `cargo test -- --ignored sort_model_live`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn sort_model_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fruit.csv");
+    std::fs::write(
+        &file,
+        "fruit,weight\r\nfig,40\r\nplum,7\r\npear,120\r\nkiwi,65\r\n",
+    )
+    .unwrap();
+    let mut window = files_window(dir.path());
+    let model = bluemoon_llm::claude_code::ClaudeCode::new("haiku").unwrap();
+    let models: Vec<Arc<dyn ModelProvider>> = vec![Arc::new(model)];
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let task = "sort the fruit file by weight from high to low and save it";
+    let work = run(&models, &mut window, task, &stop, &rx);
+    let outcome = tokio::runtime::Runtime::new().unwrap().block_on(work);
+    println!("{outcome:?}\n{}", std::fs::read_to_string(&file).unwrap());
+}

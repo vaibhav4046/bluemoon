@@ -65,13 +65,48 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// What the person said, without the facts and notes that come in brackets.
-fn own_words(task: &str) -> Vec<String> {
+pub(crate) fn own_words(task: &str) -> Vec<String> {
     const ADDS: &str = ". The user adds: ";
     let mut parts = task.split(ADDS);
     let first = parts.next().unwrap_or_default();
     let first = first.split(" (").next().unwrap_or_default();
     let all: Vec<&str> = std::iter::once(first).chain(parts).collect();
     words(&all.join(" "))
+}
+
+const REFUSES: &[&str] = &["not", "don't", "dont", "never", "no", "without"];
+const ASKS: &[&str] = &[
+    "what", "which", "who", "when", "where", "why", "how", "is", "are", "does", "did", "should",
+    "would",
+];
+
+fn is_in(list: &[&str], word: &str) -> bool {
+    list.contains(&word)
+}
+
+/// True for a question, or for words that forbid something.
+fn asks_or_refuses(said: &[String]) -> bool {
+    said.first().is_some_and(|w| is_in(ASKS, w)) || said.iter().any(|w| is_in(REFUSES, w))
+}
+
+/// True when the person asks for a new or another text in the open document.
+pub(crate) fn asks_to_write(task: &str) -> bool {
+    const WRITES: &[&str] = &[
+        "write",
+        "type",
+        "create",
+        "make",
+        "implement",
+        "refactor",
+        "complete",
+        "finish",
+        "rename",
+        "convert",
+        "comment",
+        "put",
+    ];
+    let said = own_words(task);
+    !asks_or_refuses(&said) && said.iter().any(|w| is_in(CHANGES, w) || is_in(WRITES, w))
 }
 
 /// True when these words ask for a change of the file with this name, and not
@@ -83,14 +118,8 @@ fn asks_for(task: &str, stem: &str) -> bool {
         "it", "them", "this", "that", "the", "my", "file", "list", "table", "changes", "back",
         "again", "please", "now", "in", "to", "same", "with", "name", "place",
     ];
-    /// A question, a refusal, or a result that goes to another place.
+    /// A result that goes to another place.
     const OTHER: &[&str] = &[
-        "not",
-        "don't",
-        "dont",
-        "never",
-        "no",
-        "without",
         "new",
         "copy",
         "another",
@@ -106,16 +135,13 @@ fn asks_for(task: &str, stem: &str) -> bool {
         "original",
         "keep",
     ];
-    const ASKS: &[&str] = &[
-        "what", "which", "who", "when", "where", "why", "how", "is", "are", "does", "did",
-        "should", "would",
-    ];
     let said = own_words(task);
-    let is_in = |list: &[&str], word: &String| list.contains(&word.as_str());
     let name = words(stem);
     let is_named = !name.is_empty() && name.iter().all(|w| said.contains(w));
-    let is_question = said.first().is_some_and(|w| is_in(ASKS, w));
-    if !is_named || is_question || said.iter().any(|w| is_in(OTHER, w) && !name.contains(w)) {
+    if !is_named
+        || asks_or_refuses(&said)
+        || said.iter().any(|w| is_in(OTHER, w) && !name.contains(w))
+    {
         return false;
     }
     let mut has_verb = false;

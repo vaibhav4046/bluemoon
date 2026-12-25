@@ -92,6 +92,117 @@ impl ClipboardBackend for SystemClipboard {
     }
 }
 
+/// Everything on the clipboard, so that it can be put back.
+#[cfg(windows)]
+pub struct Saved(Vec<(u32, Vec<u8>)>);
+
+/// Rises with each change of the clipboard.
+#[cfg(windows)]
+pub fn change_count() -> u32 {
+    // SAFETY: a plain question to Windows.
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// Copy all of the clipboard: text, pictures and lists of files. An error when
+/// it could not be put back as it was, or when its owner marked it as secret.
+#[cfg(windows)]
+pub fn save() -> Result<Saved, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{
+        EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
+    };
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    /// Password managers put one of these next to a password.
+    const SECRET: &[&str] = &[
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+    ];
+    /// They hold pointers of the program that copied.
+    const OWN: &[&str] = &["DataObject", "Ole Private Data"];
+    const MOST: usize = 64 << 20;
+
+    let _guard = open_retrying()?;
+    let (mut all, mut size, mut has_more) = (Vec::new(), 0, false);
+    let mut format = 0;
+    loop {
+        // SAFETY: the clipboard is open on this thread, and each handle is
+        // valid until it closes. A block is read in its own size only.
+        unsafe {
+            format = EnumClipboardFormats(format);
+            if format == 0 {
+                break;
+            }
+            let mut name = [0u16; 128];
+            let len = GetClipboardFormatNameW(format, &mut name).max(0) as usize;
+            let name = String::from_utf16_lossy(&name[..len]);
+            if SECRET.contains(&name.as_str()) {
+                return Err("the clipboard holds a secret".into());
+            }
+            // These are handles of drawings. Windows makes them again from the
+            // picture data next to them.
+            let is_block = !matches!(format, 2 | 3 | 9 | 14 | 0x80..=0x8E | 0x200..=0x3FF);
+            if !is_block || OWN.contains(&name.as_str()) {
+                has_more = true;
+                continue;
+            }
+            let Ok(handle) = GetClipboardData(format) else {
+                has_more = true;
+                continue;
+            };
+            let block = HGLOBAL(handle.0);
+            let bytes = GlobalSize(block);
+            size += bytes;
+            if size > MOST {
+                return Err("the clipboard holds too much".into());
+            }
+            let start = GlobalLock(block) as *const u8;
+            if start.is_null() || bytes == 0 {
+                has_more = true;
+                continue;
+            }
+            all.push((format, std::slice::from_raw_parts(start, bytes).to_vec()));
+            let _ = GlobalUnlock(block);
+        }
+    }
+    if all.is_empty() && has_more {
+        return Err("the clipboard holds something that cannot be put back".into());
+    }
+    Ok(Saved(all))
+}
+
+#[cfg(windows)]
+impl Saved {
+    /// Put all of it back. The clipboard is empty when it was empty before.
+    pub fn put_back(&self) -> Result<(), String> {
+        use windows::Win32::Foundation::{GlobalFree, HANDLE};
+        use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        };
+        let _guard = open_retrying()?;
+        // SAFETY: as in `set_text`: a block belongs to Windows after a success,
+        // and is freed here after a failure.
+        unsafe {
+            EmptyClipboard().map_err(|e| format!("cannot empty the clipboard: {e}"))?;
+            for (format, bytes) in &self.0 {
+                let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
+                let start = GlobalLock(block) as *mut u8;
+                if start.is_null() {
+                    let _ = GlobalFree(block);
+                    return Err("cannot lock clipboard memory".into());
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+                let _ = GlobalUnlock(block);
+                if let Err(e) = SetClipboardData(*format, HANDLE(block.0)) {
+                    let _ = GlobalFree(block);
+                    return Err(format!("cannot set the clipboard: {e}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Open the clipboard, retrying while another app holds it.
 #[cfg(windows)]
 fn open_retrying() -> Result<ClipboardGuard, String> {
