@@ -612,6 +612,15 @@ impl DesktopControl for LocalDesktop {
                 );
                 crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
             });
+            // The picture agent sees no path, and "save it" means this folder.
+            #[cfg(windows)]
+            let place = bluemoon_core::winlist::foreground()
+                .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
+                .and_then(|w| crate::files::folder_of(w.hwnd))
+                .map(|path| format!(" (the folder of the task: {})", path.display()))
+                .unwrap_or_default();
+            #[cfg(not(windows))]
+            let place = "";
             // First through the real controls: quick, and each step is checked.
             #[cfg(windows)]
             if use_hands {
@@ -767,7 +776,7 @@ impl DesktopControl for LocalDesktop {
             if !facts.is_empty() {
                 brain = brain.with_memories(facts);
             }
-            let result = rt.block_on(brain.run(&text));
+            let result = rt.block_on(brain.run(&format!("{text}{place}")));
             let mut final_msg = if !result.spoken.is_empty() {
                 result.spoken.join(" ")
             } else if !result.summary.is_empty() {

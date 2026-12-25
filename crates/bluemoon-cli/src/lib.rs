@@ -14,6 +14,7 @@ pub mod desktop;
 pub mod doctor;
 pub mod edit;
 pub mod executor;
+pub mod files;
 pub mod flow;
 pub mod frames;
 pub mod guard;

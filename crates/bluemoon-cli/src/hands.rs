@@ -6,6 +6,7 @@
 //! model cannot say "done" about a change that nobody looked at. So a small,
 //! quick model is enough, and all models work in the same way.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -15,13 +16,17 @@ use bluemoon_llm::ModelProvider;
 use bluemoon_uia::UiaElement;
 
 mod chain;
+mod drawn;
 mod reply;
 
+use crate::files::{self, FileAct};
 use chain::{Left, Name};
+use drawn::{draws_itself, is_drawing_key};
 use reply::Part;
 
-/// Looks at the window, at most.
-const MAX_TURNS: usize = 10;
+/// Looks at the window, at most. A task in a program with dialogs needs many.
+/// A task that makes no progress ends much earlier.
+const MAX_TURNS: usize = 24;
 /// A window with fewer controls than this draws its own content.
 const FEWEST_CONTROLS: usize = 3;
 const MAX_CONTROLS: usize = 150;
@@ -104,6 +109,8 @@ pub enum Act {
     DoneIf(String, String),
     /// A step on a control that has no number yet. The number inside is 0.
     Named(Box<Act>, Name),
+    /// Work on files of the folder in front.
+    File(FileAct),
 }
 
 /// Read one line. Models add quotes, dashes and backticks.
@@ -178,6 +185,9 @@ pub fn parse_line(line: &str) -> Option<Act> {
     if let Some(named) = chain::parse_named(verb, rest) {
         return Some(named);
     }
+    if let Some(file) = files::parse(verb, rest) {
+        return Some(Act::File(file));
+    }
     Some(match verb.to_ascii_lowercase().as_str() {
         "type" if rest.starts_with('"') => Act::Type(text(rest)).filter_empty()?,
         "set" | "type" => number().map(|(n, t)| Act::Set(n, text(&t)))?,
@@ -211,7 +221,7 @@ fn verb_and_rest(line: &str) -> (&str, &str) {
 /// A text that starts with a quote and never ends: a part of it is missing.
 fn is_unclosed(line: &str) -> bool {
     let (verb, rest) = verb_and_rest(line);
-    if chain::is_cut_name(verb, rest) {
+    if chain::is_cut_name(verb, rest) || files::is_cut(verb, rest) {
         return true;
     }
     if verb.eq_ignore_ascii_case("done") && rest.contains("\" if \"") {
@@ -241,7 +251,7 @@ impl Act {
 
 /// The user, or another program, put a different window in front.
 /// The user stopped the task.
-const STOPPED: &str = "stopped by the user";
+pub(crate) const STOPPED: &str = "stopped by the user";
 pub const HIDDEN: &str = "you hid this application from Blue Moon";
 pub const WINDOW_CHANGED: &str = "another window came to the front";
 
@@ -307,6 +317,22 @@ pub trait Window {
     /// The page text of the newest read of it, with no new read.
     fn newest_text(&self) -> Option<String> {
         None
+    }
+    /// The number that Windows gives the window. A dialog has its own.
+    fn handle(&self) -> isize {
+        0
+    }
+    /// The program file of the window, for example "notepad.exe".
+    fn app(&self) -> String {
+        String::new()
+    }
+    /// The folder that this window shows, when it is a window of Explorer.
+    fn folder(&mut self) -> Option<PathBuf> {
+        None
+    }
+    /// True while the program or file that the agent opened has no window yet.
+    fn is_opening(&mut self) -> bool {
+        false
     }
 }
 
@@ -683,7 +709,7 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
             let (own, secret) = (window.has_copied(), window.in_password_field());
             return paste_needs_a_yes(own, secret, window.focused(), &window.title());
         }
-        return !is_harmless_key(chord);
+        return !is_harmless_key(chord) && !is_drawing_key(chord, window);
     }
     let focused = window.focused();
     // Enter in a message or comment field sends it.
@@ -853,7 +879,7 @@ fn may_go(window: &mut dyn Window, address: &str, task: &str) -> Result<(), Stri
 }
 
 /// A file that runs when it is opened.
-fn is_program(name: &str) -> bool {
+pub(crate) fn is_program(name: &str) -> bool {
     const ENDINGS: &[&str] = &[
         ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".msi", ".reg", ".hta",
     ];
@@ -924,6 +950,25 @@ fn holds(action: &Act, control: &UiaElement) -> Option<bool> {
     }
 }
 
+/// `holds`, and for a combo box also what its own field shows. Some programs
+/// take a text for the box and keep the old option.
+fn is_taken(action: &Act, control: &UiaElement, now: &[UiaElement]) -> Option<bool> {
+    let taken = holds(action, control)?;
+    let (Act::Set(_, text) | Act::Pick(_, text)) = action else {
+        return Some(taken);
+    };
+    let is_inner = |c: &&UiaElement| {
+        c.role == "Edit"
+            && c.name == control.name
+            && c.value.is_some()
+            && control.rect.contains(c.rect.center())
+    };
+    let inner = (control.role == "ComboBox")
+        .then(|| now.iter().find(is_inner))
+        .flatten();
+    Some(taken && inner.is_none_or(|field| shows(Some(field), text)))
+}
+
 type Changed = Result<String, String>;
 
 /// Changes in a row. Each is done when its line arrives, and one look at the
@@ -976,11 +1021,16 @@ impl Changes {
                     continue;
                 }
                 let seen = again(control, &now);
-                *result = match seen.and_then(|c| holds(action, c)) {
+                *result = match seen.and_then(|c| is_taken(action, c, &now)) {
                     Some(true) => Some(Ok("checked, it shows this now".into())),
                     Some(false) if by_keys => {
                         let shown = seen.and_then(|c| c.value.clone()).unwrap_or_default();
-                        Some(Err(format!("it shows \"{shown}\"")))
+                        let hint = if control.role == "ComboBox" {
+                            ". The option was not taken: press the box, then press the option"
+                        } else {
+                            ""
+                        };
+                        Some(Err(format!("it shows \"{shown}\"{hint}")))
                     }
                     None if by_keys => Some(Ok(UNSHOWN.into())),
                     _ => None,
@@ -1117,7 +1167,11 @@ fn act(
             let title = window.title();
             let (before, before_text) = (look(window), window.newest_text());
             if is_double {
+                let opens_file = window.app() == "explorer.exe";
                 window.double(control)?;
+                if opens_file {
+                    wait_to_open(window, FILE_OPENS, stop)?;
+                }
             } else {
                 window.press(control)?;
             }
@@ -1164,10 +1218,13 @@ fn act(
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED.into());
             }
+            // A drawing does not show in the list, so no change says nothing.
+            let is_canvas = is_drawing_key(chord, window);
             let (before, before_text) = (look(window), window.newest_text());
             window.key(&windows_chord(chord))?;
             window.settle();
             let same = !shows_nothing(chord)
+                && !is_canvas
                 && before.is_some()
                 && before == look(window)
                 && same_text(window, before_text);
@@ -1186,12 +1243,37 @@ fn act(
                 may_go(window, name, task)?;
             }
             window.open(name)?;
+            wait_to_open(window, PROGRAM_OPENS, stop)?;
             window.settle();
             Ok("opened".into())
+        }
+        Act::File(file) => {
+            let folder = window
+                .folder()
+                .ok_or("this works only while a folder of File Explorer is in front")?;
+            let said = files::run(&folder, file, task, stop, &mut |ask| window.confirm(ask))?;
+            window.settle();
+            Ok(said)
         }
         // The quiet changes go through `change_all`.
         _ => Ok(String::new()),
     }
+}
+
+/// A program or a file can need this long to show its window. The next look
+/// would show the old window, and a weak model then opens it again.
+const PROGRAM_OPENS: Duration = Duration::from_secs(15);
+const FILE_OPENS: Duration = Duration::from_secs(8);
+
+fn wait_to_open(window: &mut dyn Window, most: Duration, stop: &AtomicBool) -> Result<(), String> {
+    let began = std::time::Instant::now();
+    while began.elapsed() < most && window.is_opening() {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Type where the focus is. A new line is the Enter key, so it goes only into
@@ -1240,6 +1322,8 @@ struct Pressed {
     is_double: bool,
     is_error: bool,
     turn: usize,
+    /// The handle of the window.
+    window: isize,
     seen: String,
 }
 
@@ -1252,19 +1336,24 @@ const AFTER_ERROR: &str = "not done again, the last try gave an error and can ha
     Look at the window. If it did not work, use again";
 
 /// Why this press must not happen. A weak model repeats a press that worked,
-/// and a second "Order" is worse than a slow task.
+/// and a second "Order" is worse than a slow task. The next dialog of a program can
+/// have an equal OK button at the same place: that is no repeat. A new title is
+/// no proof of another window, because a page or a cart changes its title.
 fn is_repeat(
     action: &Act,
     control: &UiaElement,
     pressed: &[Pressed],
     turn: usize,
+    window: isize,
     seen: &str,
 ) -> Option<&'static str> {
     let is_double = matches!(action, Act::Dbl(_));
-    let last = pressed
-        .iter()
-        .rev()
-        .find(|p| p.is_double == is_double && is_same(&p.control, control) && p.turn < turn)?;
+    let last = pressed.iter().rev().find(|p| {
+        p.is_double == is_double
+            && is_same(&p.control, control)
+            && p.turn < turn
+            && p.window == window
+    })?;
     match action {
         Act::Press(_) | Act::Dbl(_) if last.is_error => Some(AFTER_ERROR),
         Act::Press(_) | Act::Dbl(_) => Some(
@@ -1278,16 +1367,36 @@ fn is_repeat(
     }
 }
 
+/// What the model gets about the folder. After another window came to the front,
+/// it gets only the place, for a program that saves a file.
+fn describe(folder: Option<&std::path::Path>, is_in_front: bool) -> String {
+    let Some(folder) = folder else {
+        return String::new();
+    };
+    let path = folder.display();
+    match files::listing(folder).filter(|_| is_in_front) {
+        Some(names) => format!("\n\nFolder in front: {path}\n{names}\n{}", files::HELP),
+        None => format!("\n\nThe folder of the task: {path}"),
+    }
+}
+
 /// One space between words, one line for each line, and not too long.
-fn tidy(text: &str) -> String {
+fn tidy(text: &str, keeps_end: bool) -> String {
     const MOST: usize = 3500;
+    const END: usize = 1200;
     let lines = text
         .lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    lines.chars().take(MOST).collect()
+    let all = lines.chars().count();
+    if all <= MOST || !keeps_end {
+        return lines.chars().take(MOST).collect();
+    }
+    let start: String = lines.chars().take(MOST - END).collect();
+    let end: String = lines.chars().skip(all - END).collect();
+    format!("{start}\n(a part in the middle is not shown)\n{end}")
 }
 
 /// A question needs an answer, not a change.
@@ -1338,7 +1447,11 @@ fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaEleme
         match seen {
             Ok(controls) if controls.len() >= FEWEST_CONTROLS => {
                 let title = window.title();
-                if has_page(&title, &controls) || !only_opened && is_blank_page(&title) {
+                // A program that starts shows its empty frame first.
+                let is_loading = only_opened && draws_itself(&controls);
+                if !is_loading && has_page(&title, &controls)
+                    || !only_opened && is_blank_page(&title)
+                {
                     return Ok(controls);
                 }
                 // A picture or an empty page has no controls. Then these count.
@@ -1358,8 +1471,11 @@ fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaEleme
 #[derive(Default)]
 struct SoFar {
     history: Vec<String>,
-    /// Steps that worked. After one, no other agent may start the task again.
+    /// Steps that worked.
     worked: Vec<String>,
+    /// A step can have changed something. After it, no other agent may start
+    /// the task again.
+    is_changed: bool,
     /// The names and texts of these steps.
     touched: String,
     /// The newest step that failed, until a later step works.
@@ -1383,12 +1499,13 @@ impl SoFar {
     ) -> Result<bool, Outcome> {
         let results = changes
             .finish(window, task, stop)
-            .map_err(|e| give_up(&self.worked, &e))?;
+            .map_err(|e| give_up(self, &e))?;
         let (mut all_worked, mut is_refused) = (true, false);
         for (action, control, result) in results {
             is_refused |= matches!(&result, Err(e) if e.contains("did not agree"));
             if let Ok(said) = &result {
                 self.only_opened = false;
+                self.is_changed = true;
                 self.unshown |= said == UNSHOWN;
                 self.touch(&action, &control.name);
                 self.worked.push(control.name.clone());
@@ -1412,8 +1529,11 @@ impl SoFar {
 
     fn touch(&mut self, action: &Act, name: &str) {
         let text = match action {
-            Act::Set(_, text) | Act::Pick(_, text) | Act::Type(text) | Act::Open(text) => text,
-            _ => "",
+            Act::Set(_, text) | Act::Pick(_, text) | Act::Type(text) | Act::Open(text) => {
+                text.clone()
+            }
+            Act::File(file) => file.names(),
+            _ => String::new(),
         };
         self.touched.push_str(&format!(" {name} {text}"));
     }
@@ -1431,6 +1551,22 @@ impl SoFar {
 
 fn named(control: Option<&UiaElement>) -> String {
     control.map_or(String::new(), |c| format!(" ({} \"{}\")", c.role, c.name))
+}
+
+/// True for a step that only opens, selects or moves. To do it again is safe.
+fn only_moves(action: &Act, control: Option<&UiaElement>) -> bool {
+    let is_item = || {
+        control.is_some_and(|c| {
+            ["ListItem", "TreeItem", "DataItem", "TabItem"].contains(&c.role.as_str())
+        })
+    };
+    match action {
+        Act::Open(_) | Act::Scroll(_) | Act::Menu(_) | Act::Add(_) => true,
+        Act::Press(_) | Act::Again(_) | Act::Dbl(_) => is_item(),
+        Act::Key(chord) => shows_nothing(chord),
+        Act::File(file) => matches!(file, FileAct::Read(_)),
+        _ => false,
+    }
 }
 
 /// True when the step opens another page or window, so the title must change.
@@ -1474,6 +1610,9 @@ pub async fn run(
     let mut is_told_to_read = false;
     let mut had_false_proof = false;
     let mut typed: Option<Typed> = None;
+    // The last folder that was in front, for a file that a program saves.
+    let mut folder: Option<PathBuf> = None;
+    let mut files_done: Vec<FileAct> = Vec::new();
     for turn_number in 0..MAX_TURNS {
         if stop.load(Ordering::SeqCst) {
             return Outcome::Stopped("Stopped.".into());
@@ -1482,9 +1621,12 @@ pub async fn run(
         add_words(window, steer, &mut task);
         let controls = match first_read(window, so_far.only_opened) {
             Ok(controls) => controls,
-            Err(e) => return give_up(&so_far.worked, &e),
+            Err(e) => return give_up(&so_far, &e),
         };
         let read = turn.elapsed();
+        if draws_itself(&controls) && !so_far.is_changed {
+            return give_up(&so_far, "this window draws its own content");
+        }
         let listed = list(&controls);
         // Nothing changed in two looks: this way does not work here.
         // A press that worked is progress, also when the list stays the same.
@@ -1496,7 +1638,7 @@ pub async fn run(
             return Outcome::Done(format!("I did: {}.", steps_in(&so_far.worked)));
         }
         if idle >= 2 {
-            return give_up(&so_far.worked, "the window does not change");
+            return give_up(&so_far, "the window does not change");
         }
         before.clone_from(&listed);
         let done_until_now = if so_far.history.is_empty() {
@@ -1504,20 +1646,24 @@ pub async fn run(
         } else {
             so_far.history.join("\n")
         };
-        let text = tidy(&window.text());
+        // The end of a page is seldom useful. In a document the work is often there.
+        let text = tidy(&window.text(), !is_browser_title(&window.title()));
         let page = if text.is_empty() {
             String::new()
         } else {
             format!("\n\nText of the page:\n{text}")
         };
         let title = window.title();
+        let in_front = window.folder();
+        folder = in_front.clone().or(folder);
+        let place = describe(folder.as_deref(), in_front.is_some());
         let prompt = format!(
-            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{page}"
+            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{page}{place}"
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();
         let Some(mut reply) = reply::ask(models, &prompt).await else {
-            return give_up(&so_far.worked, "the model gave no usable answer");
+            return give_up(&so_far, "the model gave no usable answer");
         };
         eprintln!(
             "        read {} ms, look {} ms, first line {} ms, {} controls{}",
@@ -1531,7 +1677,7 @@ pub async fn run(
         // A step can have changed the window after `now` was read.
         let mut left: Option<Left> = None;
         let mut changes = Changes::default();
-        let (mut tried, mut repeats) = (0, 0);
+        let (mut tried, mut repeats, mut checked) = (0, 0, 0);
         // Lines that were not done, and why.
         let mut not_done: Option<&str> = None;
         loop {
@@ -1575,9 +1721,9 @@ pub async fn run(
             match &action {
                 // "done" together with work is a promise. Look first, or let
                 // the title prove it.
-                Act::Done(_) if tried > 0 || reply.has_work_ahead() => break,
+                Act::Done(_) if tried > checked || reply.has_work_ahead() => break,
                 Act::DoneIf(..) if reply.has_work_ahead() => break,
-                Act::DoneIf(said, proof) if tried > 0 => {
+                Act::DoneIf(said, proof) if tried > checked => {
                     let opened = so_far.only_opened;
                     // What was there before the last step proves nothing.
                     let is_old = chain::is_shown(proof, &title, &controls, false)
@@ -1593,7 +1739,7 @@ pub async fn run(
                         // The proof is right, but a part of the task can be open.
                         Ok(true) => break,
                         Err(e) if e == WINDOW_CHANGED || e == HIDDEN => {
-                            return give_up(&so_far.worked, &e)
+                            return give_up(&so_far, &e)
                         }
                         _ => {}
                     }
@@ -1607,7 +1753,8 @@ pub async fn run(
                 }
                 Act::Done(said) | Act::DoneIf(said, _) => {
                     let mut only_opened = so_far.only_opened;
-                    if let Act::DoneIf(_, proof) = &action {
+                    // The proof of a file step is on the disk, not in the title.
+                    if let (Act::DoneIf(_, proof), 0) = (&action, checked) {
                         if !chain::is_shown(proof, &title, &controls, only_opened) {
                             // One time the same window is no reason to give up.
                             if !std::mem::replace(&mut had_false_proof, true) {
@@ -1640,7 +1787,7 @@ pub async fn run(
                     });
                 }
                 Act::Look if tried > 0 || reply.has_work_ahead() => break,
-                Act::Look if so_far.worked.is_empty() => {
+                Act::Look if !so_far.is_changed => {
                     // Controls let each step be checked, a picture does not.
                     if text.is_empty() || is_told_to_read {
                         return Outcome::NeedsEyes("the model asks to see".into());
@@ -1699,9 +1846,7 @@ pub async fn run(
                 let found = found.and_then(|c| c.ok_or_else(|| "no such control".to_string()));
                 match found {
                     Ok(control) => Some(control),
-                    Err(e) if e == WINDOW_CHANGED || e == HIDDEN => {
-                        return give_up(&so_far.worked, &e)
-                    }
+                    Err(e) if e == WINDOW_CHANGED || e == HIDDEN => return give_up(&so_far, &e),
                     Err(e) => {
                         eprintln!("        {action:?} {name:?}: {e}");
                         so_far
@@ -1747,7 +1892,7 @@ pub async fn run(
                 match changes.start(window, action, control.clone(), &task, stop) {
                     Ok(true) => continue,
                     Ok(false) => break,
-                    Err(e) => return give_up(&so_far.worked, &e),
+                    Err(e) => return give_up(&so_far, &e),
                 }
             }
             let why = match &action {
@@ -1758,9 +1903,12 @@ pub async fn run(
                              Say done or do another step",
                         )
                 }
-                _ => control
-                    .as_ref()
-                    .and_then(|c| is_repeat(&action, c, &pressed, turn_number, &seen)),
+                Act::File(file) if files_done.contains(file) => {
+                    Some("not done again, this already worked. Say done or do another step")
+                }
+                _ => control.as_ref().and_then(|c| {
+                    is_repeat(&action, c, &pressed, turn_number, window.handle(), &seen)
+                }),
             };
             let named = named(control.as_ref());
             if let Some(why) = why {
@@ -1776,7 +1924,7 @@ pub async fn run(
                 continue;
             }
             let step_began = std::time::Instant::now();
-            let old_title = window.title();
+            let (old_title, old_window) = (window.title(), window.handle());
             let result = act(
                 window,
                 &action,
@@ -1795,11 +1943,14 @@ pub async fn run(
                     is_double: matches!(action, Act::Dbl(_)),
                     is_error: result.is_err(),
                     turn: turn_number,
+                    window: old_window,
                     seen: seen.clone(),
                 });
             }
             let ms = step_began.elapsed().as_millis();
-            eprintln!("        {action:?}{named}: {result:?} ({ms} ms)");
+            // The text of a file does not belong in a log.
+            let first_line = result.as_ref().map(|said| said.lines().next());
+            eprintln!("        {action:?}{named}: {first_line:?} ({ms} ms)");
             let what = |other: &str| {
                 control
                     .as_ref()
@@ -1808,7 +1959,16 @@ pub async fn run(
             match result {
                 Ok(said) => {
                     so_far.touch(&action, &what(""));
-                    so_far.worked.push(what("a key"));
+                    so_far.worked.push(match &action {
+                        Act::File(file) => file.names(),
+                        _ => what("a key"),
+                    });
+                    so_far.is_changed |= !only_moves(&action, control.as_ref());
+                    if let Act::File(file) = &action {
+                        // Code looked at the result, so "done" needs no new look.
+                        checked += usize::from(!matches!(file, FileAct::Read(_)));
+                        files_done.push(file.clone());
+                    }
                     so_far.only_opened = matches!(action, Act::Open(_));
                     if let Act::Type(text) = &action {
                         let title = same_window(&window.title());
@@ -1825,9 +1985,11 @@ pub async fn run(
                     so_far.history.push(format!("{action:?}{named}: {said}"));
                 }
                 Err(e) if e == WINDOW_CHANGED || e == STOPPED || e == HIDDEN => {
-                    return give_up(&so_far.worked, &e)
+                    return give_up(&so_far, &e)
                 }
                 Err(e) => {
+                    // A part of the items can be in the new folder.
+                    so_far.is_changed |= matches!(action, Act::File(FileAct::Move(..)));
                     so_far.failed = Some(what("a step"));
                     so_far
                         .history
@@ -1855,12 +2017,12 @@ pub async fn run(
         so_far.history.extend(not_done.map(str::to_string));
         only_repeats = tried > 0 && repeats == tried;
     }
-    give_up(&so_far.worked, "too many steps")
+    give_up(&so_far, "too many steps")
 }
 
-/// Before the first step, the agent with pictures can try. After it, a second
-/// agent would do steps again and break what is right, so the user decides.
-fn give_up(worked: &[String], why: &str) -> Outcome {
+/// While nothing was changed, the agent with pictures can try. After a change it
+/// would do steps again and break what is right, so the user decides.
+fn give_up(so_far: &SoFar, why: &str) -> Outcome {
     eprintln!("        gives up: {why}");
     if why == STOPPED {
         return Outcome::Stopped("Stopped.".into());
@@ -1871,12 +2033,12 @@ fn give_up(worked: &[String], why: &str) -> Outcome {
     if why == WINDOW_CHANGED {
         return Outcome::Stopped("Another window came to the front, so I stopped.".into());
     }
-    if worked.is_empty() {
+    if !so_far.is_changed {
         return Outcome::NeedsEyes(why.into());
     }
     Outcome::Stopped(format!(
         "I did: {}. I am not sure that all is done.",
-        steps_in(worked)
+        steps_in(&so_far.worked)
     ))
 }
 
@@ -1921,6 +2083,8 @@ mod real {
         opened: Option<Instant>,
         /// The file or application that the agent opened last, and when.
         launched: Option<(String, Instant)>,
+        /// The title of the window in front when the agent opened it.
+        opened_from: String,
         /// The windows that were there when the agent opened something. Only a
         /// window that is not one of them can be its late result.
         before: std::collections::HashSet<isize>,
@@ -1963,6 +2127,7 @@ mod real {
                 acted: None,
                 opened: None,
                 launched: None,
+                opened_from: String::new(),
                 before: Default::default(),
                 copied: false,
                 last_read: LastRead::default(),
@@ -2074,10 +2239,16 @@ mod real {
 
         fn text(&mut self) -> String {
             const MOST: i32 = 6000;
+            const END: i32 = 2000;
+            let end = if is_browser_title(&self.title()) {
+                0
+            } else {
+                END
+            };
             let text: String = self
                 .front()
                 .ok()
-                .and_then(|hwnd| self.engine.text(hwnd, MOST).ok())
+                .and_then(|hwnd| self.engine.text_with_end(hwnd, MOST, end).ok())
                 .unwrap_or_default();
             self.newest_text = Some(text.clone());
             text
@@ -2157,6 +2328,7 @@ mod real {
             self.before = windows_now();
             self.opened = None;
             self.launched = Some((control.name.clone(), Instant::now()));
+            self.opened_from = self.title();
             let at = control.rect.center();
             line(&format!("double {:.0} {:.0}", at.x, at.y))
         }
@@ -2218,6 +2390,7 @@ mod real {
             if !is_waiting {
                 self.before = windows_now();
             }
+            self.opened_from = self.title();
             let is_address = crate::executor::resolve_open_target(name).starts_with("http");
             let mut executor = crate::executor::Executor::new(bluemoon_core::Mode::Drive);
             let command = bluemoon_core::dsl::Command::Open {
@@ -2301,11 +2474,38 @@ mod real {
         fn newest_text(&self) -> Option<String> {
             self.newest_text.clone()
         }
+
+        fn handle(&self) -> isize {
+            self.home
+        }
+
+        fn app(&self) -> String {
+            winlist::foreground().map(|w| w.exe).unwrap_or_default()
+        }
+
+        fn folder(&mut self) -> Option<PathBuf> {
+            let hwnd = self.front().ok()?;
+            files::folder_of(hwnd)
+        }
+
+        fn is_opening(&mut self) -> bool {
+            // A page shows in the browser that is there, and each read waits for it.
+            let Some((name, _)) = self.launched.as_ref().filter(|_| self.opened.is_none()) else {
+                return false;
+            };
+            winlist::foreground().is_none_or(|front| {
+                front.hwnd == self.home
+                    && front.title == self.opened_from
+                    && !is_what_it_opened(name, Duration::ZERO, &front.title, &front.exe)
+            })
+        }
     }
 }
 
 #[cfg(test)]
 mod chain_tests;
+#[cfg(test)]
+mod work_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2859,7 +3059,7 @@ mod tests {
     fn a_question_gets_its_answer_at_once() {
         assert!(is_question("Which month had the highest income?"));
         assert!(!is_question("fill in the form"));
-        assert_eq!(tidy("  March \t 143\n\n  5,870 "), "March 143\n5,870");
+        assert_eq!(tidy("  March \t 143\n\n  5,870 ", true), "March 143\n5,870");
     }
 
     #[test]

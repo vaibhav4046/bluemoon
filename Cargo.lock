@@ -305,6 +305,7 @@ dependencies = [
  "clap",
  "dirs",
  "futures-util",
+ "jpeg-encoder",
  "parking_lot",
  "rand 0.8.8",
  "reqwest",

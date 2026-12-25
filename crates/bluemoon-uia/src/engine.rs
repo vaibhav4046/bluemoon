@@ -82,6 +82,7 @@ enum UiaRequest {
     Text {
         hwnd: isize,
         max: i32,
+        end: i32,
         reply: Reply<String>,
     },
     Under {
@@ -202,9 +203,16 @@ impl UiaEngine {
 
     /// The text of the page or the document in a window, up to `max` characters.
     pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+        self.text_with_end(hwnd, max, 0)
+    }
+
+    /// The first `max` characters, and for a longer text also its last `end`
+    /// characters after them.
+    pub fn text_with_end(&self, hwnd: isize, max: i32, end: i32) -> Result<String, UiaError> {
         self.ask(Duration::from_secs(3), |reply| UiaRequest::Text {
             hwnd,
             max,
+            end,
             reply,
         })
     }
@@ -298,8 +306,13 @@ fn com_thread(
                     UiaRequest::Focus { reply } => {
                         let _ = reply.send(automation.focus());
                     }
-                    UiaRequest::Text { hwnd, max, reply } => {
-                        let _ = reply.send(automation.text(hwnd, max));
+                    UiaRequest::Text {
+                        hwnd,
+                        max,
+                        end,
+                        reply,
+                    } => {
+                        let _ = reply.send(automation.text(hwnd, (max, end)));
                     }
                     UiaRequest::Under { at, reply } => {
                         let _ = reply.send(automation.under(at));
@@ -784,9 +797,13 @@ mod win {
         }
 
         /// The text of the largest document in these elements. None when no
-        /// document answers.
-        fn longest_text(elements: &[IUIAutomationElement], max: i32) -> Option<String> {
-            use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
+        /// document answers. The size is the most characters of its start and
+        /// of its end.
+        fn longest_text(elements: &[IUIAutomationElement], size: (i32, i32)) -> Option<String> {
+            use windows::Win32::UI::Accessibility::{
+                IUIAutomationTextPattern, IUIAutomationTextRange, UIA_TextPatternId,
+            };
+            let mut range_of_best: Option<IUIAutomationTextRange> = None;
             let until = Instant::now() + TEXT_READ;
             let mut best: Option<String> = None;
             let mut has_document = false;
@@ -803,26 +820,51 @@ mod win {
                     }
                     el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                         .and_then(|p| p.DocumentRange())
-                        .and_then(|range| range.GetText(max))
+                        .and_then(|range| Ok((range.GetText(size.0)?, range)))
                 };
                 // The page is the longest text. Frames and panels are shorter.
-                if let Ok(text) = text.map(|t| t.to_string()) {
+                if let Ok((text, range)) = text.map(|(t, range)| (t.to_string(), range)) {
                     if best.as_ref().is_none_or(|b| text.len() > b.len()) {
                         best = Some(text);
+                        range_of_best = Some(range);
+                    }
+                }
+            }
+            let is_cut = |t: &String| t.encode_utf16().count() >= size.0.max(0) as usize;
+            if let (Some(text), Some(range)) = (&mut best, range_of_best) {
+                if size.1 > 0 && is_cut(text) && Instant::now() < until {
+                    // SAFETY: as above.
+                    if let Ok(end) = unsafe { Self::end_of(&range, size.1) } {
+                        text.push_str("\n(...)\n");
+                        text.push_str(&end);
                     }
                 }
             }
             best.or_else(|| (!has_document).then(String::new))
         }
 
-        pub fn text(&mut self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+        unsafe fn end_of(
+            range: &windows::Win32::UI::Accessibility::IUIAutomationTextRange,
+            count: i32,
+        ) -> windows::core::Result<String> {
+            use windows::Win32::UI::Accessibility::{
+                TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+            };
+            let start = TextPatternRangeEndpoint_Start;
+            let end = range.Clone()?;
+            end.MoveEndpointByRange(start, range, TextPatternRangeEndpoint_End)?;
+            end.MoveEndpointByUnit(start, TextUnit_Character, -count)?;
+            Ok(end.GetText(count)?.to_string())
+        }
+
+        pub fn text(&mut self, hwnd: isize, size: (i32, i32)) -> Result<String, UiaError> {
             let of_table = self
                 .last
                 .as_ref()
                 .filter(|w| w.hwnd == hwnd && w.is_new && w.used.elapsed() < TEXT_AFTER_TABLE);
             if let Some(walk) = of_table {
                 self.limit(Some(TEXT_READ));
-                let text = Self::longest_text(&walk.elements, max);
+                let text = Self::longest_text(&walk.elements, size);
                 self.limit(None);
                 if let Some(text) = text {
                     return Ok(text);
@@ -831,7 +873,7 @@ mod win {
             // The documents of the last walk are gone, so find the new ones.
             let (elements, _) = self.walk_within(hwnd, Some(TEXT_WALK))?;
             self.limit(Some(TEXT_READ));
-            let text = Self::longest_text(&elements, max);
+            let text = Self::longest_text(&elements, size);
             self.limit(None);
             Ok(text.unwrap_or_default())
         }

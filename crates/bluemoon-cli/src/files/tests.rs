@@ -1,0 +1,259 @@
+use super::*;
+
+/// Reads one line as the agent does.
+fn line(text: &str) -> FileAct {
+    let (verb, rest) = text.split_once(' ').unwrap();
+    parse(verb, rest).unwrap_or_else(|| panic!("{text}"))
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let all = entries(folder).unwrap();
+    all.into_iter().map(|(name, _)| name).collect()
+}
+
+fn put(folder: &Path, some: &[&str]) {
+    for name in some {
+        fs::write(folder.join(name), name).unwrap();
+    }
+}
+
+/// Does one line. The person says no to each question.
+fn go(folder: &Path, text: &str) -> Result<String, String> {
+    let stop = AtomicBool::new(false);
+    run(folder, &line(text), "show the prices", &stop, &mut |_| {
+        false
+    })
+}
+
+#[test]
+fn each_line_is_read() {
+    let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let (a, b) = two("a.txt", "b.txt");
+    assert_eq!(
+        line("rename \"a.txt\" to \"b.txt\""),
+        FileAct::Rename(a.clone(), b.clone())
+    );
+    assert_eq!(
+        line("copy \"a.txt\" to \"b.txt\""),
+        FileAct::Make(b.clone(), vec![a.clone()], How::default())
+    );
+    assert_eq!(
+        line("move \"a.txt\", \"b.txt\" into \"Old\""),
+        FileAct::Move(vec![a.clone(), b.clone()], "Old".into())
+    );
+    assert_eq!(
+        line("make \"n.mp4\" from \"a.txt\" start 4.5 end 1:30 mute size 640x360 turn 90"),
+        FileAct::Make(
+            "n.mp4".into(),
+            vec![a],
+            How {
+                start: Some(4500),
+                end: Some(90_000),
+                is_mute: true,
+                size: Some((640, 360)),
+                turn: Some(90),
+            }
+        )
+    );
+    assert_eq!(
+        line("write \"b.txt\" \"x,1.5\\ny,\"q\",2.5\""),
+        FileAct::Write(b, "x,1.5\ny,\"q\",2.5".into())
+    );
+}
+
+#[test]
+fn a_line_that_is_not_clear_fails_and_a_sentence_is_no_line() {
+    for text in [
+        "make \"a.mp4\" from \"b.mp4\" fast",
+        "make \"a.mp4\" from \"b.mp4\" size big",
+        "make \"a.png\" from \"b.png\" turn 45",
+        "make \"a.zip\"",
+        "move \"a\" \"b\"",
+        "rename \"a\" to \"b\" \"c\"",
+        "copy \"a\" to \"b\" mute",
+    ] {
+        assert!(matches!(line(text), FileAct::Unclear(_)), "{text}");
+    }
+    assert_eq!(parse("Make", "sure that \"Save\" is there"), None);
+    assert_eq!(parse("move", "#3"), None);
+    for cut in [
+        "rename \"a\" to \"b",
+        "write \"a.txt\" \"one",
+        "write \"a.txt\"",
+    ] {
+        let (verb, rest) = cut.split_once(' ').unwrap();
+        assert!(is_cut(verb, rest) && parse(verb, rest).is_none(), "{cut}");
+    }
+}
+
+#[test]
+fn a_name_never_leaves_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("in");
+    fs::create_dir(&inner).unwrap();
+    put(dir.path(), &["secret.txt"]);
+    put(&inner, &["a.txt"]);
+    for text in [
+        "read \"..\\secret.txt\"",
+        "read \"../secret.txt\"",
+        "rename \"a.txt\" to \"..\\b.txt\"",
+        "copy \"a.txt\" to \"C:b.txt\"",
+        "move \"a.txt\" to \"..\"",
+        "folder \"nul\"",
+        "write \"b.txt:x\" \"1\"",
+        "write \"run.bat\" \"1\"",
+        "rename \"a.txt\" to \"a.exe\"",
+    ] {
+        assert!(go(&inner, text).is_err(), "{text}");
+    }
+    assert_eq!(names(&inner), ["a.txt"]);
+    assert_eq!(names(dir.path()), ["in", "secret.txt"]);
+}
+
+#[test]
+fn text_files_are_read_and_made_but_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    fs::write(at.join("prices.csv"), "\u{feff}a,1\r\nb,2\r\n").unwrap();
+    put(at, &["other.txt", "photo.png"]);
+    let text = go(at, "read \"prices\"").unwrap();
+    assert!(text.contains("a,1\r\nb,2"), "{text}");
+    // The person did not name this file, so there is a question.
+    assert!(go(at, "read \"other.txt\"").unwrap_err().contains("agree"));
+    assert!(go(at, "read \"photo\"").is_err());
+    go(at, "write \"high.csv\" \"a,1\\nb,2.5\"").unwrap();
+    assert_eq!(
+        fs::read_to_string(at.join("high.csv")).unwrap(),
+        "a,1\nb,2.5"
+    );
+    assert!(go(at, "write \"high.csv\" \"\"").is_err());
+    assert_eq!(
+        fs::read_to_string(at.join("high.csv")).unwrap(),
+        "a,1\nb,2.5"
+    );
+}
+
+#[test]
+fn a_name_without_its_ending_finds_one_file_only() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &["a.txt", "b.txt", "b.pdf"]);
+    assert!(find(dir.path(), "A").is_ok());
+    assert!(find(dir.path(), "b").is_err());
+    assert!(find(dir.path(), "b.pdf").is_ok());
+    let list = listing(dir.path()).unwrap();
+    assert!(list.contains("\"b.pdf\", \"b.txt\"") && list.contains("Folders in it: none"));
+}
+
+#[cfg(windows)]
+#[test]
+fn files_are_copied_renamed_and_moved_with_their_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    put(at, &["one.pdf", "two.pdf", "three.txt"]);
+    go(at, "copy \"three\" to \"four\"").unwrap();
+    assert_eq!(
+        fs::read_to_string(at.join("four.txt")).unwrap(),
+        "three.txt"
+    );
+    go(at, "rename \"four\" to \"five.txt\"").unwrap();
+    let said = go(at, "move \"*.pdf\" to \"Old\"").unwrap();
+    assert!(said.contains("2 moved into \"Old\""), "{said}");
+    assert_eq!(names(at), ["five.txt", "Old", "three.txt"]);
+    assert_eq!(names(&at.join("Old")), ["one.pdf", "two.pdf"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn nothing_is_replaced_and_no_half_of_the_work_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    put(at, &["a.txt", "b.txt"]);
+    fs::create_dir(at.join("Old")).unwrap();
+    fs::write(at.join("Old").join("b.txt"), "keep").unwrap();
+    for text in [
+        "copy \"a\" to \"b\"",
+        "rename \"a\" to \"b.txt\"",
+        "move \"a\" \"b\" to \"Old\"",
+        "make \"b.txt\" from \"a\"",
+        "move \"Old\" to \"Old\"",
+    ] {
+        assert!(go(at, text).is_err(), "{text}");
+    }
+    assert_eq!(names(at), ["a.txt", "b.txt", "Old"]);
+    let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+    assert_eq!(read(at.join("b.txt")), "b.txt");
+    assert_eq!(read(at.join("Old").join("b.txt")), "keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_zip_has_all_files_and_a_failed_one_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    fs::create_dir(at.join("pack")).unwrap();
+    put(&at.join("pack"), &["a.txt", "\u{65e5}.txt"]);
+    put(at, &["@b.txt"]);
+    go(at, "make \"all.zip\" from \"pack\" \"@b.txt\"").unwrap();
+    let bytes = fs::read(at.join("all.zip")).unwrap();
+    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(has("pack/a.txt") && has("pack/\u{65e5}.txt") && has("@b.txt"));
+
+    let stop = AtomicBool::new(true);
+    let act = line("make \"stopped.zip\" from \"pack\"");
+    let _ = run(at, &act, "", &stop, &mut |_| false);
+    assert!(go(at, "make \"bad.png\" from \"@b.txt\"").is_err());
+    put(at, &["broken.png"]);
+    assert!(go(at, "make \"bad.png\" from \"broken.png\" turn 90").is_err());
+    assert!(!at.join("bad.png").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_picture_turns_and_changes_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    let pixels = vec![200u8; 40 * 20 * 3];
+    jpeg_encoder::Encoder::new_file(at.join("photo.jpg"), 90)
+        .unwrap()
+        .encode(&pixels, 40, 20, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    go(at, "make \"out.png\" from \"photo\" turn 90").unwrap();
+    // A PNG has its width and height at a fixed place.
+    let png = fs::read(at.join("out.png")).unwrap();
+    let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((side(16), side(20)), (20, 40));
+    go(at, "make \"small.png\" from \"photo\" size 10x30 turn 90").unwrap();
+    let png = fs::read(at.join("small.png")).unwrap();
+    let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((side(16), side(20)), (10, 30));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_video_is_cut_joined_made_small_and_made_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    // Some editions of Windows have no video parts.
+    if let Err(why) = media::tests::sample(&at.join("clip.mp4"), 6) {
+        eprintln!("not tested: {why}");
+        return;
+    }
+    let look = |name: &str| media::tests::look(&at.join(name)).unwrap();
+    go(at, "make \"out.mp4\" from \"clip\" start 2").unwrap();
+    let (seconds, size, _) = look("out.mp4");
+    assert!((seconds - 4.0).abs() < 0.4, "{seconds}");
+    assert_eq!(size, (320, 180));
+    go(
+        at,
+        "make \"small.mp4\" from \"clip\" size 160x90 mute end 3",
+    )
+    .unwrap();
+    let (seconds, size, has_sound) = look("small.mp4");
+    assert!((seconds - 3.0).abs() < 0.4, "{seconds}");
+    assert_eq!((size, has_sound), ((160, 90), false));
+    go(at, "make \"both.mp4\" from \"out.mp4\" \"small.mp4\"").unwrap();
+    let (seconds, _, _) = look("both.mp4");
+    assert!((seconds - 7.0).abs() < 0.6, "{seconds}");
+    assert!(go(at, "make \"none.mp4\" from \"clip\" start 9").is_err());
+    assert!(!at.join("none.mp4").exists());
+}

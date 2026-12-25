@@ -202,6 +202,12 @@ fn one_walk_gives_the_list_the_text_and_the_handle() {
         assert!(engine
             .text(hwnd, 100)
             .is_ok_and(|t| t.starts_with("The words of the page")));
+        let cut = engine.text_with_end(hwnd, 9, 4).unwrap();
+        assert!(
+            cut.starts_with("The words") && cut.contains("(...)"),
+            "{cut}"
+        );
+        assert!(cut.trim_end().ends_with("page"), "{cut}");
         assert_eq!(ASKED.load(Ordering::SeqCst), asked, "the text read again");
 
         // An action uses the handle of the list, and checks it first.

@@ -153,6 +153,7 @@ You do not need the mouse. These commands use no model.
 | "Start captions", "Stop captions" | Shows the words of the sound that the PC plays |
 | "Translate this to Hindi" | Shows the sound as text in that language |
 | "New folder called Taxes", "Rename this to Report" | Works in File Explorer |
+| "Move the PDF files into a folder called Bills", "Compress the folder photos", "Cut the first 5 seconds off the video trip" | Works on the files of the folder in front. It never replaces a file. |
 | "I meant open Claude" | Does that, and learns what the last sentence meant |
 | "Save this as morning", then "Start my morning" | Saves your last commands, then does them in a row |
 | "When I say my street, write 12 Moon Street" | Writes that text for you, in dictation too |
