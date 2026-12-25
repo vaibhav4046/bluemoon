@@ -164,7 +164,8 @@ $file = [IO.File]::Open($env:BM_ZIP, 'Create')
 $zip = New-Object IO.Compression.ZipArchive($file, 'Create')
 function Add-One($path, $name) {
     $item = Get-Item -LiteralPath $path -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    # A OneDrive file is also a reparse point. Only a link goes to another place.
+    if ($item.LinkType -eq 'SymbolicLink' -or $item.LinkType -eq 'Junction') { return }
     if (-not $item.PSIsContainer) {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.FullName, $name)
         return

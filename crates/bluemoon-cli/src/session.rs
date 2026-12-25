@@ -719,11 +719,21 @@ impl Session {
                         crate::voice_ui::UiCommand::Point { target } => Some(target.clone()),
                         _ => None,
                     };
-                    let is_click = matches!(command, crate::voice_ui::UiCommand::Click { .. });
+                    // A number belongs to the list on the screen. The agent counts
+                    // its own way, so it never gets one.
+                    let is_named_click = matches!(
+                        &command,
+                        crate::voice_ui::UiCommand::Click { target, .. }
+                            if !crate::voice_ui::is_number(target)
+                    );
                     let result = self.ui.run(command, self.overlay.as_deref());
                     // No control has that name: "the cheapest flight" is no name of a
                     // button, and a page can still load. The agent reads the window.
-                    if is_click && matches!(&result, Err(e) if e.contains("do not see")) {
+                    if is_named_click && matches!(&result, Err(e) if e.contains("do not see")) {
+                        // A task that runs gets the words. A second agent never starts.
+                        if desktop.steer(&task).is_ok() {
+                            return Ok(());
+                        }
                         return desktop.run_task(&task, None, None).map(|_| ());
                     }
                     // No control has that name, so a model looks at the screen.

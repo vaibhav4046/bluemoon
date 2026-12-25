@@ -154,6 +154,11 @@ pub fn find_control<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a 
     })
 }
 
+/// Is this a number of the list on the screen, not the name of a control?
+pub fn is_number(target: &str) -> bool {
+    number(target).is_some()
+}
+
 /// A spoken number, as digits or as a word up to twenty.
 fn number(text: &str) -> Option<u32> {
     const WORDS: [&str; 20] = [
@@ -460,6 +465,12 @@ mod tests {
                 started.elapsed().as_millis()
             );
         }
+    }
+
+    #[test]
+    fn a_number_is_not_a_name() {
+        assert!(is_number("40") && is_number("two"));
+        assert!(!is_number("comments") && !is_number("423 comments"));
     }
 
     #[test]

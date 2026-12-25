@@ -941,10 +941,27 @@ pub(crate) fn is_program_file(name: &str) -> bool {
 
 /// Does this item of File Explorer run a program when it opens?
 fn runs_in_explorer(window: &mut dyn Window, item: &str) -> bool {
+    let folders = match window.folder() {
+        Some(folder) => vec![folder],
+        // The desktop is a window of Explorer with no folder of its own.
+        None => desktop_folders(),
+    };
     is_program_file(item)
-        || window
-            .folder()
-            .is_some_and(|folder| crate::files::hides_program(&folder, item))
+        || folders
+            .iter()
+            .any(|folder| crate::files::hides_program(folder, item))
+}
+
+/// The places whose files are on the desktop.
+fn desktop_folders() -> Vec<PathBuf> {
+    [
+        ("USERPROFILE", "Desktop"),
+        ("OneDrive", "Desktop"),
+        ("PUBLIC", "Desktop"),
+    ]
+    .iter()
+    .filter_map(|(var, name)| Some(PathBuf::from(std::env::var_os(var)?).join(name)))
+    .collect()
 }
 
 /// An application or a website by its name. Never a file or a script.

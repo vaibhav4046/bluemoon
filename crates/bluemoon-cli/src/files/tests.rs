@@ -331,3 +331,29 @@ fn a_second_try_does_not_put_a_folder_inside_its_own_part() {
     assert!(super::copy_into(&from, &to).is_err());
     assert!(!to.join("Photos").exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn a_zip_skips_a_link_and_nothing_else() {
+    // OneDrive files are reparse points too, so the script looks at the link type.
+    let script = include_str!("shell.rs");
+    assert!(script.contains("$item.LinkType -eq 'Junction'"));
+    assert!(!script.contains("[IO.FileAttributes]::ReparsePoint"));
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    fs::create_dir(at.join("pack")).unwrap();
+    fs::create_dir(at.join("other")).unwrap();
+    put(&at.join("pack"), &["a.txt"]);
+    put(&at.join("other"), &["outside.txt"]);
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(at.join("pack").join("link"))
+        .arg(at.join("other"))
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    go(at, "make \"all.zip\" from \"pack\"").unwrap();
+    let bytes = fs::read(at.join("all.zip")).unwrap();
+    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(has("pack/a.txt") && !has("outside.txt"));
+}
