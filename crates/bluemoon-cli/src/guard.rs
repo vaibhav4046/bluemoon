@@ -47,6 +47,24 @@ pub fn while_asking<T>(ask: impl FnOnce() -> T) -> T {
     answer
 }
 
+/// Run `work` until it ends, or until `is_over` is true. A model that is slow
+/// or dead must not hold a "stop": the drop of `work` ends its request.
+pub async fn unless<T>(
+    is_over: impl Fn() -> bool,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let watch = async {
+        while !is_over() {
+            tokio::time::sleep(LOOK).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = watch => None,
+        done = work => Some(done),
+    }
+}
+
 /// Watches the user until it goes away.
 pub struct Guard {
     done: Arc<AtomicBool>,
@@ -119,6 +137,101 @@ fn shared_state(tolerance: i32) -> Arc<HookState> {
         .clone();
     state.set_deadzone_px(tolerance);
     state
+}
+
+/// A model server that takes the question and then says nothing for 60 s. The
+/// receiver gets one message when the caller ends the connection.
+#[cfg(test)]
+pub(crate) fn stalled_model() -> (
+    Arc<dyn bluemoon_llm::ModelProvider>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    use std::io::Read;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let (ended, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut call in server.incoming().flatten() {
+            let ended = ended.clone();
+            std::thread::spawn(move || {
+                let _ = call.set_read_timeout(Some(Duration::from_secs(60)));
+                while matches!(call.read(&mut [0; 4096]), Ok(n) if n > 0) {}
+                let _ = ended.send(());
+            });
+        }
+    });
+    let model = bluemoon_llm::openai_compat::OpenAiCompat::new("fake:x", url, None, vec![], 60);
+    (Arc::new(model), rx)
+}
+
+/// A desktop that only notes its tasks. Each of them has this status.
+#[cfg(test)]
+pub(crate) struct FakeDesktop {
+    pub asked: Mutex<Vec<String>>,
+    status: &'static str,
+}
+
+#[cfg(test)]
+impl FakeDesktop {
+    pub fn new(status: &'static str) -> Self {
+        Self {
+            asked: Mutex::default(),
+            status,
+        }
+    }
+}
+
+#[cfg(test)]
+impl bluemoon_mcp::DesktopControl for FakeDesktop {
+    fn observe(&self) -> Result<bluemoon_mcp::Observation, String> {
+        Err("no screen".into())
+    }
+    fn run_task(&self, text: &str, _: Option<String>, _: Option<String>) -> Result<u64, String> {
+        self.asked.lock().push(text.into());
+        Ok(self.asked.lock().len() as u64)
+    }
+    fn task_status(&self, id: u64) -> Result<bluemoon_mcp::TaskState, String> {
+        self.tasks()?
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| "no task".into())
+    }
+    fn tasks(&self) -> Result<Vec<bluemoon_mcp::TaskState>, String> {
+        let count = self.asked.lock().len() as u64;
+        let task = |id| bluemoon_mcp::TaskState {
+            id,
+            status: self.status.into(),
+            summary: String::new(),
+        };
+        Ok((1..=count).map(task).collect())
+    }
+    fn act(&self, _: &[String]) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn stop(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_mode(&self, _: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+    fn decide(
+        &self,
+        _: &[bluemoon_mcp::DecisionQuestion],
+    ) -> Result<Vec<bluemoon_mcp::DecisionAnswer>, String> {
+        Err("no decider".into())
+    }
+}
+
+/// A stop flag that gets set after `ms`.
+#[cfg(test)]
+pub(crate) fn stop_after(ms: u64) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        flag.store(true, Ordering::SeqCst);
+    });
+    stop
 }
 
 #[cfg(test)]

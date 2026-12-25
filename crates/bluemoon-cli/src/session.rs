@@ -556,6 +556,7 @@ impl Session {
         const LONGEST: Duration = Duration::from_secs(120);
         for (n, step) in steps.iter().enumerate() {
             self.say(&format!("{} of {}: {step}", n + 1, steps.len()));
+            let newest = desktop.tasks()?.iter().map(|t| t.id).max();
             // The user saved this step, so it needs no "confirm". The
             // application itself can still offer to save.
             match close_target(step) {
@@ -570,6 +571,14 @@ impl Session {
                 && desktop.tasks()?.iter().any(|t| t.status == "running")
             {
                 std::thread::sleep(Duration::from_millis(200));
+            }
+            // The user stopped this step, so the next steps do not start.
+            if desktop
+                .tasks()?
+                .iter()
+                .any(|t| t.status == "stopped" && Some(t.id) > newest)
+            {
+                break;
             }
             std::thread::sleep(Duration::from_millis(400));
         }
@@ -794,6 +803,16 @@ mod tests {
 
     use super::*;
     use crate::flow::{speech, PARTIAL_EVERY_S};
+
+    #[test]
+    fn a_stopped_step_ends_the_routine() {
+        let desktop = crate::guard::FakeDesktop::new("stopped");
+        let steps = ["tidy these messy things", "polish those rough drafts"]
+            .map(|task| format!("Blue Moon, {task}"));
+        let mut session = Session::new(Arc::default(), None);
+        session.routine(&steps, &desktop).unwrap();
+        assert_eq!(desktop.asked.lock().len(), 1);
+    }
 
     #[test]
     fn an_old_document_is_not_a_new_one() {

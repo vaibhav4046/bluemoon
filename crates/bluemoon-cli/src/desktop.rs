@@ -740,6 +740,7 @@ impl DesktopControl for LocalDesktop {
                 _ => Arc::new(HeuristicScorer),
             };
 
+            let told = stop.clone();
             let mut brain = crate::brain::Brain::new(
                 Arc::from(provider),
                 Gate::new(cfg.safety.clone()),
@@ -773,7 +774,9 @@ impl DesktopControl for LocalDesktop {
                 });
             let mut facts = crate::memory::Memory::load().notes().to_vec();
             if let Some(m) = &memory {
-                facts.extend(rt.block_on(m.recall(&text)));
+                let is_over = || told.load(Ordering::SeqCst);
+                let recalled = rt.block_on(crate::guard::unless(is_over, m.recall(&text)));
+                facts.extend(recalled.unwrap_or_default());
             }
             if !facts.is_empty() {
                 brain = brain.with_memories(facts);

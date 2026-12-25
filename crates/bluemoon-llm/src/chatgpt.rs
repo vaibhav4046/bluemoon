@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc;
 
 pub const TOOL_NAME: &str = "freefall_commands";
@@ -261,6 +262,37 @@ pub fn login_status(codex: &Path) -> &'static str {
     }
 }
 
+/// The CLI process of one turn. It dies with the turn, and at once when nobody
+/// reads the answer: a stopped task must not leave it at work.
+struct Cli(Arc<Mutex<Child>>);
+
+impl Cli {
+    fn new(child: Child, is_gone: impl Fn() -> bool + Send + 'static) -> Self {
+        let child = Arc::new(Mutex::new(child));
+        let watched = Arc::downgrade(&child);
+        std::thread::spawn(move || {
+            while let Some(child) = watched.upgrade() {
+                if is_gone() {
+                    // The read of its answer then ends.
+                    let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+                    break;
+                }
+                drop(child);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        Self(child)
+    }
+}
+
+impl Drop for Cli {
+    fn drop(&mut self) {
+        let mut child = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Provider running turns via the user's authenticated Codex CLI (`app-server`).
 pub struct ChatGptCodexProvider {
     name: String,
@@ -291,7 +323,11 @@ impl ChatGptCodexProvider {
         })
     }
 
-    fn run_turn_blocking(&self, req: &ChatRequest) -> Result<Vec<String>, ProviderError> {
+    fn run_turn_blocking(
+        &self,
+        req: &ChatRequest,
+        is_gone: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Vec<String>, ProviderError> {
         let empty_dir =
             std::env::temp_dir().join(format!("bluemoon-codex-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&empty_dir).map_err(|e| ProviderError::Transport(e.to_string()))?;
@@ -322,6 +358,7 @@ impl ChatGptCodexProvider {
             .stdout
             .take()
             .ok_or_else(|| ProviderError::Transport("codex stdout unavailable".into()))?;
+        let _cli = Cli::new(child, is_gone);
 
         let system_text: String = req
             .messages
@@ -384,8 +421,6 @@ impl ChatGptCodexProvider {
             };
             if let Some(id) = v.get("id").and_then(Value::as_u64) {
                 if let Some(err) = v.get("error") {
-                    let _ = child.kill();
-                    let _ = child.wait();
                     return Err(ProviderError::Protocol(format!("codex error: {err}")));
                 }
                 if id == init_id {
@@ -419,8 +454,6 @@ impl ChatGptCodexProvider {
                         .unwrap_or("")
                         .to_string();
                     if thread_id.is_empty() {
-                        let _ = child.kill();
-                        let _ = child.wait();
                         return Err(ProviderError::Protocol(
                             "codex thread/start returned no thread id".into(),
                         ));
@@ -469,15 +502,11 @@ impl ChatGptCodexProvider {
                                 }),
                             );
                         } else {
-                            let _ = child.kill();
-                            let _ = child.wait();
                             return Err(ProviderError::Protocol(
                                 "codex called disallowed tool".into(),
                             ));
                         }
                     } else {
-                        let _ = child.kill();
-                        let _ = child.wait();
                         return Err(ProviderError::Protocol(
                             "codex requested disallowed approval/action".into(),
                         ));
@@ -490,8 +519,6 @@ impl ChatGptCodexProvider {
             if method == "item/started" || method == "item/completed" {
                 if let Some(kind) = v["params"]["item"]["type"].as_str() {
                     if !ALLOWED_ITEMS.contains(&kind) {
-                        let _ = child.kill();
-                        let _ = child.wait();
                         return Err(ProviderError::Protocol(format!(
                             "codex used forbidden item type {kind}"
                         )));
@@ -501,8 +528,6 @@ impl ChatGptCodexProvider {
                 break;
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
         Ok(collected_lines)
     }
 }
@@ -525,6 +550,9 @@ impl ModelProvider for ChatGptCodexProvider {
         let model = self.model.clone();
         let codex_bin = self.codex_bin.clone();
         let effort = self.effort.clone();
+        // Weak: the watch must not keep the answer open after the turn.
+        let reader = tx.downgrade();
+        let is_gone = move || reader.upgrade().is_some_and(|tx| tx.is_closed());
         tokio::task::spawn_blocking(move || {
             let p = ChatGptCodexProvider {
                 name,
@@ -532,7 +560,7 @@ impl ModelProvider for ChatGptCodexProvider {
                 codex_bin,
                 effort,
             };
-            match p.run_turn_blocking(&request) {
+            match p.run_turn_blocking(&request, is_gone) {
                 Ok(lines) => {
                     for line in lines {
                         if tx.blocking_send(Ok(format!("{line}\n"))).is_err() {
@@ -572,6 +600,36 @@ mod tests {
                 assert!(entry.is_absolute(), "relative PATH leaked: {entry:?}");
             }
         }
+    }
+
+    /// `cmd.exe` stands for a CLI that gives no answer: it waits at its prompt.
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_answer_kills_the_cli() {
+        use futures_util::StreamExt;
+        let provider = ChatGptCodexProvider {
+            name: "chatgpt:fake".into(),
+            model: String::new(),
+            codex_bin: PathBuf::from(std::env::var_os("ComSpec").unwrap()),
+            effort: String::new(),
+        };
+        let (done, over) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let mut answer = provider.stream(ChatRequest {
+                    messages: Vec::new(),
+                    images: Vec::new(),
+                    max_tokens: 1,
+                });
+                let wait = std::time::Duration::from_millis(300);
+                assert!(tokio::time::timeout(wait, answer.next()).await.is_err());
+            });
+            // This waits for the thread that reads the CLI.
+            drop(runtime);
+            let _ = done.send(());
+        });
+        assert!(over.recv_timeout(std::time::Duration::from_secs(2)).is_ok());
     }
 
     #[test]

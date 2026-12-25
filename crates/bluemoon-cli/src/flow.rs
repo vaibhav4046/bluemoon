@@ -443,6 +443,25 @@ fn push_turn(recent_turns: &mut std::collections::VecDeque<String>, heard: &str,
     recent_turns.push_back(format!("User: {} -> {}", heard.trim(), resolved.trim()));
 }
 
+/// A model call about one sentence must not hold the next one: it can be "stop".
+/// While a task runs and a newer sentence waits, the call ends with no answer.
+fn before_the_next<T>(
+    runtime: &tokio::runtime::Runtime,
+    waiting: &AtomicU32,
+    desktop: &dyn DesktopControl,
+    work: impl std::future::Future<Output = Option<T>>,
+) -> Option<T> {
+    let is_next = || {
+        waiting.load(Ordering::SeqCst) > 0
+            && desktop
+                .tasks()
+                .is_ok_and(|all| all.iter().any(|t| t.status == "running"))
+    };
+    runtime
+        .block_on(crate::guard::unless(is_next, work))
+        .flatten()
+}
+
 /// Listen until `stop` is set. `ready` gets the result of the start one time.
 pub fn listen(
     opts: FlowOptions,
@@ -507,6 +526,9 @@ pub fn listen(
     // Set when dictation stops, so queued speech is not typed afterwards.
     let closed = Arc::new(AtomicBool::new(false));
     let worker_closed = closed.clone();
+    // Sentences that wait for the worker.
+    let waiting = Arc::new(AtomicU32::new(0));
+    let worker_waiting = waiting.clone();
     let worker = std::thread::spawn(move || {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(r) => r,
@@ -533,6 +555,7 @@ pub fn listen(
                     (u, None, played, id)
                 }
                 Heard::Final(u, played, voiced, id, at) => {
+                    worker_waiting.fetch_sub(1, Ordering::SeqCst);
                     spoke_at = at;
                     (u, Some(voiced), played, id)
                 }
@@ -812,7 +835,10 @@ pub fn listen(
                 } else {
                     &[]
                 };
-                if let Some(clean) = runtime.block_on(crate::tidy::correct(agreed, words)) {
+                let tidied = crate::tidy::correct(agreed, words);
+                if let Some(clean) =
+                    before_the_next(&runtime, &worker_waiting, desktop.as_ref(), tidied)
+                {
                     println!("        cleaned: {clean}");
                     action = match action {
                         Action::Type(_) => Action::Type(clean),
@@ -926,12 +952,12 @@ pub fn listen(
                     )
                 };
                 let asked = Instant::now();
-                let meant = runtime.block_on(crate::intent::meaning_of_with_context(
-                    &models,
-                    query,
-                    &intent_ctx,
-                    &known,
-                ));
+                let meant = before_the_next(
+                    &runtime,
+                    &worker_waiting,
+                    desktop.as_ref(),
+                    crate::intent::meaning_of_with_context(&models, query, &intent_ctx, &known),
+                );
                 println!("        meaning: {} ms", asked.elapsed().as_millis());
                 match meant {
                     Some(Meaning::Command(command)) => {
@@ -1162,6 +1188,7 @@ pub fn listen(
             let spoke_at = Instant::now()
                 .checked_sub(Duration::from_secs_f64(silence))
                 .unwrap_or_else(Instant::now);
+            waiting.fetch_add(1, Ordering::SeqCst);
             if tx
                 .send(Heard::Final(u, over_audio, voiced, this, spoke_at))
                 .is_err()
@@ -1180,6 +1207,30 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_sentence_ends_a_model_call_while_a_task_runs() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let waiting = AtomicU32::new(1);
+        let slow = || async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Some(1)
+        };
+        let running = crate::guard::FakeDesktop::new("running");
+        running.run_task("x", None, None).unwrap();
+        let began = Instant::now();
+        assert_eq!(before_the_next(&runtime, &waiting, &running, slow()), None);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        // With no task, or with no newer sentence, the answer arrives.
+        let idle = crate::guard::FakeDesktop::new("done");
+        let quick = || async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Some(1)
+        };
+        assert_eq!(before_the_next(&runtime, &waiting, &idle, quick()), Some(1));
+        let none = AtomicU32::new(0);
+        assert_eq!(before_the_next(&runtime, &none, &running, quick()), Some(1));
+    }
 
     #[test]
     fn distraction_gate_ignores_chatter_and_allows_steering() {
