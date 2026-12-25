@@ -256,7 +256,7 @@ pub(crate) const STOPPED: &str = "stopped by the user";
 pub const HIDDEN: &str = "you hid this application from Blue Moon";
 pub const WINDOW_CHANGED: &str = "another window came to the front";
 /// A check for robots is for the person. This is what Blue Moon says.
-pub const HUMAN_CHECK: &str = "Do the robot check, then say continue.";
+pub const HUMAN_CHECK: &str = "Do the robot check, then say your request again.";
 
 /// Read the window. A check for robots is for the person, so the work ends.
 fn read_window(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
@@ -3346,6 +3346,7 @@ mod tests {
         page.controls[3] = control(4, "CheckBox", "I'm not a robot", Some("off"));
         let (outcome, prompts) = go(&mut page, &["press #4"]);
         assert_eq!(outcome, Outcome::Stopped(HUMAN_CHECK.into()));
+        assert!(HUMAN_CHECK.ends_with("say your request again."));
         assert!(prompts.is_empty(), "{prompts:?}");
         assert!(page.pressed.is_empty());
     }

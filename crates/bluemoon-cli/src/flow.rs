@@ -3,6 +3,7 @@
 //! Plain speech goes into the focused field. Speech that starts with the wake
 //! words goes to the agent, through the same safety gate as typed tasks.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -443,23 +444,49 @@ fn push_turn(recent_turns: &mut std::collections::VecDeque<String>, heard: &str,
     recent_turns.push_back(format!("User: {} -> {}", heard.trim(), resolved.trim()));
 }
 
-/// A model call about one sentence must not hold the next one: it can be "stop".
-/// While a task runs and a newer sentence waits, the call ends with no answer.
-fn before_the_next<T>(
+/// A model call about one sentence must not hold a "stop" that comes after it.
+/// Then the task stops at once, the sentences before the stop go, and the answer
+/// is `None`. All other words wait in the queue for their turn.
+fn unless_a_stop_comes<T>(
     runtime: &tokio::runtime::Runtime,
-    waiting: &AtomicU32,
+    queue: &mut (&mpsc::Receiver<Heard>, &mut VecDeque<Heard>),
+    (stt, rate): (&dyn SttProvider, u32),
+    is_stop: impl Fn(&str) -> bool,
     desktop: &dyn DesktopControl,
-    work: impl std::future::Future<Output = Option<T>>,
+    work: impl std::future::Future<Output = T>,
 ) -> Option<T> {
-    let is_next = || {
-        waiting.load(Ordering::SeqCst) > 0
-            && desktop
-                .tasks()
-                .is_ok_and(|all| all.iter().any(|t| t.status == "running"))
+    let (rx, later) = queue;
+    let stop_comes = async {
+        loop {
+            let Ok(heard) = rx.try_recv() else {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                continue;
+            };
+            // Into the queue first: the sentence stays when `work` ends now.
+            later.push_back(heard);
+            if let Some(Heard::Final(utterance, ..)) = later.back() {
+                let said = stt.transcribe(utterance, rate).await;
+                if said.is_ok_and(|words| is_stop(&words)) {
+                    return;
+                }
+            }
+        }
     };
-    runtime
-        .block_on(crate::guard::unless(is_next, work))
-        .flatten()
+    let done = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            done = work => Some(done),
+            () = stop_comes => None,
+        }
+    });
+    if done.is_none() {
+        // Stopping is safe, so its result needs no message.
+        let _ = desktop.stop();
+        let stop = later.pop_back();
+        later.retain(|heard| matches!(heard, Heard::Partial(..)));
+        later.extend(stop);
+    }
+    done
 }
 
 /// Listen until `stop` is set. `ready` gets the result of the start one time.
@@ -526,9 +553,6 @@ pub fn listen(
     // Set when dictation stops, so queued speech is not typed afterwards.
     let closed = Arc::new(AtomicBool::new(false));
     let worker_closed = closed.clone();
-    // Sentences that wait for the worker.
-    let waiting = Arc::new(AtomicU32::new(0));
-    let worker_waiting = waiting.clone();
     let worker = std::thread::spawn(move || {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(r) => r,
@@ -548,14 +572,15 @@ pub fn listen(
             std::collections::VecDeque::with_capacity(4);
         // The sentence in which the window was already read.
         let mut read_in: Option<u64> = None;
-        for heard in rx {
+        // Sentences that came while a model call ran.
+        let mut later = VecDeque::new();
+        while let Some(heard) = later.pop_front().or_else(|| rx.recv().ok()) {
             let (utterance, voiced_end, over_audio, id) = match heard {
                 Heard::Partial(u, played, id) => {
                     prewarm(&settings);
                     (u, None, played, id)
                 }
                 Heard::Final(u, played, voiced, id, at) => {
-                    worker_waiting.fetch_sub(1, Ordering::SeqCst);
                     spoke_at = at;
                     (u, Some(voiced), played, id)
                 }
@@ -835,10 +860,16 @@ pub fn listen(
                 } else {
                     &[]
                 };
-                let tidied = crate::tidy::correct(agreed, words);
-                if let Some(clean) =
-                    before_the_next(&runtime, &worker_waiting, desktop.as_ref(), tidied)
-                {
+                let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
+                // A stop keeps the dictated words as they are.
+                if let Some(Some(clean)) = unless_a_stop_comes(
+                    &runtime,
+                    &mut (&rx, &mut later),
+                    (stt.as_ref(), rate),
+                    |said| route_in(said, awake, control) == Action::Stop,
+                    desktop.as_ref(),
+                    crate::tidy::correct(agreed, words),
+                ) {
                     println!("        cleaned: {clean}");
                     action = match action {
                         Action::Type(_) => Action::Type(clean),
@@ -899,7 +930,7 @@ pub fn listen(
             // "yes" to a task that Blue Moon offered.
             let accepted = for_us
                 .as_ref()
-                .and_then(|_| session.accepted_task(&sentence, desktop.as_ref()));
+                .and_then(|_| session.accepted_task(&sentence));
             let mut decided = accepted.is_some();
             if let Some(task) = accepted {
                 action = Action::Command(task);
@@ -952,12 +983,17 @@ pub fn listen(
                     )
                 };
                 let asked = Instant::now();
-                let meant = before_the_next(
+                let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
+                let answer = unless_a_stop_comes(
                     &runtime,
-                    &worker_waiting,
+                    &mut (&rx, &mut later),
+                    (stt.as_ref(), rate),
+                    |said| route_in(said, awake, control) == Action::Stop,
                     desktop.as_ref(),
                     crate::intent::meaning_of_with_context(&models, query, &intent_ctx, &known),
                 );
+                // "stop" came: these words must not run any more.
+                let Some(meant) = answer else { continue };
                 println!("        meaning: {} ms", asked.elapsed().as_millis());
                 match meant {
                     Some(Meaning::Command(command)) => {
@@ -1188,7 +1224,6 @@ pub fn listen(
             let spoke_at = Instant::now()
                 .checked_sub(Duration::from_secs_f64(silence))
                 .unwrap_or_else(Instant::now);
-            waiting.fetch_add(1, Ordering::SeqCst);
             if tx
                 .send(Heard::Final(u, over_audio, voiced, this, spoke_at))
                 .is_err()
@@ -1208,28 +1243,67 @@ pub fn listen(
 mod tests {
     use super::*;
 
+    /// The first sample of the audio says which words it holds.
+    struct Words(&'static [&'static str]);
+
+    impl SttProvider for Words {
+        fn name(&self) -> &str {
+            "words"
+        }
+        fn transcribe<'a>(
+            &'a self,
+            samples: &'a [i16],
+            _: u32,
+        ) -> bluemoon_voice::stt::SttFuture<'a> {
+            let words = self.0[samples[0] as usize].to_string();
+            Box::pin(async move { Ok(words) })
+        }
+    }
+
     #[test]
-    fn a_waiting_sentence_ends_a_model_call_while_a_task_runs() {
+    fn only_a_stop_ends_a_model_call() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let waiting = AtomicU32::new(1);
-        let slow = || async {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+        let stt = Words(&["", "no, I meant Austin", "stop"]);
+        let desktop = crate::guard::FakeDesktop::new("running");
+        let (tx, rx) = mpsc::channel();
+        let say = |n: i16| Heard::Final(vec![n], false, 1, 0, Instant::now());
+        let is_stop = |words: &str| route_in(words, true, true) == Action::Stop;
+        let slow = |ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
             Some(1)
         };
-        let running = crate::guard::FakeDesktop::new("running");
-        running.run_task("x", None, None).unwrap();
+        let mut later = std::collections::VecDeque::new();
+        // Noise and a correction wait for their turn.
+        tx.send(say(0)).unwrap();
+        tx.send(say(1)).unwrap();
+        let mut queue = (&rx, &mut later);
+        let answer = unless_a_stop_comes(
+            &runtime,
+            &mut queue,
+            (&stt, 16_000),
+            is_stop,
+            &desktop,
+            slow(300),
+        );
+        assert_eq!(answer, Some(Some(1)));
+        assert_eq!(later.len(), 2);
+        assert_eq!(desktop.stops.load(Ordering::SeqCst), 0);
+        // A stop ends the call and the task at once, and older sentences go.
+        tx.send(say(2)).unwrap();
         let began = Instant::now();
-        assert_eq!(before_the_next(&runtime, &waiting, &running, slow()), None);
+        let mut queue = (&rx, &mut later);
+        let answer = unless_a_stop_comes(
+            &runtime,
+            &mut queue,
+            (&stt, 16_000),
+            is_stop,
+            &desktop,
+            slow(60_000),
+        );
+        assert_eq!(answer, None);
         assert!(began.elapsed() < Duration::from_millis(500));
-        // With no task, or with no newer sentence, the answer arrives.
-        let idle = crate::guard::FakeDesktop::new("done");
-        let quick = || async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            Some(1)
-        };
-        assert_eq!(before_the_next(&runtime, &waiting, &idle, quick()), Some(1));
-        let none = AtomicU32::new(0);
-        assert_eq!(before_the_next(&runtime, &none, &running, quick()), Some(1));
+        assert_eq!(desktop.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(later.len(), 1);
     }
 
     #[test]

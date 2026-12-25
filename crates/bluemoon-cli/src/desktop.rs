@@ -30,8 +30,6 @@ pub struct LocalDesktop {
     stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
     private_app: Mutex<Option<String>>,
     steer_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
-    /// The task that stopped at a check for robots, for "continue".
-    waiting: Arc<Mutex<Option<String>>>,
     live_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     live_running: Arc<std::sync::atomic::AtomicBool>,
     events: tokio::sync::broadcast::Sender<serde_json::Value>,
@@ -60,7 +58,6 @@ impl LocalDesktop {
             tasks: Arc::new(Mutex::new(HashMap::new())),
             stops: Mutex::new(HashMap::new()),
             private_app: Mutex::new(None),
-            waiting: Arc::default(),
             steer_tx: Arc::new(Mutex::new(None)),
             live_stop: Mutex::new(None),
             live_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -303,15 +300,6 @@ fn opens_a_look_alike(text: &str) -> bool {
     })
 }
 
-impl LocalDesktop {
-    /// "continue" is the task that stopped for the user, one time.
-    fn resumed(&self, text: &str) -> String {
-        let is_on = crate::words::key(text) == "continue";
-        let waiting = is_on.then(|| self.waiting.lock().take()).flatten();
-        waiting.unwrap_or_else(|| text.to_string())
-    }
-}
-
 impl DesktopControl for LocalDesktop {
     fn dictation(&self) -> String {
         match self.dictation.lock().0.as_str() {
@@ -470,7 +458,6 @@ impl DesktopControl for LocalDesktop {
     ) -> Result<u64, String> {
         #[cfg(windows)]
         let has_provider = provider.is_some();
-        let text = &self.resumed(text);
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let prior_history = self.history_lines();
         self.push_chat("user", text);
@@ -617,8 +604,6 @@ impl DesktopControl for LocalDesktop {
         let events = self.events.clone();
         let chat = self.chat.clone();
         let text = text.to_string();
-        let waiting = self.waiting.clone();
-        *waiting.lock() = None;
         let only_app = self.private_app.lock().clone();
         #[cfg(windows)]
         let use_hands = mode == Mode::Drive && !has_provider && only_app.is_none() && !is_doubtful;
@@ -695,9 +680,6 @@ impl DesktopControl for LocalDesktop {
                     Some(why) => ("stopped", why.to_string()),
                     None => (status, message),
                 };
-                if message == crate::hands::HUMAN_CHECK {
-                    *waiting.lock() = Some(text.clone());
-                }
                 if !status.is_empty() {
                     if let Some(ov) = &overlay {
                         ov.set_pill(bluemoon_overlay::CompanionState::Done, message.as_str());
@@ -846,9 +828,6 @@ impl DesktopControl for LocalDesktop {
                 status = "stopped".into();
                 final_msg = why.into();
             }
-            if final_msg == crate::hands::HUMAN_CHECK {
-                *waiting.lock() = Some(text.clone());
-            }
             finish_task(&tasks, &chat, &events, id, &status, final_msg);
             // The task is over, so the next voice command starts a new one.
             drop(brain);
@@ -959,7 +938,6 @@ impl DesktopControl for LocalDesktop {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let next_tid = self.next_id.fetch_add(1, Ordering::SeqCst);
-            let waiting = self.waiting.clone();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("handsfree runtime");
                 let provider: Arc<dyn bluemoon_llm::ModelProvider> = Arc::from(provider);
@@ -1034,10 +1012,7 @@ impl DesktopControl for LocalDesktop {
                             std::thread::sleep(std::time::Duration::from_millis(200));
                         }
                     }
-                    if let Some(mut utterance_text) = pending.take() {
-                        if crate::words::key(&utterance_text) == "continue" {
-                            utterance_text = waiting.lock().take().unwrap_or(utterance_text);
-                        }
+                    if let Some(utterance_text) = pending.take() {
                         let id = sub_id;
                         sub_id += 1;
                         tasks.lock().insert(
@@ -1123,9 +1098,6 @@ impl DesktopControl for LocalDesktop {
                             brain = brain.with_overlay(ov.clone());
                         }
                         let res = rt.block_on(brain.run(&utterance_text));
-                        if res.summary == crate::hands::HUMAN_CHECK {
-                            *waiting.lock() = Some(utterance_text.clone());
-                        }
                         let summary = if !res.summary.is_empty() {
                             res.summary.clone()
                         } else {
@@ -1285,10 +1257,6 @@ impl DesktopControl for LocalDesktop {
 
     fn private_app(&self) -> Option<String> {
         self.private_app.lock().clone()
-    }
-
-    fn has_waiting(&self) -> bool {
-        self.waiting.lock().is_some()
     }
 
     fn chat_history(&self) -> Vec<serde_json::Value> {
@@ -1548,17 +1516,6 @@ mod tests {
         assert!(!safe_to_remember("sign in with password hunter2"));
         assert!(!safe_to_remember("type the OTP 4411"));
         assert!(!safe_to_remember("delete the report"));
-    }
-
-    #[test]
-    fn continue_is_the_task_that_waits_one_time() {
-        let d = LocalDesktop::new(BlueMoonConfig::default());
-        assert_eq!(d.resumed("continue"), "continue");
-        *d.waiting.lock() = Some("fill in the form".into());
-        assert_eq!(d.resumed("open notepad"), "open notepad");
-        assert!(d.has_waiting());
-        assert_eq!(d.resumed("Continue."), "fill in the form");
-        assert_eq!(d.resumed("continue"), "continue");
     }
 
     #[test]

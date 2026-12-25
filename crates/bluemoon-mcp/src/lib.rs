@@ -111,10 +111,6 @@ pub trait DesktopControl: Send + Sync {
     fn private_app(&self) -> Option<String> {
         None
     }
-    /// True when a task waits until the user did something and says "continue".
-    fn has_waiting(&self) -> bool {
-        false
-    }
     fn chat_history(&self) -> Vec<serde_json::Value> {
         Vec::new()
     }

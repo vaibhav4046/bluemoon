@@ -348,6 +348,20 @@ fn clips_are_joined_in_the_order_of_the_words() {
         order(&two, "join them (facts about the user: likes sea, city)"),
         two
     );
+    // An order word says more than the place of a name: the model decides.
+    for task in [
+        "put city after sea",
+        "put the city before the sea",
+        "join city and sea, sea first",
+        "join city and sea, city last",
+        "join city and sea, start with sea",
+        "join city and sea, sea at the end",
+        "join city and sea, begin with sea",
+        "join city and sea in reverse",
+    ] {
+        let model = ["sea.mp4", "city.mp4"];
+        assert_eq!(order(&model, task), model, "{task}");
+    }
     // Words that came later can say another order.
     assert_eq!(order(&two, "join sea and city. The user adds: no"), two);
 }

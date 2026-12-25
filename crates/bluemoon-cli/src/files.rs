@@ -609,17 +609,40 @@ fn spoken_words(text: &str) -> Vec<String> {
     out
 }
 
+/// With one of these, the place of a name in the words is not its place in the
+/// video: "put the outro after the intro".
+const ORDER_WORDS: &[&str] = &[
+    "after",
+    "before",
+    "first",
+    "last",
+    "start",
+    "starts",
+    "end",
+    "ends",
+    "ending",
+    "begin",
+    "begins",
+    "beginning",
+    "reverse",
+    "reversed",
+];
+
 /// The clips in the order in which the words of the user name them. A model can
-/// give them in another order. When a name is not in the words, or the user
-/// added words later, the order of the model stays.
+/// give them in another order. When a name is not in the words, the words have
+/// an order word, or the user added words later, the order of the model stays.
 fn in_spoken_order(paths: Vec<PathBuf>, task: &str) -> Vec<PathBuf> {
     if task.contains("The user adds:") {
         return paths;
     }
     // Facts and notes about the user come in brackets.
     let task = task.split(" (").next().unwrap_or(task);
+    let words = spoken_words(task);
+    if words.iter().any(|w| ORDER_WORDS.contains(&w.as_str())) {
+        return paths;
+    }
     // A word that one name took is not there for the next name.
-    let mut said: Vec<Option<String>> = spoken_words(task).into_iter().map(Some).collect();
+    let mut said: Vec<Option<String>> = words.into_iter().map(Some).collect();
     let names: Vec<Vec<String>> = paths
         .iter()
         .map(|p| spoken_words(&p.file_stem().unwrap_or_default().to_string_lossy()))

@@ -12,10 +12,18 @@ use futures_util::stream;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc;
+#[cfg(windows)]
+use windows::Win32::Foundation::HANDLE;
+#[cfg(windows)]
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+};
 
 pub const TOOL_NAME: &str = "freefall_commands";
 pub const MAX_LINES_PER_CALL: usize = 24;
@@ -262,19 +270,61 @@ pub fn login_status(codex: &Path) -> &'static str {
     }
 }
 
+/// The CLI and all processes that it starts. The "codex.cmd" of npm is cmd.exe
+/// with node below it, and a kill of cmd.exe alone leaves node at work.
+struct Tree {
+    child: Child,
+    /// The job object that holds the child and its children.
+    #[cfg(windows)]
+    job: Option<OwnedHandle>,
+}
+
+impl Tree {
+    fn new(child: Child) -> Self {
+        Self {
+            #[cfg(windows)]
+            job: job_of(&child),
+            child,
+        }
+    }
+
+    fn kill(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            // SAFETY: the handle is a job object that this value owns.
+            let _ = unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) };
+        }
+        let _ = self.child.kill();
+    }
+}
+
+/// A new job object with this process in it. Its later children join it.
+#[cfg(windows)]
+fn job_of(child: &Child) -> Option<OwnedHandle> {
+    // SAFETY: no name and no security attributes. The new handle has one owner.
+    let job = unsafe { CreateJobObjectW(None, None) }.ok()?;
+    // SAFETY: `job` is open, and nothing else closes it.
+    let job = unsafe { OwnedHandle::from_raw_handle(job.0) };
+    // SAFETY: both handles are open for the whole call.
+    let added = unsafe {
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
+    };
+    added.ok().map(|()| job)
+}
+
 /// The CLI process of one turn. It dies with the turn, and at once when nobody
 /// reads the answer: a stopped task must not leave it at work.
-struct Cli(Arc<Mutex<Child>>);
+struct Cli(Arc<Mutex<Tree>>);
 
 impl Cli {
     fn new(child: Child, is_gone: impl Fn() -> bool + Send + 'static) -> Self {
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(Tree::new(child)));
         let watched = Arc::downgrade(&child);
         std::thread::spawn(move || {
             while let Some(child) = watched.upgrade() {
                 if is_gone() {
                     // The read of its answer then ends.
-                    let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+                    child.lock().unwrap_or_else(PoisonError::into_inner).kill();
                     break;
                 }
                 drop(child);
@@ -287,9 +337,9 @@ impl Cli {
 
 impl Drop for Cli {
     fn drop(&mut self) {
-        let mut child = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut tree = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tree.kill();
+        let _ = tree.child.wait();
     }
 }
 
@@ -630,6 +680,47 @@ mod tests {
             let _ = done.send(());
         });
         assert!(over.recv_timeout(std::time::Duration::from_secs(2)).is_ok());
+    }
+
+    /// npm installs `codex.cmd`: cmd.exe starts node, and node holds the pipe.
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_answer_kills_what_the_cli_started() {
+        use futures_util::StreamExt;
+        let dir = std::env::temp_dir().join(format!("bluemoon-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("codex.cmd");
+        let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/PING.EXE");
+        std::fs::write(
+            &script,
+            format!("@\"{}\" -n 31 127.0.0.1\r\n", ping.display()),
+        )
+        .unwrap();
+        let provider = ChatGptCodexProvider {
+            name: "chatgpt:fake".into(),
+            model: String::new(),
+            codex_bin: script,
+            effort: String::new(),
+        };
+        let (done, over) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let mut answer = provider.stream(ChatRequest {
+                    messages: Vec::new(),
+                    images: Vec::new(),
+                    max_tokens: 1,
+                });
+                let wait = std::time::Duration::from_millis(700);
+                assert!(tokio::time::timeout(wait, answer.next()).await.is_err());
+            });
+            // This waits for the thread that reads the pipe.
+            drop(runtime);
+            let _ = done.send(());
+        });
+        let ended = over.recv_timeout(std::time::Duration::from_secs(3)).is_ok();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(ended);
     }
 
     #[test]
