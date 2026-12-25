@@ -202,7 +202,7 @@ def attempt(name, start, say, patterns, voice, agent):
                     took = round(time.time() - began)
                     break
                 said = log.read_text(encoding='utf-8', errors='replace')
-                if 'gives up:' in said or 'stopped:' in said:
+                if 'stopped:' in said:  # "gives up:" can hand the task to the picture agent
                     break
             if flow.poll() is None:
                 # With its children: freefall.exe only starts Python, which would act on.
