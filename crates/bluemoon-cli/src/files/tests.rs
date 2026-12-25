@@ -20,9 +20,15 @@ fn put(folder: &Path, some: &[&str]) {
 /// Does one line. The person says no to each question.
 fn go(folder: &Path, text: &str) -> Result<String, String> {
     let stop = AtomicBool::new(false);
-    run(folder, &line(text), "show the prices", &stop, &mut |_| {
-        false
-    })
+    let known = &mut Known::default();
+    run(
+        folder,
+        &line(text),
+        "show the prices",
+        &stop,
+        known,
+        &mut |_| false,
+    )
 }
 
 #[test]
@@ -247,7 +253,7 @@ fn a_zip_has_all_files_and_a_failed_one_leaves_nothing() {
 
     let stop = AtomicBool::new(true);
     let act = line("make \"stopped.zip\" from \"pack\"");
-    let _ = run(at, &act, "", &stop, &mut |_| false);
+    let _ = run(at, &act, "", &stop, &mut Known::default(), &mut |_| false);
     assert!(go(at, "make \"bad.png\" from \"@b.txt\"").is_err());
     put(at, &["broken.png"]);
     assert!(go(at, "make \"bad.png\" from \"broken.png\" turn 90").is_err());
@@ -305,7 +311,8 @@ fn a_video_is_cut_joined_made_small_and_made_silent() {
     // of the first clip, so the size shows the order.
     let act = line("make \"turned.mp4\" from \"out.mp4\" \"small.mp4\"");
     let stop = AtomicBool::new(false);
-    run(at, &act, "join small and then out", &stop, &mut |_| false).unwrap();
+    let (task, known) = ("join small and then out", &mut Known::default());
+    run(at, &act, task, &stop, known, &mut |_| false).unwrap();
     assert_eq!(look("turned.mp4").1, (160, 90));
     assert!(go(at, "make \"none.mp4\" from \"clip\" start 9").is_err());
     assert!(!at.join("none.mp4").exists());
@@ -404,4 +411,26 @@ fn a_zip_skips_a_link_and_nothing_else() {
     let bytes = fs::read(at.join("all.zip")).unwrap();
     let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
     assert!(has("pack/a.txt") && !has("outside.txt"));
+}
+
+/// It puts one small file into the real Recycle Bin:
+/// `cargo test -p bluemoon-cli -- --ignored a_real_recycle_bin`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn a_real_recycle_bin_gets_the_old_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    fs::write(at.join("prices.csv"), "tea,9\r\nmilk,2\r\n").unwrap();
+    let (stop, known) = (AtomicBool::new(false), &mut Known::default());
+    let mut go = |text: &str| {
+        let task = "sort the prices file and save it";
+        known.show();
+        run(at, &line(text), task, &stop, known, &mut |_| false)
+    };
+    go("read \"prices.csv\"").unwrap();
+    let said = go("write \"prices.csv\" \"milk,2\\ntea,9\"").unwrap();
+    assert!(said.contains("Recycle Bin"), "{said}");
+    let now = fs::read_to_string(at.join("prices.csv")).unwrap();
+    assert_eq!(now, "milk,2\r\ntea,9\r\n");
 }

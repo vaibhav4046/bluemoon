@@ -1237,6 +1237,7 @@ fn act(
     search: Option<&UiaElement>,
     task: &str,
     stop: &AtomicBool,
+    known: &mut files::Known,
 ) -> Result<String, String> {
     let control = || control.ok_or_else(|| "there is no control with that number".to_string());
     match action {
@@ -1376,7 +1377,8 @@ fn act(
             let folder = window
                 .folder()
                 .ok_or("this works only while a folder of File Explorer is in front")?;
-            let said = files::run(&folder, file, task, stop, &mut |ask| window.confirm(ask))?;
+            let mut ask = |what: &str| window.confirm(what);
+            let said = files::run(&folder, file, task, stop, known, &mut ask)?;
             window.settle();
             Ok(said)
         }
@@ -1779,6 +1781,8 @@ async fn work(
     // The last folder that was in front, for a file that a program saves.
     let mut folder: Option<PathBuf> = None;
     let mut files_done: Vec<FileAct> = Vec::new();
+    // The files that were read. Only these can get a new text.
+    let mut known = files::Known::default();
     // The controls before the last scroll, and where it went.
     let mut scrolled: Option<(bool, Vec<UiaElement>)> = None;
     // The checks for robots that the person did in this task.
@@ -1788,6 +1792,7 @@ async fn work(
             return Outcome::Stopped("Stopped.".into());
         }
         let turn = std::time::Instant::now();
+        known.show();
         add_words(window, steer, &mut task);
         let controls = match first_read(window, so_far.only_opened, stop) {
             Ok(controls) => controls,
@@ -1850,6 +1855,7 @@ async fn work(
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();
         window.show(CompanionState::Thinking, "Thinking");
+        let notes = so_far.history.len();
         let Some(mut reply) = reply::ask(models, &prompt).await else {
             return give_up(&so_far, "the model gave no usable answer");
         };
@@ -2161,6 +2167,7 @@ async fn work(
                 so_far.search.as_ref(),
                 &task,
                 stop,
+                &mut known,
             );
             // Another step can move the focus.
             so_far.search = None;
@@ -2248,7 +2255,8 @@ async fn work(
         so_far.history.extend(not_done.map(str::to_string));
         if tried == 0 {
             // Without the reason, the log shows a lost turn and not why.
-            let why = so_far.history.last().map_or("", String::as_str);
+            let why = so_far.history.get(notes).map(String::as_str);
+            let why = why.unwrap_or("the answer began with done or look, and had more lines");
             eprintln!("        no step: {why}");
         }
         only_repeats = tried > 0 && repeats == tried;

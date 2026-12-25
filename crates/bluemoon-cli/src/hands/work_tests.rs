@@ -223,6 +223,29 @@ fn the_model_reads_a_file_before_it_can_say_done() {
 }
 
 #[test]
+fn a_file_gets_a_new_text_only_when_it_was_read_and_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prices.csv");
+    std::fs::write(&file, "tea,9\nmilk,2").unwrap();
+    let write = "write \"prices.csv\" \"milk,2\\ntea,9\"";
+    let read = "read \"prices.csv\"";
+    let blind: &'static str = Box::leak(format!("{read}\n{write}").into_boxed_str());
+    for (task, answers, why) in [
+        ("sort the prices file", vec![write], "First: read"),
+        // The model did not see the text when it wrote this answer.
+        ("sort the prices file", vec![blind], "First: read"),
+        ("show the prices", vec![read, write], "did not ask"),
+    ] {
+        let mut window = files_window(dir.path());
+        let answers = [answers, vec!["done \"\""]].concat();
+        let (_, prompts) = go(&mut window, task, &answers);
+        let last = prompts.last().unwrap();
+        assert!(last.contains(why), "{task}: {last}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "tea,9\nmilk,2");
+    }
+}
+
+#[test]
 fn an_ok_button_of_the_next_dialog_is_not_a_repeat() {
     let dialog = || {
         vec![
@@ -399,8 +422,9 @@ struct Page {
     holder: Option<UiaElement>,
     /// What a new read shows after the first one.
     late: Vec<UiaElement>,
-    /// The title that the page gets while the model writes.
-    late_title: Option<&'static str>,
+    /// The title that the page gets after this many reads.
+    late_title: Option<(usize, &'static str)>,
+    reads: usize,
     did: Vec<String>,
 }
 
@@ -412,6 +436,7 @@ impl Page {
             holder: None,
             late: Vec::new(),
             late_title: None,
+            reads: 0,
             did: Vec::new(),
         }
     }
@@ -424,13 +449,9 @@ impl Window for Page {
     fn read(&mut self) -> Result<Vec<UiaElement>, String> {
         let now = self.controls.clone();
         self.controls.append(&mut self.late);
-        if let Some(title) = self.late_title.take() {
-            // The first read still sees the old page.
-            self.did.push(format!("title {title}"));
-            return Ok(now);
-        }
-        if let Some(title) = self.did.iter().find_map(|d| d.strip_prefix("title ")) {
-            self.title = Box::leak(title.to_string().into_boxed_str());
+        self.reads += 1;
+        if let Some((_, title)) = self.late_title.filter(|(n, _)| self.reads > *n) {
+            self.title = title;
         }
         Ok(now)
     }
@@ -515,10 +536,12 @@ fn a_named_control_that_came_late_is_found_in_the_same_turn() {
 fn a_proof_that_came_while_the_model_wrote_is_taken() {
     let mut page = Page::new(results());
     let replies = ["press #2", "done \"It is open\" if \"quiet film\""];
-    page.late_title = Some("A quiet film");
+    // The fourth read is the look before the second question.
+    page.late_title = Some((4, "A quiet film"));
     let (outcome, prompts) = go(&mut page, "open the quiet film help", &replies);
     assert_eq!(outcome, Outcome::Done("It is open".into()));
     assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Window: Results"), "the old title");
 }
 
 #[test]
