@@ -3,7 +3,7 @@
 //! routine, by a speech engine that hangs, or by a live voice session.
 
 use crate::flow::OutputWatch;
-use crate::phrases::is_stop_order;
+use crate::phrases::{after_wake, is_stop_order};
 use bluemoon_voice::{mic::MicCapture, EnergyVad, SttProvider, VadEvent};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -107,17 +107,19 @@ pub(crate) fn backup(
 }
 
 /// Does this sound say "stop"? A main engine that fails or hangs passes it on
-/// to the backup.
+/// to the backup. Over the sound of the PC a video can say "stop", so there only
+/// "Blue Moon, stop" counts.
 async fn says_stop(
     main: &dyn SttProvider,
     backup: Option<&dyn SttProvider>,
     samples: &[i16],
     rate: u32,
+    over_audio: bool,
 ) -> bool {
     for engine in std::iter::once(main).chain(backup) {
         let asked = tokio::time::timeout(ENGINE_TIME, engine.transcribe(samples, rate)).await;
         if let Ok(Ok(words)) = asked {
-            return is_stop_order(&words);
+            return is_stop_order(&words) && (!over_audio || after_wake(&words).is_some());
         }
     }
     false
@@ -134,6 +136,10 @@ fn with_runtime(work: impl FnOnce(&tokio::runtime::Runtime)) {
     }
 }
 
+/// A short sentence: its number, its sound, when it was said, and if the PC played
+/// sound over it.
+pub(crate) type Short = (u64, Vec<i16>, Instant, bool);
+
 /// The ear of the voice loop. Send it each short sentence; it acts on a "stop"
 /// that the usual listener did not take in time. It drops words only while
 /// something runs: else a dictated "cancel" would be lost.
@@ -144,17 +150,18 @@ pub(crate) fn start(
     sign: Arc<Sign>,
     is_working: impl Fn() -> bool + Send + 'static,
     on_stop: impl Fn() + Send + 'static,
-) -> Sender<(u64, Vec<i16>, Instant)> {
-    let (tx, rx) = mpsc::channel::<(u64, Vec<i16>, Instant)>();
+) -> Sender<Short> {
+    let (tx, rx) = mpsc::channel::<Short>();
     std::thread::spawn(move || {
         with_runtime(|runtime| {
-            for (id, samples, said) in rx {
+            for (id, samples, said, over_audio) in rx {
                 std::thread::sleep(PATIENCE.saturating_sub(said.elapsed()));
                 if sign.has_heard(id) || !sign.is_awake() {
                     continue;
                 }
+                let backup = backup.as_deref();
                 let is_stop =
-                    runtime.block_on(says_stop(main.as_ref(), backup.as_deref(), &samples, rate));
+                    runtime.block_on(says_stop(main.as_ref(), backup, &samples, rate, over_audio));
                 if is_stop && !sign.has_heard(id) && is_working() {
                     sign.stop(id);
                     on_stop();
@@ -165,8 +172,8 @@ pub(crate) fn start(
     tx
 }
 
-/// Listen to the microphone until `done`. True when a "stop" was said. A
-/// sentence over the sound of the PC does not count: a video can say "stop".
+/// Listen to the microphone until `done`. True when a "stop" was said. Over the
+/// sound of the PC it needs the name: a video can say "stop".
 fn watch(
     mic: &MicCapture,
     main: &dyn SttProvider,
@@ -199,10 +206,10 @@ fn watch(
             }
             if let VadEvent::End(sentence) = vad.push(&chunk) {
                 // The same rule as the usual listener: a third of the time.
-                found = over * 2 <= quiet
-                    && !sentence.is_empty()
+                let over_audio = over * 2 > quiet;
+                found = !sentence.is_empty()
                     && sentence.len() <= longest
-                    && runtime.block_on(says_stop(main, backup, &sentence, rate));
+                    && runtime.block_on(says_stop(main, backup, &sentence, rate, over_audio));
                 (over, quiet) = (0, 0);
             } else if vad.is_idle() {
                 (over, quiet) = (0, 0);
@@ -325,7 +332,7 @@ mod tests {
             move || is_working,
             move || flag.store(true, Ordering::SeqCst),
         );
-        ear.send((0, vec![0; 160], Instant::now())).unwrap();
+        ear.send((0, vec![0; 160], Instant::now(), false)).unwrap();
         let began = Instant::now();
         while !stopped.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(4) {
             std::thread::sleep(Duration::from_millis(20));
@@ -378,6 +385,15 @@ mod tests {
         let is_over = || began.elapsed() > Duration::from_secs(5);
         let engine = Engine(Some("stop"));
         assert!(!watch(&mic, &engine, None, &mut || true, &is_over));
+    }
+
+    #[test]
+    fn the_name_and_stop_end_work_while_the_pc_plays_sound() {
+        let mic = MicCapture::from_recording(a_word(16_000), 16_000);
+        let began = Instant::now();
+        let is_over = || began.elapsed() > Duration::from_secs(5);
+        let engine = Engine(Some("Blue Moon, stop."));
+        assert!(watch(&mic, &engine, None, &mut || true, &is_over));
     }
 
     #[test]

@@ -484,9 +484,9 @@ fn unless_a_stop_comes<T>(
 }
 
 /// Does the second ear get this sentence? A short one can be a "stop".
-fn ear_takes(voiced: usize, rate: u32, over_audio: bool, awake: bool) -> bool {
-    // A video can say "stop", and after "stop listening" nothing is heard.
-    awake && !over_audio && voiced as f64 <= crate::ear::AT_MOST_S * f64::from(rate)
+fn ear_takes(voiced: usize, rate: u32, awake: bool) -> bool {
+    // After "stop listening" nothing is heard.
+    awake && voiced as f64 <= crate::ear::AT_MOST_S * f64::from(rate)
 }
 
 /// What a "stop" of the second ear does.
@@ -1349,8 +1349,8 @@ pub fn listen(
                 .checked_sub(Duration::from_secs_f64(silence))
                 .unwrap_or_else(Instant::now);
             // A short sentence can be a "stop": the ear takes it if the worker does not.
-            if ear_takes(voiced.min(u.len()), rate, over_audio, sign.is_awake()) {
-                let _ = ear.send((this, u.clone(), Instant::now()));
+            if ear_takes(voiced.min(u.len()), rate, sign.is_awake()) {
+                let _ = ear.send((this, u.clone(), Instant::now(), over_audio));
             }
             if tx
                 .send(Heard::Final(u, over_audio, voiced, this, spoke_at))
@@ -1372,14 +1372,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ear_gets_no_sound_of_the_pc_and_nothing_after_stop_listening() {
-        assert!(ear_takes(8_000, 16_000, false, true));
-        assert!(
-            !ear_takes(8_000, 16_000, true, true),
-            "a video can say stop"
-        );
-        assert!(!ear_takes(8_000, 16_000, false, false), "asleep");
-        assert!(!ear_takes(80_000, 16_000, false, true), "a long sentence");
+    fn the_ear_gets_short_sentences_and_nothing_after_stop_listening() {
+        assert!(ear_takes(8_000, 16_000, true));
+        assert!(!ear_takes(8_000, 16_000, false), "asleep");
+        assert!(!ear_takes(80_000, 16_000, true), "a long sentence");
     }
 
     #[test]
