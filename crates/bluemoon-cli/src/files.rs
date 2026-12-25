@@ -257,6 +257,22 @@ fn is_hidden(item: &fs::DirEntry) -> bool {
     item.file_name().to_string_lossy().starts_with('.')
 }
 
+/// Is there a program here whose name without its ending is `shown`? File Explorer
+/// can hide the ending, so the name on the screen does not tell.
+pub fn hides_program(folder: &Path, shown: &str) -> bool {
+    let shown = shown.trim().to_lowercase();
+    fs::read_dir(folder).is_ok_and(|list| {
+        list.flatten().any(|item| {
+            let name = item.file_name().to_string_lossy().into_owned();
+            item.file_type().is_ok_and(|t| !t.is_dir())
+                && crate::hands::is_program_file(&name)
+                && name
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| stem.to_lowercase() == shown)
+        })
+    })
+}
+
 /// What the model gets about the folder. `None` when it cannot be read.
 pub fn listing(folder: &Path) -> Option<String> {
     let all = entries(folder).ok()?;
@@ -550,6 +566,12 @@ fn copy_into(item: &Path, home: &Path) -> Result<String, String> {
     if item == home {
         return Err("a folder cannot go into itself".into());
     }
+    // A second try after a copy that did not end would put the folder inside its own part.
+    if item.is_dir() && holds_part_of(home, item) {
+        return Err(format!(
+            "\"{place}\" holds files of \"{name}\" already. Use another name"
+        ));
+    }
     if home.join(&name).symlink_metadata().is_ok() {
         return Err(format!(
             "\"{name}\" is in that folder already, and nothing is replaced"
@@ -557,6 +579,15 @@ fn copy_into(item: &Path, home: &Path) -> Result<String, String> {
     }
     copy(item, home, &name)?;
     Ok(format!("checked, \"{name}\" is copied into \"{place}\""))
+}
+
+/// Has `home` something in it, and nothing that `item` does not have?
+fn holds_part_of(home: &Path, item: &Path) -> bool {
+    let Ok(list) = fs::read_dir(home) else {
+        return false;
+    };
+    let mut names = list.flatten().map(|e| e.file_name()).peekable();
+    names.peek().is_some() && names.all(|n| item.join(n).symlink_metadata().is_ok())
 }
 
 fn make(

@@ -33,18 +33,6 @@ pub enum Kind {
     Right,
 }
 
-/// True for a description, such as "the cheapest flight" or "first video".
-/// Buttons have short names.
-pub fn is_described(target: &str) -> bool {
-    const HINTS: &[&str] = &[
-        "first", "second", "third", "last", "next", "best", "most", "cheapest", "newest", "latest",
-        "oldest", "biggest", "smallest", "longest", "shortest", "highest", "lowest", "that",
-        "with", "about", "from",
-    ];
-    let words = key(target);
-    words.split(' ').count() >= 4 || words.split(' ').any(|w| HINTS.contains(&w))
-}
-
 /// Read one spoken command. A bare "click" stays the click at the pointer.
 pub fn parse(spoken: &str) -> Option<UiCommand> {
     let words = key(spoken);
@@ -431,13 +419,6 @@ mod win {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_description_is_not_a_name() {
-        assert!(is_described("cheapest flight that has no stops"));
-        assert!(is_described("first video"));
-        assert!(!is_described("save draft"));
-        assert!(!is_described("send"));
-    }
     use bluemoon_core::types::Rect;
 
     fn control(id: u32, name: &str) -> UiaElement {

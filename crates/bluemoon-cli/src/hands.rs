@@ -724,6 +724,15 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
     if writes_to_people && lone_enter {
         return true;
     }
+    // Enter on a selected file in File Explorer opens it, as two clicks do.
+    let on_item = focused
+        .as_ref()
+        .filter(|(role, _)| ["ListItem", "DataItem", "TreeItem"].contains(&role.as_str()));
+    if let Some((_, name)) = on_item {
+        if lone_enter && window.app() == "explorer.exe" && runs_in_explorer(window, name) {
+            return true;
+        }
+    }
     // Enter or Space on a risky button presses it.
     let on_button = focused
         .is_some_and(|(role, name)| bluemoon_safety::target::key_reason(&role, &name).is_some());
@@ -928,6 +937,14 @@ pub(crate) fn is_program(name: &str) -> bool {
 pub(crate) fn is_program_file(name: &str) -> bool {
     let low = name.trim().to_lowercase();
     is_program(name) || [".com", ".py", ".pyw"].iter().any(|end| low.ends_with(end))
+}
+
+/// Does this item of File Explorer run a program when it opens?
+fn runs_in_explorer(window: &mut dyn Window, item: &str) -> bool {
+    is_program_file(item)
+        || window
+            .folder()
+            .is_some_and(|folder| crate::files::hides_program(&folder, item))
 }
 
 /// An application or a website by its name. Never a file or a script.
@@ -1186,7 +1203,7 @@ fn act(
             }
             let opens = matches!(action, Act::Dbl(_));
             let runs = if window.app() == "explorer.exe" {
-                is_program_file(&control.name)
+                runs_in_explorer(window, &control.name)
             } else {
                 is_program(&control.name)
             };

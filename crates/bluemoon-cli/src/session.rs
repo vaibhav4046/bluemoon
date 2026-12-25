@@ -719,15 +719,11 @@ impl Session {
                         crate::voice_ui::UiCommand::Point { target } => Some(target.clone()),
                         _ => None,
                     };
-                    let is_described = matches!(
-                        &command,
-                        crate::voice_ui::UiCommand::Click { target, .. }
-                            if crate::voice_ui::is_described(target)
-                    );
+                    let is_click = matches!(command, crate::voice_ui::UiCommand::Click { .. });
                     let result = self.ui.run(command, self.overlay.as_deref());
-                    // "the cheapest flight" is no name of a button. The agent
-                    // reads the window and finds out what it is.
-                    if is_described && matches!(&result, Err(e) if e.contains("do not see")) {
+                    // No control has that name: "the cheapest flight" is no name of a
+                    // button, and a page can still load. The agent reads the window.
+                    if is_click && matches!(&result, Err(e) if e.contains("do not see")) {
                         return desktop.run_task(&task, None, None).map(|_| ());
                     }
                     // No control has that name, so a model looks at the screen.

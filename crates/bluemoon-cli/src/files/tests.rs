@@ -304,3 +304,30 @@ fn a_video_is_cut_joined_made_small_and_made_silent() {
     assert!(go(at, "make \"none.mp4\" from \"clip\" start 9").is_err());
     assert!(!at.join("none.mp4").exists());
 }
+
+#[test]
+fn an_item_without_its_ending_is_still_a_program() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["invoice.scr", "tool.py", "notes.txt"] {
+        std::fs::write(dir.path().join(name), "x").unwrap();
+    }
+    std::fs::create_dir(dir.path().join("setup.exe")).unwrap();
+    assert!(super::hides_program(dir.path(), "Invoice"));
+    assert!(super::hides_program(dir.path(), "tool"));
+    assert!(!super::hides_program(dir.path(), "notes"));
+    assert!(!super::hides_program(dir.path(), "setup"));
+}
+
+#[test]
+fn a_second_try_does_not_put_a_folder_inside_its_own_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("Photos"), dir.path().join("Photos 2"));
+    std::fs::create_dir(&from).unwrap();
+    std::fs::create_dir(&to).unwrap();
+    for name in ["a.jpg", "b.jpg"] {
+        std::fs::write(from.join(name), "x").unwrap();
+    }
+    std::fs::write(to.join("a.jpg"), "x").unwrap();
+    assert!(super::copy_into(&from, &to).is_err());
+    assert!(!to.join("Photos").exists());
+}
