@@ -1,6 +1,8 @@
 //! Blue Moon CLI library: the brain loop, prompt builder, executor, doctor and
 //! bench, exposed so integration tests and the binary share one implementation.
 
+#[cfg(windows)]
+pub mod ahead;
 pub mod apps;
 pub mod autostart;
 pub mod bench;

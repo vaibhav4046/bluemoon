@@ -5,12 +5,15 @@
 //!
 //! Every call follows the same discipline: walk the target window's subtree
 //! with a single cache request (one cross-process round trip instead of
-//! hundreds), read only cached properties, and re-locate the exact element by
+//! hundreds; with a time limit one for each visible element, because only that
+//! can stop in time), read only cached properties, and re-locate the exact element by
 //! runtime id before acting on it - an app that changed under us gets a
 //! `StaleTarget` refusal, never a misclick.
 
-use crate::tree::{plan_act, ActPlan, RawElement, UiaAction, UiaElement};
+use crate::tree::{plan_act, ActPlan, RawElement, UiaAction, UiaElement, Wanted};
 use crossbeam_channel::{unbounded, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -27,7 +30,35 @@ pub enum UiaError {
 
 /// A handle to the COM thread.
 pub struct UiaEngine {
-    tx: Sender<(std::time::Instant, UiaRequest)>,
+    tx: Sender<(Instant, UiaRequest)>,
+    /// When the COM thread began the request that it works on.
+    busy: Busy,
+}
+
+type Busy = Arc<parking_lot::Mutex<Option<Instant>>>;
+
+/// A shared engine that works on one request for this long is not waited for.
+const STUCK: Duration = Duration::from_secs(5);
+
+/// What a read of a window must give.
+#[derive(Debug, Clone, Default)]
+pub struct Look {
+    pub max: usize,
+    /// What stays when the list is cut at `max`. None: the reading order.
+    pub wanted: Option<Wanted>,
+    /// After this time the read gives what it found. None: all of the window,
+    /// also when it takes long.
+    pub within: Option<Duration>,
+    /// A read that began after this is taken again, with no new one.
+    pub since: Option<Instant>,
+}
+
+/// The controls of a window.
+#[derive(Debug, Clone, Default)]
+pub struct Table {
+    pub elements: Vec<UiaElement>,
+    /// The time was over before the whole visible part was read.
+    pub is_cut: bool,
 }
 
 type Reply<T> = Sender<Result<T, UiaError>>;
@@ -35,8 +66,8 @@ type Reply<T> = Sender<Result<T, UiaError>>;
 enum UiaRequest {
     Tree {
         hwnd: isize,
-        max: usize,
-        reply: Reply<Vec<UiaElement>>,
+        look: Look,
+        reply: Reply<Table>,
     },
     Act {
         hwnd: isize,
@@ -87,66 +118,103 @@ pub enum Focus {
 impl UiaEngine {
     /// Start the COM thread and wait until UIA answered once.
     pub fn spawn() -> Result<Self, UiaError> {
-        let (tx, rx) = unbounded::<(std::time::Instant, UiaRequest)>();
+        let (tx, rx) = unbounded::<(Instant, UiaRequest)>();
+        let busy = Busy::default();
+        let thread_busy = busy.clone();
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(), UiaError>>(1);
         std::thread::Builder::new()
             .name("bluemoon-uia".into())
-            .spawn(move || com_thread(rx, ready_tx))
+            .spawn(move || com_thread(rx, ready_tx, thread_busy))
             .map_err(|e| UiaError::Com(e.to_string()))?;
-        match ready_rx.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok(Ok(())) => Ok(Self { tx }),
+        match ready_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => Ok(Self { tx, busy }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(UiaError::NoAnswer),
         }
     }
 
+    /// The engine that all tasks use. A browser makes its list at the first
+    /// question, and a new engine for each task pays its start again. An engine
+    /// that a hanging window holds is replaced.
+    pub fn shared() -> Result<Arc<Self>, UiaError> {
+        static SHARED: parking_lot::Mutex<Option<Arc<UiaEngine>>> = parking_lot::Mutex::new(None);
+        let mut shared = SHARED.lock();
+        if let Some(engine) = shared.as_ref().filter(|e| !e.is_stuck()) {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Self::spawn()?);
+        *shared = Some(engine.clone());
+        Ok(engine)
+    }
+
+    fn is_stuck(&self) -> bool {
+        self.busy.lock().is_some_and(|at| at.elapsed() > STUCK)
+    }
+
     /// Send one request and wait at most `limit` for its answer.
     fn ask<T>(
         &self,
-        limit: std::time::Duration,
+        limit: Duration,
         request: impl FnOnce(crossbeam_channel::Sender<Result<T, UiaError>>) -> UiaRequest,
     ) -> Result<T, UiaError> {
         let (reply, rx) = crossbeam_channel::bounded(1);
         self.tx
-            .send((std::time::Instant::now() + limit, request(reply)))
+            .send((Instant::now() + limit, request(reply)))
             .map_err(|_| UiaError::NoAnswer)?;
         rx.recv_timeout(limit).map_err(|_| UiaError::NoAnswer)?
     }
 
     /// The numbered element table for a window, in reading order.
     pub fn tree(&self, hwnd: isize, max: usize) -> Result<Vec<UiaElement>, UiaError> {
-        self.tree_within(hwnd, max, std::time::Duration::from_secs(20))
+        let look = Look {
+            max,
+            ..Look::default()
+        };
+        self.look(hwnd, look).map(|table| table.elements)
     }
 
-    /// The same, for a caller that cannot wait long.
-    pub fn tree_within(
-        &self,
-        hwnd: isize,
-        max: usize,
-        limit: std::time::Duration,
-    ) -> Result<Vec<UiaElement>, UiaError> {
-        self.ask(limit, |reply| UiaRequest::Tree { hwnd, max, reply })
+    /// The same, with a limit for its time and a choice of what stays.
+    pub fn look(&self, hwnd: isize, look: Look) -> Result<Table, UiaError> {
+        self.look_within(hwnd, look, Duration::from_secs(20))
+    }
+
+    /// The same, for a caller that cannot wait for the request before it.
+    pub fn look_within(&self, hwnd: isize, look: Look, wait: Duration) -> Result<Table, UiaError> {
+        self.ask(wait, |reply| UiaRequest::Tree { hwnd, look, reply })
+    }
+
+    /// Read a window now and keep the result on this PC, in this thread, for a
+    /// later `look` with `since`. It does not wait.
+    pub fn read_ahead(&self, hwnd: isize, within: Duration) {
+        let (reply, _) = crossbeam_channel::bounded(1);
+        let look = Look {
+            within: Some(within),
+            ..Look::default()
+        };
+        let request = UiaRequest::Tree { hwnd, look, reply };
+        let _ = self.tx.send((Instant::now() + within, request));
     }
 
     /// What has the keyboard focus now, on the whole PC.
     pub fn focus(&self) -> Result<Focus, UiaError> {
-        self.ask(std::time::Duration::from_secs(2), |reply| {
-            UiaRequest::Focus { reply }
-        })
+        self.ask(Duration::from_secs(2), |reply| UiaRequest::Focus { reply })
     }
 
     /// The text of the page or the document in a window, up to `max` characters.
     pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
-        self.ask(std::time::Duration::from_secs(3), |reply| {
-            UiaRequest::Text { hwnd, max, reply }
+        self.ask(Duration::from_secs(3), |reply| UiaRequest::Text {
+            hwnd,
+            max,
+            reply,
         })
     }
 
     /// The control at a position on the screen now, and the controls around it.
     /// With no position: the control that has the keyboard focus.
     pub fn under(&self, at: Option<(i32, i32)>) -> Result<Vec<Named>, UiaError> {
-        self.ask(std::time::Duration::from_secs(2), |reply| {
-            UiaRequest::Under { at, reply }
+        self.ask(Duration::from_secs(2), |reply| UiaRequest::Under {
+            at,
+            reply,
         })
     }
 
@@ -158,7 +226,7 @@ impl UiaEngine {
         &self,
         hwnds: &[isize],
         mask_labeled_secrets: bool,
-        timeout: std::time::Duration,
+        timeout: Duration,
     ) -> Result<Vec<bluemoon_core::types::Rect>, UiaError> {
         if hwnds.is_empty() {
             return Ok(Vec::new());
@@ -179,25 +247,23 @@ impl UiaEngine {
         action: UiaAction,
         value: Option<&str>,
     ) -> Result<(), UiaError> {
-        self.ask(std::time::Duration::from_secs(20), |reply| {
-            UiaRequest::Act {
-                hwnd,
-                target: Box::new(target.clone()),
-                action,
-                value: value.map(str::to_string),
-                reply,
-            }
+        self.ask(Duration::from_secs(20), |reply| UiaRequest::Act {
+            hwnd,
+            target: Box::new(target.clone()),
+            action,
+            value: value.map(str::to_string),
+            reply,
         })
     }
 }
 
 /// The next request whose caller still waits.
-fn next_live<T>(rx: &crossbeam_channel::Receiver<(std::time::Instant, T)>) -> Option<T> {
+fn next_live<T>(rx: &crossbeam_channel::Receiver<(Instant, T)>) -> Option<T> {
     loop {
         let (until, request) = rx.recv().ok()?;
         // A request that timed out must not run later: it delays the next one,
         // and an action would happen after its caller said that it failed.
-        if std::time::Instant::now() < until {
+        if Instant::now() < until {
             return Some(request);
         }
     }
@@ -209,8 +275,9 @@ fn next_live<T>(rx: &crossbeam_channel::Receiver<(std::time::Instant, T)>) -> Op
 
 #[cfg(windows)]
 fn com_thread(
-    rx: crossbeam_channel::Receiver<(std::time::Instant, UiaRequest)>,
+    rx: crossbeam_channel::Receiver<(Instant, UiaRequest)>,
     ready: Sender<Result<(), UiaError>>,
+    busy: Busy,
 ) {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     // SAFETY: MTA init on this dedicated thread; balanced by CoUninitialize.
@@ -223,9 +290,10 @@ fn com_thread(
         Ok(mut automation) => {
             let _ = ready.send(Ok(()));
             while let Some(req) = next_live(&rx) {
+                *busy.lock() = Some(Instant::now());
                 match req {
-                    UiaRequest::Tree { hwnd, max, reply } => {
-                        let _ = reply.send(automation.tree(hwnd, max));
+                    UiaRequest::Tree { hwnd, look, reply } => {
+                        let _ = reply.send(automation.look(hwnd, &look));
                     }
                     UiaRequest::Focus { reply } => {
                         let _ = reply.send(automation.focus());
@@ -253,6 +321,7 @@ fn com_thread(
                         let _ = reply.send(automation.act(hwnd, &target, action, value.as_deref()));
                     }
                 }
+                *busy.lock() = None;
             }
         }
         Err(e) => {
@@ -265,8 +334,9 @@ fn com_thread(
 
 #[cfg(not(windows))]
 fn com_thread(
-    _rx: crossbeam_channel::Receiver<(std::time::Instant, UiaRequest)>,
+    _rx: crossbeam_channel::Receiver<(Instant, UiaRequest)>,
     ready: Sender<Result<(), UiaError>>,
+    _busy: Busy,
 ) {
     let _ = ready.send(Err(UiaError::Com("UI Automation is Windows-only".into())));
 }
@@ -275,7 +345,8 @@ fn com_thread(
 mod win {
     use super::*;
 
-    use windows::core::BSTR;
+    use std::collections::VecDeque;
+    use windows::core::{Interface, BSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::SAFEARRAY;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -284,24 +355,55 @@ mod win {
         SafeArrayUnaccessData,
     };
     use windows::Win32::UI::Accessibility::{
-        AutomationElementMode_Full, CUIAutomation, IUIAutomation, IUIAutomationCacheRequest,
-        IUIAutomationElement, IUIAutomationElementArray, IUIAutomationExpandCollapsePattern,
-        IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-        IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
-        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-        UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+        AutomationElementMode_Full, CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2,
+        IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
+        IUIAutomationElementArray, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+        TreeScope_Children, TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
+        UIA_InvokePatternId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
         UIA_RuntimeIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
-        UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+        UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
+        UIA_ValueValuePropertyId, UIA_E_ELEMENTNOTAVAILABLE,
     };
 
     pub struct Automation {
         uia: IUIAutomation,
+        /// The same object, when it lets a call have a time limit.
+        limits: Option<IUIAutomation2>,
+        /// The usual limit of a call, in milliseconds.
+        usual: u32,
         cache: IUIAutomationCacheRequest,
+        /// For a walk piece by piece, which also meets elements that are no controls.
+        piece_cache: IUIAutomationCacheRequest,
         password_cache: IUIAutomationCacheRequest,
-        condition: windows::Win32::UI::Accessibility::IUIAutomationCondition,
-        password_condition: windows::Win32::UI::Accessibility::IUIAutomationCondition,
+        condition: IUIAutomationCondition,
+        visible: IUIAutomationCondition,
+        password_condition: IUIAutomationCondition,
+        last: Option<Walk>,
+        /// The time that the newest table could take.
+        within: Option<Duration>,
     }
+
+    /// The newest walk of a window. Its elements are live handles.
+    struct Walk {
+        hwnd: isize,
+        began: Instant,
+        /// When a table was last made from it.
+        used: Instant,
+        elements: Vec<IUIAutomationElement>,
+        is_cut: bool,
+        /// False after an action: then the window can be different.
+        is_new: bool,
+    }
+
+    /// The page text belongs to the table that was made this short time ago.
+    const TEXT_AFTER_TABLE: Duration = Duration::from_secs(2);
+    const TEXT_WALK: Duration = Duration::from_secs(2);
+    const TEXT_READ: Duration = Duration::from_secs(1);
+    /// A window with fewer elements than this has nothing to work with.
+    const FEW: usize = 4;
 
     fn com_err(e: windows::core::Error) -> UiaError {
         UiaError::Com(e.to_string())
@@ -311,8 +413,15 @@ mod win {
         pub fn new() -> Result<Self, UiaError> {
             // SAFETY: COM is initialized on this thread; all calls stay here.
             let uia: IUIAutomation = unsafe {
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(com_err)?
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                    .map_err(com_err)?
             };
+            let limits = uia.cast::<IUIAutomation2>().ok();
+            let usual = limits
+                .as_ref()
+                .and_then(|l| unsafe { l.TransactionTimeout() }.ok())
+                .unwrap_or(20_000);
             let cache = unsafe { uia.CreateCacheRequest().map_err(com_err)? };
             unsafe {
                 cache
@@ -332,26 +441,35 @@ mod win {
                     UIA_ValueValuePropertyId,
                     UIA_RuntimeIdPropertyId,
                     UIA_SelectionItemIsSelectedPropertyId,
+                    UIA_ToggleToggleStatePropertyId,
                 ] {
                     cache.AddProperty(p).map_err(com_err)?;
                 }
                 cache.AddPattern(UIA_ValuePatternId).map_err(com_err)?;
             }
+            let piece_cache = unsafe {
+                let pieces = cache.Clone().map_err(com_err)?;
+                pieces
+                    .AddProperty(UIA_IsControlElementPropertyId)
+                    .map_err(com_err)?;
+                pieces
+            };
             // The control view condition AND not-offscreen prunes hidden nodes
             // in-process before COM marshaling; fall back to ControlViewCondition
             // if the property/and condition fails.
             let control_view = unsafe { uia.ControlViewCondition().map_err(com_err)? };
-            let condition = unsafe {
-                let not_offscreen = uia.CreatePropertyCondition(
+            let not_offscreen = unsafe {
+                uia.CreatePropertyCondition(
                     UIA_IsOffscreenPropertyId,
                     &windows::core::VARIANT::from(false),
-                );
-                match not_offscreen {
-                    Ok(cond) => uia
-                        .CreateAndCondition(&control_view, &cond)
-                        .unwrap_or(control_view),
-                    Err(_) => control_view,
-                }
+                )
+            };
+            let (condition, visible) = match not_offscreen {
+                Ok(cond) => (
+                    unsafe { uia.CreateAndCondition(&control_view, &cond) }.unwrap_or(control_view),
+                    cond,
+                ),
+                Err(_) => (control_view.clone(), control_view),
             };
             let password_cache = unsafe { uia.CreateCacheRequest().map_err(com_err)? };
             unsafe {
@@ -388,10 +506,16 @@ mod win {
             };
             Ok(Self {
                 uia,
+                limits,
+                usual,
                 cache,
+                piece_cache,
                 password_cache,
                 condition,
+                visible,
                 password_condition,
+                last: None,
+                within: None,
             })
         }
 
@@ -419,6 +543,112 @@ mod win {
                 }
             }
             Ok(out)
+        }
+
+        /// Give each later call at most this time. None: the usual limit.
+        fn limit(&self, time: Option<Duration>) {
+            const LEAST: u32 = 20;
+            let Some(limits) = &self.limits else { return };
+            let ms = time.map_or(self.usual, |t| {
+                u32::try_from(t.as_millis())
+                    .unwrap_or(self.usual)
+                    .max(LEAST)
+            });
+            // SAFETY: a plain setting of our own object.
+            if let Err(e) = unsafe { limits.SetTransactionTimeout(ms) } {
+                tracing::debug!("no time limit for UI Automation: {e}");
+            }
+        }
+
+        /// All elements of a window, or after `within` what is found of the
+        /// visible part. True: it is not complete.
+        fn walk_within(
+            &self,
+            hwnd: isize,
+            within: Option<Duration>,
+        ) -> Result<(Vec<IUIAutomationElement>, bool), UiaError> {
+            let Some(within) = within else {
+                let root = self.root(hwnd)?;
+                return Ok((self.walk(&root)?, false));
+            };
+            let until = Instant::now() + within;
+            let mut found = self.walk_visible(hwnd, until);
+            // Some programs say that a panel is not visible, but its buttons are.
+            if matches!(&found, Ok((elements, false)) if elements.len() < FEW) {
+                let whole = self.root(hwnd).and_then(|root| self.walk(&root));
+                found = whole.map(|elements| (elements, false)).or(found);
+            }
+            self.limit(None);
+            found
+        }
+
+        /// Ask for the children of each visible element. A long page is mostly
+        /// below the screen, and this does not go there. One question for the
+        /// whole tree cannot end early: the program works on it to the end, also
+        /// after a time limit, and answers nothing else.
+        fn walk_visible(
+            &self,
+            hwnd: isize,
+            until: Instant,
+        ) -> Result<(Vec<IUIAutomationElement>, bool), UiaError> {
+            let left = || until.saturating_duration_since(Instant::now());
+            self.limit(Some(left()));
+            let root = self.root(hwnd)?;
+            let mut elements = vec![root.clone()];
+            let mut open = VecDeque::from([(root, false)]);
+            let mut is_cut = false;
+            while let Some((parent, in_page)) = open.pop_front() {
+                if left().is_zero() {
+                    is_cut = true;
+                    break;
+                }
+                self.limit(Some(left()));
+                // SAFETY: COM calls on the COM thread; each result is checked.
+                let children = unsafe {
+                    parent.FindAllBuildCache(TreeScope_Children, &self.visible, &self.piece_cache)
+                };
+                let children = match children {
+                    Ok(children) => children,
+                    Err(e) => {
+                        // An element that went away in the meantime is no gap.
+                        is_cut |= e.code().0 as u32 != UIA_E_ELEMENTNOTAVAILABLE;
+                        continue;
+                    }
+                };
+                let count = unsafe { children.Length() }.unwrap_or(0);
+                let mut inside = Vec::new();
+                for i in 0..count {
+                    let Ok(child) = (unsafe { children.GetElement(i) }) else {
+                        continue;
+                    };
+                    // SAFETY: cached reads.
+                    let (kind, is_control) = unsafe {
+                        (
+                            control_type_name(child.CachedControlType().unwrap_or_default()),
+                            child.CachedIsControlElement().is_ok_and(|c| c.as_bool()),
+                        )
+                    };
+                    if is_control {
+                        elements.push(child.clone());
+                    }
+                    // A text has only its own lines below it.
+                    if kind != "Text" {
+                        inside.push((child, in_page || kind == "Document"));
+                    }
+                }
+                // The page comes before the buttons of the browser.
+                for (child, in_page) in inside.into_iter().rev() {
+                    if in_page {
+                        open.push_front((child, in_page));
+                    } else {
+                        open.push_back((child, in_page));
+                    }
+                }
+            }
+            if is_cut && elements.len() < 2 {
+                return Err(UiaError::Com("the window answers too slowly".into()));
+            }
+            Ok((elements, is_cut))
         }
 
         /// Cached properties only: one bulk read, no per-element round trips.
@@ -535,35 +765,41 @@ mod win {
             patterns
         }
 
-        /// The state of a check box or a radio button.
+        /// The state of a check box or a radio button, from the walk.
         fn is_on(el: &IUIAutomationElement) -> Option<bool> {
-            // SAFETY: pattern reads on the COM thread; each result is checked.
+            // SAFETY: cached reads on the COM thread. With `true`, a control
+            // without the property gives an error or no number.
             unsafe {
-                if let Ok(p) =
-                    el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                {
-                    return p.CurrentToggleState().ok().map(|s| s.0 == 1);
+                let toggle = el
+                    .GetCachedPropertyValueEx(UIA_ToggleToggleStatePropertyId, true)
+                    .ok();
+                if let Some(state) = toggle.as_ref().and_then(|v| i32::try_from(v).ok()) {
+                    return Some(state == 1);
                 }
-                el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                    UIA_SelectionItemPatternId,
-                )
-                .ok()?
-                .CurrentIsSelected()
-                .ok()
-                .map(|b| b.as_bool())
+                let selected = el
+                    .GetCachedPropertyValueEx(UIA_SelectionItemIsSelectedPropertyId, true)
+                    .ok()?;
+                bool::try_from(&selected).ok()
             }
         }
 
-        pub fn text(&self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+        /// The text of the largest document in these elements. None when no
+        /// document answers.
+        fn longest_text(elements: &[IUIAutomationElement], max: i32) -> Option<String> {
             use windows::Win32::UI::Accessibility::{IUIAutomationTextPattern, UIA_TextPatternId};
-            let root = self.root(hwnd)?;
-            let mut best = String::new();
-            for el in self.walk(&root)? {
+            let until = Instant::now() + TEXT_READ;
+            let mut best: Option<String> = None;
+            let mut has_document = false;
+            for el in elements {
                 // SAFETY: COM calls on the COM thread; each result is checked.
                 let text = unsafe {
                     let kind = control_type_name(el.CachedControlType().unwrap_or_default());
                     if kind != "Document" || el.CachedIsPassword().is_ok_and(|p| p.as_bool()) {
                         continue;
+                    }
+                    has_document = true;
+                    if Instant::now() > until {
+                        return Some(best.unwrap_or_default());
                     }
                     el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                         .and_then(|p| p.DocumentRange())
@@ -571,12 +807,33 @@ mod win {
                 };
                 // The page is the longest text. Frames and panels are shorter.
                 if let Ok(text) = text.map(|t| t.to_string()) {
-                    if text.len() > best.len() {
-                        best = text;
+                    if best.as_ref().is_none_or(|b| text.len() > b.len()) {
+                        best = Some(text);
                     }
                 }
             }
-            Ok(best)
+            best.or_else(|| (!has_document).then(String::new))
+        }
+
+        pub fn text(&mut self, hwnd: isize, max: i32) -> Result<String, UiaError> {
+            let of_table = self
+                .last
+                .as_ref()
+                .filter(|w| w.hwnd == hwnd && w.is_new && w.used.elapsed() < TEXT_AFTER_TABLE);
+            if let Some(walk) = of_table {
+                self.limit(Some(TEXT_READ));
+                let text = Self::longest_text(&walk.elements, max);
+                self.limit(None);
+                if let Some(text) = text {
+                    return Ok(text);
+                }
+            }
+            // The documents of the last walk are gone, so find the new ones.
+            let (elements, _) = self.walk_within(hwnd, Some(TEXT_WALK))?;
+            self.limit(Some(TEXT_READ));
+            let text = Self::longest_text(&elements, max);
+            self.limit(None);
+            Ok(text.unwrap_or_default())
         }
 
         pub fn password_rects(
@@ -721,9 +978,39 @@ mod win {
             })
         }
 
-        pub fn tree(&mut self, hwnd: isize, max: usize) -> Result<Vec<UiaElement>, UiaError> {
-            let root = self.root(hwnd)?;
-            let els = self.walk(&root)?;
+        pub fn look(&mut self, hwnd: isize, look: &Look) -> Result<Table, UiaError> {
+            let is_ready = |w: &Walk| {
+                w.hwnd == hwnd && w.is_new && !w.is_cut && look.since.is_some_and(|s| w.began >= s)
+            };
+            self.within = look.within;
+            let walk = match self.last.take().filter(is_ready) {
+                Some(walk) => walk,
+                None => {
+                    let began = Instant::now();
+                    let (elements, is_cut) = self.walk_within(hwnd, look.within)?;
+                    Walk {
+                        hwnd,
+                        began,
+                        used: began,
+                        elements,
+                        is_cut,
+                        is_new: true,
+                    }
+                }
+            };
+            let table = Table {
+                elements: self.table(&walk.elements, look),
+                is_cut: walk.is_cut,
+            };
+            self.last = Some(Walk {
+                used: Instant::now(),
+                ..walk
+            });
+            Ok(table)
+        }
+
+        fn table(&self, els: &[IUIAutomationElement], look: &Look) -> Vec<UiaElement> {
+            let max = look.max;
             // Cheap cached pass over everything the walk returned...
             let mut candidates: Vec<(usize, RawElement)> = els
                 .iter()
@@ -740,7 +1027,7 @@ mod win {
             if candidates.len() > max {
                 candidates.retain(|(_, e)| e.role != "DataItem");
             }
-            crate::tree::keep_top(&mut candidates, max, |(_, e)| e);
+            crate::tree::keep_top(&mut candidates, max, look.wanted.as_ref(), |(_, e)| e);
             // ...then value (only for value-bearing controls) and cached runtime id.
             let mut raws = Vec::with_capacity(candidates.len());
             for (idx, mut raw) in candidates {
@@ -767,7 +1054,28 @@ mod win {
                 raw.runtime_id = self.cached_runtime_id(el);
                 raws.push(raw);
             }
-            Ok(crate::tree::number(raws))
+            crate::tree::number(raws)
+        }
+
+        /// Narrow by the cheap cached identity first, then confirm with the
+        /// exact runtime id: an element that merely looks alike is refused.
+        fn is_same(&self, el: &IUIAutomationElement, target: &UiaElement) -> bool {
+            let c = self.cheap(el);
+            c.role == target.role
+                && c.name == target.name
+                && c.automation_id == target.automation_id
+                && c.rect == target.rect
+                && self.cached_runtime_id(el) == target.runtime_id
+        }
+
+        /// The target through its handle from the last walk, when a new read of
+        /// this one element says that it is still the same and visible.
+        fn find_known(&self, hwnd: isize, target: &UiaElement) -> Option<IUIAutomationElement> {
+            let walk = self.last.as_ref().filter(|w| w.hwnd == hwnd)?;
+            let el = walk.elements.iter().find(|el| self.is_same(el, target))?;
+            // SAFETY: a COM call on the COM thread.
+            let now = unsafe { el.BuildUpdatedCache(&self.cache) }.ok()?;
+            (self.is_same(&now, target) && !self.cheap(&now).offscreen).then_some(now)
         }
 
         pub fn act(
@@ -777,27 +1085,19 @@ mod win {
             action: UiaAction,
             value: Option<&str>,
         ) -> Result<(), UiaError> {
-            let root = self.root(hwnd)?;
-            let els = self.walk(&root)?;
-            // Narrow by the cheap cached identity first, then confirm with the
-            // exact runtime id: an element that merely looks alike is refused.
-            let mut found: Option<IUIAutomationElement> = None;
-            for el in &els {
-                let c = self.cheap(el);
-                if c.role != target.role
-                    || c.name != target.name
-                    || c.automation_id != target.automation_id
-                    || c.rect != target.rect
-                {
-                    continue;
-                }
-                let rid = self.cached_runtime_id(el);
-                if rid == target.runtime_id {
-                    found = Some(el.clone());
-                    break;
-                }
+            let known = self.find_known(hwnd, target);
+            // From here the window can change, also when the action fails.
+            if let Some(walk) = &mut self.last {
+                walk.is_new = false;
             }
-            let target_el = found.ok_or(UiaError::StaleTarget)?;
+            let target_el = match known {
+                Some(el) => el,
+                None => {
+                    let (els, _) = self.walk_within(hwnd, self.within)?;
+                    let found = els.into_iter().find(|el| self.is_same(el, target));
+                    found.ok_or(UiaError::StaleTarget)?
+                }
+            };
             // Patterns are only probed for this one element, at act time.
             let mut el = target.clone();
             el.patterns = self.patterns_of(&target_el);
@@ -946,7 +1246,6 @@ mod win {
 mod tests {
     #[test]
     fn a_request_that_nobody_waits_for_does_not_run() {
-        use std::time::{Duration, Instant};
         let (tx, rx) = crossbeam_channel::unbounded();
         tx.send((Instant::now() - Duration::from_secs(1), "late"))
             .unwrap();

@@ -636,6 +636,7 @@ impl DesktopControl for LocalDesktop {
                 let asks = cfg.safety.confirm_risky;
                 let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
                     window.asks = asks;
+                    crate::hands::Window::look_for(&mut window, &text);
                     rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
                 });
                 let (status, message) = match outcome {

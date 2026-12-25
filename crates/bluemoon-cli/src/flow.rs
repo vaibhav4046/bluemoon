@@ -328,10 +328,31 @@ fn is_direct_rule(task: &str) -> bool {
     false
 }
 
+/// The window in front, when its text may be read: only after the user agreed,
+/// and never of a private application. This question is not asked here: a task
+/// asks it.
+#[cfg(windows)]
+fn front_to_read(
+    cfg: &BlueMoonConfig,
+    only_app: Option<&str>,
+) -> Option<bluemoon_core::winlist::WindowInfo> {
+    bluemoon_core::winlist::foreground()
+        .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
+        .filter(|w| only_app.is_none_or(|only| w.exe.eq_ignore_ascii_case(only)))
+        .filter(|_| crate::consent::is_given(cfg, |_| false))
+}
+
+/// True when the words so far can be a task in the window that is in front.
+/// "Open ..." brings another window, and talk in the room is no task.
+fn is_about_the_front(words: &str, is_named: bool, is_attentive: bool) -> bool {
+    let words = key(words);
+    let first = words.split(' ').next().unwrap_or_default();
+    (is_named || is_attentive) && !["open", "go", "switch", "launch", "start"].contains(&first)
+}
+
 /// Collect foreground window title/exe, visible non-password UI control names,
 /// and recent turn summaries for the intent model.
 fn gather_intent_context(
-    #[cfg(windows)] uia: &mut Option<bluemoon_uia::engine::UiaEngine>,
     recent_turns: &std::collections::VecDeque<String>,
     cfg: &BlueMoonConfig,
     only_app: Option<&str>,
@@ -340,24 +361,22 @@ fn gather_intent_context(
         recent_turns: recent_turns.iter().cloned().collect(),
         ..Default::default()
     };
-    // Screen text goes to a model only after the user agreed, and never from a
-    // private application. This question is not asked here: a task asks it.
     #[cfg(windows)]
-    let front = bluemoon_core::winlist::foreground()
-        .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
-        .filter(|w| only_app.is_none_or(|only| w.exe.eq_ignore_ascii_case(only)))
-        .filter(|_| crate::consent::is_given(cfg, |_| false));
-    #[cfg(windows)]
-    if let Some(fg) = front {
+    if let Some(fg) = front_to_read(cfg, only_app) {
+        let since = crate::ahead::since(&fg);
         ctx.window_title = (!fg.title.is_empty()).then_some(fg.title);
         ctx.window_exe = (!fg.exe.is_empty()).then_some(fg.exe);
-        if uia.is_none() {
-            *uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
-        }
-        if let Some(engine) = uia.as_ref() {
+        if let Ok(engine) = bluemoon_uia::engine::UiaEngine::shared() {
             // A window that hangs must not hold the next "stop".
             let limit = Duration::from_millis(500);
-            if let Ok(elements) = engine.tree_within(fg.hwnd, 80, limit) {
+            let look = bluemoon_uia::engine::Look {
+                max: 80,
+                within: Some(limit),
+                since,
+                ..Default::default()
+            };
+            if let Ok(table) = engine.look_within(fg.hwnd, look, limit * 2) {
+                let elements = table.elements;
                 const ROLES: &[&str] = &[
                     "Button",
                     "Hyperlink",
@@ -477,8 +496,8 @@ pub fn listen(
         let mut spoke_at = Instant::now();
         let mut recent_turns: std::collections::VecDeque<String> =
             std::collections::VecDeque::with_capacity(4);
-        #[cfg(windows)]
-        let mut uia_engine: Option<bluemoon_uia::engine::UiaEngine> = None;
+        // The sentence in which the window was already read.
+        let mut read_in: Option<u64> = None;
         for heard in rx {
             let (utterance, voiced_end, over_audio, id) = match heard {
                 Heard::Partial(u, played, id) => {
@@ -554,6 +573,27 @@ pub fn listen(
                             }
                             push_turn(&mut recent_turns, &part, &part);
                             opened = opens(&part).or(opened);
+                        }
+                        #[cfg(windows)]
+                        if settings.voice.prewarm_on_vad
+                            && !dry_run
+                            && read_in != Some(id)
+                            && progress.ran.is_empty()
+                            && is_about_the_front(
+                                &ours,
+                                words_for_us(&text, false).is_some(),
+                                spoken_to.elapsed() < ATTENTION,
+                            )
+                        {
+                            read_in = Some(id);
+                            let mut share = settings.with_saved_services();
+                            share.model.planner = desktop.current_planner().unwrap_or_default();
+                            let only_app = desktop.private_app();
+                            std::thread::spawn(move || {
+                                if let Some(front) = front_to_read(&share, only_app.as_deref()) {
+                                    crate::ahead::start(&front);
+                                }
+                            });
                         }
                     }
                 }
@@ -848,13 +888,8 @@ pub fn listen(
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
                 let mut share = settings.with_saved_services();
                 share.model.planner = planner.clone().unwrap_or_default();
-                let intent_ctx = gather_intent_context(
-                    #[cfg(windows)]
-                    &mut uia_engine,
-                    &recent_turns,
-                    &share,
-                    desktop.private_app().as_deref(),
-                );
+                let intent_ctx =
+                    gather_intent_context(&recent_turns, &share, desktop.private_app().as_deref());
                 let query = for_us.as_deref().unwrap_or(&text);
                 let known = |words: &str| {
                     matches!(
@@ -1255,6 +1290,19 @@ mod tests {
         assert_eq!(hold_keys("rightalt"), vec![0xA5]);
         assert_eq!(hold_keys("control+space").len(), 2);
         assert_eq!(hold_keys("nonsense"), vec![0xA3]);
+    }
+}
+
+#[cfg(test)]
+mod front_tests {
+    use super::is_about_the_front;
+
+    #[test]
+    fn the_window_is_read_early_only_for_words_about_it() {
+        assert!(is_about_the_front("reply to this mail", true, false));
+        assert!(is_about_the_front("fill in the form", false, true));
+        assert!(!is_about_the_front("we had lunch", false, false));
+        assert!(!is_about_the_front("Open the calculator", true, true));
     }
 }
 

@@ -105,7 +105,7 @@ pub fn prune(raw: Vec<RawElement>, max: usize) -> Vec<UiaElement> {
         .into_iter()
         .filter(|e| !e.offscreen && !e.rect.is_empty() && is_actionable(&e.role))
         .collect();
-    keep_top(&mut kept, max, |e| e);
+    keep_top(&mut kept, max, None, |e| e);
     number(kept)
 }
 
@@ -177,12 +177,161 @@ pub fn is_labeled_secret(name: &str) -> bool {
 }
 
 /// Sorts in reading order and cuts at `max`. A password field always stays,
-/// because the picture mask needs its place.
-pub fn keep_top<T>(items: &mut Vec<T>, max: usize, element: impl Fn(&T) -> &RawElement) {
-    let place = |t: &T| (element(t).rect.y, element(t).rect.x);
-    items.sort_by_key(|t| (!element(t).is_password, place(t)));
-    items.truncate(max.min(MAX_ELEMENTS));
-    items.sort_by_key(place);
+/// because the picture mask needs its place. With `wanted`, the controls that
+/// the task is about stay too.
+pub fn keep_top<T>(
+    items: &mut Vec<T>,
+    max: usize,
+    wanted: Option<&Wanted>,
+    element: impl Fn(&T) -> &RawElement,
+) {
+    let max = max.min(MAX_ELEMENTS);
+    items.sort_by_key(|t| (element(t).rect.y, element(t).rect.x));
+    if items.len() <= max {
+        return;
+    }
+    let all: Vec<&RawElement> = items.iter().map(&element).collect();
+    let mut keep = vec![false; all.len()];
+    let mut free = max;
+    let mut take = |at: usize, free: &mut usize| {
+        if *free > 0 && !keep[at] {
+            keep[at] = true;
+            *free -= 1;
+        }
+    };
+    for at in (0..all.len()).filter(|&at| all[at].is_password) {
+        take(at, &mut free);
+    }
+    if let Some(wanted) = wanted {
+        for (at, e) in all.iter().enumerate() {
+            if e.role == "Document" || (wanted.always)(&e.role, &e.name) {
+                take(at, &mut free);
+            }
+        }
+        // The other half stays in reading order, for "the third story".
+        let rest = free - free / 2;
+        for (at, label) in wanted.best(&all) {
+            if free <= rest {
+                break;
+            }
+            take(at, &mut free);
+            // Without its label nobody can tell this button from its twins.
+            if let Some(label) = label {
+                take(label, &mut free);
+            }
+        }
+    }
+    for at in 0..all.len() {
+        take(at, &mut free);
+    }
+    let mut keep = keep.into_iter();
+    items.retain(|_| keep.next().unwrap_or(false));
+}
+
+/// What the task is about: which controls must stay in a list that is cut.
+#[derive(Debug, Clone)]
+pub struct Wanted {
+    words: Vec<String>,
+    /// Controls that a safety rule looks for. They always stay.
+    always: fn(role: &str, name: &str) -> bool,
+}
+
+impl Wanted {
+    pub fn new(task: &str, always: fn(role: &str, name: &str) -> bool) -> Self {
+        // Words that each task has. They say nothing about a control.
+        const COMMON: &[&str] = &[
+            "the", "and", "then", "that", "this", "with", "for", "from", "into", "open", "click",
+            "press", "select", "please", "page", "button", "link",
+        ];
+        let mut words = words_of(task);
+        words.retain(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()));
+        words.sort();
+        words.dedup();
+        Self { words, always }
+    }
+
+    /// How many words of the task are in this text. "comment" is in "comments".
+    fn hits(&self, text: &str) -> usize {
+        const STEM: usize = 4;
+        let there = words_of(text);
+        let is_like = |a: &str, b: &str| {
+            a == b
+                || a.chars().count().min(b.chars().count()) >= STEM
+                    && (a.starts_with(b) || b.starts_with(a))
+        };
+        self.words
+            .iter()
+            .filter(|w| there.iter().any(|t| is_like(w, t)))
+            .count()
+    }
+
+    /// The fields and the controls with task words, the best first, each with
+    /// the place of its label.
+    fn best(&self, all: &[&RawElement]) -> Vec<(usize, Option<usize>)> {
+        let mut found: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        for (at, e) in all.iter().enumerate() {
+            if ["Text", "Document"].contains(&e.role.as_str()) {
+                continue;
+            }
+            let is_field = ["Edit", "ComboBox", "SearchBox"].contains(&e.role.as_str());
+            let hits = self.hits(&e.name) + usize::from(is_field);
+            if hits == 0 {
+                continue;
+            }
+            let label = label_of(at, all, |e| (&e.role, &e.name, e.rect));
+            let near = label.map_or(0, |l| self.hits(&all[l].name));
+            found.push((hits + near, at, label));
+        }
+        found.sort_by_key(|(hits, at, _)| (std::cmp::Reverse(*hits), *at));
+        found
+            .into_iter()
+            .map(|(_, at, label)| (at, label))
+            .collect()
+    }
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The text next to a control that shares its name with others: which product
+/// does this "Add to cart" button belong to? `all` is in reading order, and
+/// `view` gives the role, the name and the place.
+pub fn label_of<T>(at: usize, all: &[T], view: impl Fn(&T) -> (&str, &str, Rect)) -> Option<usize> {
+    let (role, name, rect) = view(&all[at]);
+    let is_twin = |c: &&T| {
+        let (r, n, _) = view(c);
+        r == role && n == name
+    };
+    if role == "Text" || all.iter().filter(is_twin).take(2).count() < 2 {
+        return None;
+    }
+    let is_label = |i: &usize| {
+        let (r, n, _) = view(&all[*i]);
+        ["Text", "ListItem", "DataItem", "Hyperlink"].contains(&r)
+            && !n.trim().is_empty()
+            && n != name
+    };
+    let on_line = |i: &usize| {
+        let r = view(&all[*i]).2;
+        let half = f64::from(r.height.max(rect.height)) / 2.0;
+        (r.center().y - rect.center().y).abs() <= half
+    };
+    let gap = |i: &usize| {
+        let r = view(&all[*i]).2;
+        let left = rect.x - (r.x + r.width);
+        let right = r.x - (rect.x + rect.width);
+        left.max(right).max(0)
+    };
+    (0..all.len())
+        .filter(|i| is_label(i) && on_line(i))
+        .min_by_key(gap)
+        // A card has its text above the button, so before it in the list.
+        .or_else(|| (0..at).rev().find(is_label))
 }
 
 /// The text a planner reads for one element:
@@ -413,6 +562,53 @@ mod tests {
         let table = prune(many, MAX_ELEMENTS);
         assert_eq!(table.len(), MAX_ELEMENTS);
         assert_eq!(table[MAX_ELEMENTS - 1].name, "Password");
+    }
+
+    fn long_page() -> Vec<RawElement> {
+        (0..300)
+            .map(|i| raw("Hyperlink", &format!("Item {i}"), 0, i * 40))
+            .collect()
+    }
+
+    fn cut_for(task: &str, mut items: Vec<RawElement>) -> Vec<String> {
+        let wanted = Wanted::new(task, |role, name| role == "Button" && name == "Send");
+        keep_top(&mut items, MAX_ELEMENTS, Some(&wanted), |e| e);
+        items.into_iter().map(|e| e.name).collect()
+    }
+
+    #[test]
+    fn a_cut_list_keeps_the_fields_and_the_words_of_the_task() {
+        let mut page = long_page();
+        page.push(raw("Hyperlink", "View history", 0, 20_000));
+        page.push(raw("Edit", "Filter", 0, 20_040));
+        page.push(raw("Button", "Send", 0, 20_080));
+        let kept = cut_for("open the history of this page", page);
+        assert_eq!(kept.len(), MAX_ELEMENTS);
+        // In reading order, with the start of the page still there.
+        assert_eq!(kept[146], "Item 146");
+        assert_eq!(kept[147..], ["View history", "Filter", "Send"]);
+    }
+
+    #[test]
+    fn many_controls_with_a_task_word_leave_room_for_the_others() {
+        let mut page = long_page();
+        page.extend((0..300).map(|i| raw("Hyperlink", &format!("history {i}"), 0, 20_000 + i)));
+        let kept = cut_for("the history", page);
+        let others = kept.iter().filter(|n| n.starts_with("Item")).count();
+        assert_eq!(others, MAX_ELEMENTS / 2);
+    }
+
+    #[test]
+    fn a_twin_far_down_keeps_its_own_label() {
+        let mut page = long_page();
+        for (i, product) in ["Red cup", "Green mug", "Blue lamp"].iter().enumerate() {
+            let y = 20_000 + 200 * i as i32;
+            page.push(raw("Text", product, 0, y));
+            page.push(raw("Button", "Add to cart", 0, y + 60));
+        }
+        let kept = cut_for("add the green mug to the cart", page);
+        let at = kept.iter().position(|n| n == "Green mug").unwrap();
+        assert_eq!(kept[at + 1], "Add to cart");
     }
 
     #[test]

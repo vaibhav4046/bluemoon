@@ -262,6 +262,12 @@ pub trait Window {
     fn wait_for_page(&mut self) {}
     /// Give the window time to react.
     fn settle(&mut self);
+    /// Words of the task. The controls with them stay in a list that is cut.
+    fn look_for(&mut self, _: &str) {}
+    /// The newest read ended before all of the window was read.
+    fn is_cut(&self) -> bool {
+        false
+    }
     /// The title and controls of the newest read, with no new read.
     fn newest(&self) -> Option<(String, String)> {
         None
@@ -357,6 +363,22 @@ fn has_page(title: &str, controls: &[UiaElement]) -> bool {
     }
 }
 
+/// A tab with no page in it. It never gets controls, so nobody waits for them.
+fn is_blank_page(title: &str) -> bool {
+    const BLANK: &[&str] = &[
+        "about:blank",
+        "new tab",
+        "new incognito tab",
+        "new inprivate tab",
+        "new private tab",
+    ];
+    let title = title.to_lowercase();
+    let page = title.split(" - ").next().unwrap_or_default();
+    // Edge: "New tab and 3 more pages - Personal - Microsoft Edge".
+    let page = page.split(" and ").next().unwrap_or_default();
+    BLANK.contains(&page.trim())
+}
+
 /// The controls of a web page first, and the buttons of the browser after
 /// them. Both can have a "Chat" button, and the task means the page.
 fn list(controls: &[UiaElement]) -> String {
@@ -376,36 +398,10 @@ fn list(controls: &[UiaElement]) -> String {
     )
 }
 
-/// The text next to a control that shares its name with others: which product
-/// does this "Add to cart" button belong to?
 fn text_beside<'a>(control: &UiaElement, all: &'a [UiaElement]) -> Option<&'a str> {
-    let is_twin = |c: &&UiaElement| c.role == control.role && c.name == control.name;
-    if control.role == "Text" || all.iter().filter(is_twin).count() < 2 {
-        return None;
-    }
-    let middle = control.rect.center();
-    let on_line = |c: &&UiaElement| {
-        let half = f64::from(c.rect.height.max(control.rect.height)) / 2.0;
-        (c.rect.center().y - middle.y).abs() <= half
-    };
-    let gap = |c: &&UiaElement| {
-        let left = control.rect.x - (c.rect.x + c.rect.width);
-        let right = c.rect.x - (control.rect.x + control.rect.width);
-        left.max(right).max(0)
-    };
-    let is_label = |c: &&UiaElement| {
-        ["Text", "ListItem", "DataItem", "Hyperlink"].contains(&c.role.as_str())
-            && !c.name.trim().is_empty()
-            && c.name != control.name
-    };
     let at = all.iter().position(|c| c.id == control.id)?;
-    all.iter()
-        .filter(is_label)
-        .filter(on_line)
-        .min_by_key(gap)
-        // A card has its text above the button, so before it in the list.
-        .or_else(|| all[..at].iter().rev().find(is_label))
-        .map(|c| c.name.as_str())
+    let label = bluemoon_uia::tree::label_of(at, all, |c| (&c.role, &c.name, c.rect))?;
+    Some(&all[label].name)
 }
 
 fn lines<'a>(controls: impl Iterator<Item = &'a UiaElement>, all: &[UiaElement]) -> String {
@@ -679,6 +675,8 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
                 controls.iter().map(|e| (e.role.as_str(), e.name.as_str())),
             )
         })
+        // The button that sends can be in the part that was not read.
+        || window.is_cut()
 }
 
 /// `delete` means the Delete key on Windows. The shared key names give that
@@ -1011,13 +1009,13 @@ fn act(
             // "Reply" opens a box, or posts what is already written.
             if why.is_none()
                 && control.name.trim().eq_ignore_ascii_case("reply")
-                && window.read().is_ok_and(|now| {
+                && (window.read().is_ok_and(|now| {
                     now.iter().any(|e| {
                         ["Edit", "Document"].contains(&e.role.as_str())
                             && !bluemoon_safety::target::is_address_bar(&e.name)
                             && e.value.as_deref().is_some_and(|v| !v.trim().is_empty())
                     })
-                })
+                }) || window.is_cut())
             {
                 why = Some("this can post what you wrote");
             }
@@ -1297,8 +1295,9 @@ fn is_question(task: &str) -> bool {
 }
 
 /// Read the window. A browser makes the list of controls only after the first
-/// question, so an empty list gets more time.
-fn first_read(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
+/// question, so an empty list gets more time. An empty tab gets it only after
+/// an address was opened: then the page is still on its way.
+fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaElement>, String> {
     let mut last = Err("the window has almost no controls".to_string());
     let first = std::time::Instant::now();
     for _ in 0..FIRST_READS {
@@ -1316,7 +1315,8 @@ fn first_read(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
         }
         match seen {
             Ok(controls) if controls.len() >= FEWEST_CONTROLS => {
-                if has_page(&window.title(), &controls) {
+                let title = window.title();
+                if has_page(&title, &controls) || !only_opened && is_blank_page(&title) {
                     return Ok(controls);
                 }
                 // A picture or an empty page has no controls. Then these count.
@@ -1366,9 +1366,10 @@ pub async fn run(
         }
         let turn = std::time::Instant::now();
         while let Ok(more) = steer.try_recv() {
+            window.look_for(&more);
             task = format!("{task}. The user adds: {more}");
         }
-        let controls = match first_read(window) {
+        let controls = match first_read(window, only_opened) {
             Ok(controls) => controls,
             Err(e) => return give_up(&worked, &e),
         };
@@ -1414,11 +1415,12 @@ pub async fn run(
             .collect();
         let is_cut = reply.lines().any(is_unclosed);
         eprintln!(
-            "        read {} ms, look {} ms, think {} ms, {} controls, {} steps",
+            "        read {} ms, look {} ms, think {} ms, {} controls{}, {} steps",
             read.as_millis(),
             looked.as_millis(),
             (turn.elapsed() - looked).as_millis(),
             controls.len(),
+            if window.is_cut() { " (cut)" } else { "" },
             actions.len()
         );
         let works = actions
@@ -1678,7 +1680,8 @@ mod real {
     use bluemoon_core::dsl::parse_command;
     use bluemoon_core::winlist;
     use bluemoon_overlay::{ModalRequest, Overlay};
-    use bluemoon_uia::{UiaAction, UiaEngine};
+    use bluemoon_uia::engine::Look;
+    use bluemoon_uia::{UiaAction, UiaEngine, Wanted};
     use std::time::Instant;
 
     const CONFIRM_TIME: Duration = Duration::from_secs(30);
@@ -1691,7 +1694,7 @@ mod real {
     pub struct RealWindow {
         /// Ask before a risky step. The user can turn this off.
         pub asks: bool,
-        engine: UiaEngine,
+        engine: Arc<UiaEngine>,
         overlay: Option<Arc<Overlay>>,
         /// The one window that the task may touch.
         home: isize,
@@ -1716,6 +1719,16 @@ mod real {
         newest_text: Option<String>,
         /// The window as it was when the last step began.
         stepped_from: Option<Seen>,
+        /// All words of the user in this task.
+        words: String,
+        is_cut: bool,
+        /// The first read can be the one that began while the person spoke.
+        is_first: bool,
+    }
+
+    /// Enter asks where such a button is, so it always stays in the list.
+    fn sends(role: &str, name: &str) -> bool {
+        bluemoon_safety::target::enter_can_send(std::iter::once((role, name)))
     }
 
     fn line(text: &str) -> Result<(), String> {
@@ -1725,7 +1738,7 @@ mod real {
 
     impl RealWindow {
         pub fn new(overlay: Option<Arc<Overlay>>, hidden: Vec<String>) -> Result<Self, String> {
-            let engine = UiaEngine::spawn().map_err(|e| e.to_string())?;
+            let engine = UiaEngine::shared().map_err(|e| e.to_string())?;
             let home = winlist::foreground().ok_or("no window in front")?.hwnd;
             Ok(Self {
                 engine,
@@ -1741,6 +1754,9 @@ mod real {
                 newest: None,
                 newest_text: None,
                 stepped_from: None,
+                words: String::new(),
+                is_cut: false,
+                is_first: true,
                 asks: true,
             })
         }
@@ -1822,10 +1838,20 @@ mod real {
                 return Ok(controls);
             }
             let began = Instant::now();
-            let controls = self
-                .engine
-                .tree(hwnd, MAX_CONTROLS)
-                .map_err(|e| e.to_string())?;
+            let since = std::mem::take(&mut self.is_first)
+                .then(winlist::foreground)
+                .flatten()
+                .filter(|front| front.hwnd == hwnd)
+                .and_then(|front| crate::ahead::since(&front));
+            let look = Look {
+                max: MAX_CONTROLS,
+                wanted: Some(Wanted::new(&self.words, sends)),
+                within: Some(crate::ahead::READ_LIMIT),
+                since,
+            };
+            let table = self.engine.look(hwnd, look).map_err(|e| e.to_string())?;
+            self.is_cut = table.is_cut;
+            let controls = table.elements;
             self.last_read.keep(hwnd, &controls, began.elapsed());
             self.newest = Some((self.title(), list(&controls)));
             Ok(controls)
@@ -2043,6 +2069,14 @@ mod real {
                 }
                 before = now;
             }
+        }
+
+        fn look_for(&mut self, words: &str) {
+            self.words = format!("{} {words}", self.words);
+        }
+
+        fn is_cut(&self) -> bool {
+            self.is_cut
         }
 
         fn newest(&self) -> Option<Seen> {
@@ -2537,6 +2571,70 @@ mod tests {
         // The text of an editor is a document with nothing in it.
         let editor = control(4, "Document", "Text editor", None);
         assert!(has_page("Untitled - Notepad", &[button, editor]));
+    }
+
+    /// A browser with its own buttons only. It counts the reads.
+    struct Tab(&'static str, usize, bool);
+
+    impl Window for Tab {
+        fn title(&self) -> String {
+            self.0.into()
+        }
+        fn read(&mut self) -> Result<Vec<UiaElement>, String> {
+            self.1 += 1;
+            Ok((1..5).map(|i| control(i, "Button", "Tool", None)).collect())
+        }
+        fn set(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn type_over(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn press(&mut self, _: &UiaElement) -> Result<(), String> {
+            Ok(())
+        }
+        fn key(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn scroll(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn confirm(&mut self, _: &str) -> bool {
+            false
+        }
+        fn settle(&mut self) {}
+        fn is_cut(&self) -> bool {
+            self.2
+        }
+    }
+
+    #[test]
+    fn an_empty_tab_is_read_one_time() {
+        for title in [
+            "New Tab - Google Chrome",
+            "about:blank - Google Chrome",
+            "New tab and 3 more pages - Personal - Microsoft\u{200b} Edge",
+        ] {
+            let mut tab = Tab(title, 0, false);
+            assert_eq!(first_read(&mut tab, false).unwrap().len(), 4);
+            assert_eq!(tab.1, 1, "{title}");
+            // An address was opened, so a page comes.
+            let mut tab = Tab(title, 0, false);
+            assert!(first_read(&mut tab, true).is_ok());
+            assert_eq!(tab.1, FIRST_READS, "{title}");
+        }
+        let mut tab = Tab("New York - Google Chrome", 0, false);
+        assert!(first_read(&mut tab, false).is_ok());
+        assert_eq!(tab.1, FIRST_READS);
+    }
+
+    #[test]
+    fn enter_asks_when_a_part_of_the_window_was_not_read() {
+        assert!(!sends_or_destroys("enter", &mut Tab("Form", 0, false)));
+        assert!(sends_or_destroys("enter", &mut Tab("Form", 0, true)));
     }
 
     #[test]
