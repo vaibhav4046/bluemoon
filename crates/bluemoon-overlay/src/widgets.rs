@@ -165,7 +165,8 @@ pub enum Glyph {
     Chevrons,
     Check,
     Bang,
-    Square,
+    /// No mark. A square would look like a stop button, and there is none.
+    Blank,
     /// A question mark: the person must act.
     Question,
 }
@@ -188,7 +189,7 @@ impl Glyph {
             CompanionState::Working => Glyph::Chevrons,
             CompanionState::Done => Glyph::Check,
             CompanionState::Error => Glyph::Bang,
-            CompanionState::Paused => Glyph::Square,
+            CompanionState::Paused => Glyph::Blank,
             CompanionState::Waiting => Glyph::Question,
         }
     }
@@ -223,7 +224,7 @@ impl Glyph {
                 Line(-1.5, 3.2, 4.5, -3.2, 1.8),
             ],
             Glyph::Bang => &[Line(0.0, -5.0, 0.0, 1.5, 2.2), Dot(0.0, 4.2, 1.3)],
-            Glyph::Square => &[Line(-3.5, 0.0, 3.5, 0.0, 7.0)],
+            Glyph::Blank => &[],
             Glyph::Question => &[
                 Line(-3.0, -2.8, -1.2, -4.8, 2.0),
                 Line(-1.2, -4.8, 1.8, -4.6, 2.0),
@@ -378,6 +379,11 @@ mod tests {
     }
 
     #[test]
+    fn stopped_has_no_mark_that_looks_like_a_button() {
+        assert!(Glyph::for_state(CompanionState::Paused).marks().is_empty());
+    }
+
+    #[test]
     fn each_state_has_its_own_glyph() {
         use CompanionState::*;
         let table = [
@@ -387,7 +393,7 @@ mod tests {
             (Working, Glyph::Chevrons),
             (Done, Glyph::Check),
             (Error, Glyph::Bang),
-            (Paused, Glyph::Square),
+            (Paused, Glyph::Blank),
             (Waiting, Glyph::Question),
         ];
         for (i, (state, glyph)) in table.iter().enumerate() {

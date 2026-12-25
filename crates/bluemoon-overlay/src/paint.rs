@@ -236,11 +236,8 @@ pub(crate) unsafe fn draw_island(
     // At rest only the moon shows, in the middle. Else the moon is at the left
     // end and the sign at the right end.
     let resting = open == 0.0 && w < 60.0;
-    let small_cx = if resting {
-        w * 0.5
-    } else {
-        22.0_f32.min(w * 0.5)
-    };
+    // Else it is in the middle of the round left end, with room on all sides.
+    let small_cx = if resting { w * 0.5 } else { h * 0.5 };
     let cx = x + lerp(small_cx, PAD + MOON_SLOT * 0.5);
     if !resting {
         let sign_x = x + w - lerp(20.0, PAD + SIGN_SLOT * 0.5);
@@ -253,9 +250,10 @@ pub(crate) unsafe fn draw_island(
         );
     }
     if let Some(frame) = look.moon {
-        let grown = lerp((h / PILL_H).clamp(0.6, 1.0), 1.0);
-        // Its rings stay inside the island and away from the text.
-        let reach = (h * 0.5 - 1.0).min(MOON_SLOT * 0.5 + 2.0);
+        let small_moon = (h / PILL_H).clamp(0.6, 1.0) * if resting { 1.0 } else { 0.8 };
+        let grown = lerp(small_moon, 1.0);
+        // Its rings stay away from the edge of the island and from the text.
+        let reach = lerp(h * 0.5 - 4.0, MOON_SLOT * 0.5 + 2.0).max(ORB_RADIUS * grown + 0.8);
         draw_orb(rt, pill.state, frame, (cx, cy), ORB_RADIUS * grown, reach);
     }
     if open > 0.0 && look.text_alpha > 0.0 {
@@ -355,7 +353,7 @@ pub(crate) unsafe fn draw_orb(
     // Spinner arc for Thinking / Working.
     if frame.arc_alpha > 0.0 && frame.arc_sweep > 0.0 {
         if let Some(b) = brush(rt, rgb_color(frame.color, frame.arc_alpha)) {
-            let ar = r + 4.0 * k;
+            let ar = (r + 4.0 * k).min(reach);
             let segments = 24;
             let at = |i: i32| {
                 let a = frame.arc_angle + frame.arc_sweep * i as f32 / segments as f32;
@@ -463,9 +461,7 @@ unsafe fn draw_glyph(
     for mark in glyph.marks() {
         match *mark {
             Mark::Line(x1, y1, x2, y2, width) => {
-                // A very thick line is a square, and it keeps its corners.
-                let ends = round.as_ref().filter(|_| width < 5.0);
-                rt.DrawLine(at(x1, y1), at(x2, y2), &b, width * k, ends);
+                rt.DrawLine(at(x1, y1), at(x2, y2), &b, width * k, round.as_ref());
             }
             Mark::Dot(x, y, r) => {
                 let p = at(x, y);

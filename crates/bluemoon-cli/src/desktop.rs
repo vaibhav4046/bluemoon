@@ -884,6 +884,11 @@ impl DesktopControl for LocalDesktop {
             flag.store(true, Ordering::SeqCst);
         }
         let _ = self.stop_live();
+        // An open question gets a "no", so a later "yes" approves nothing.
+        #[cfg(windows)]
+        if let Some(ov) = self.overlay.lock().as_ref() {
+            ov.refuse();
+        }
         Ok(())
     }
 
@@ -1009,6 +1014,7 @@ impl DesktopControl for LocalDesktop {
                                             mic.as_mut(),
                                             stt.as_ref(),
                                             spare.as_deref(),
+                                            cfg.voice.guard_played_audio,
                                             &stop,
                                             || {
                                                 let is_over = || stop.load(Ordering::SeqCst);
@@ -1133,6 +1139,7 @@ impl DesktopControl for LocalDesktop {
                             mic.as_mut(),
                             stt.as_ref(),
                             spare.as_deref(),
+                            cfg.voice.guard_played_audio,
                             &stop,
                             || rt.block_on(brain.run(&utterance_text)),
                         );

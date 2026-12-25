@@ -2,6 +2,7 @@
 //! "stop" must be heard also while the usual listener is held: by a saved
 //! routine, by a speech engine that hangs, or by a live voice session.
 
+use crate::flow::OutputWatch;
 use crate::phrases::is_stop_order;
 use bluemoon_voice::{mic::MicCapture, EnergyVad, SttProvider, VadEvent};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,9 +27,40 @@ pub(crate) struct Sign {
     dropped: AtomicU64,
     /// The usual listener heard the sentences before this number.
     heard: AtomicU64,
+    /// Said "stop listening".
+    asleep: AtomicBool,
+    /// Routines and model calls that the worker does now.
+    busy: AtomicU64,
+}
+
+/// The worker does something that a stop can end, until this is dropped.
+pub(crate) struct Work<'a>(&'a Sign);
+
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Sign {
+    /// The worker says if Blue Moon listens at all: "stop listening".
+    pub(crate) fn set_awake(&self, awake: bool) {
+        self.asleep.store(!awake, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_awake(&self) -> bool {
+        !self.asleep.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn work(&self) -> Work<'_> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        Work(self)
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) > 0
+    }
+
     /// The stops until now. Keep it to see a later one.
     pub(crate) fn now(&self) -> u64 {
         self.count.load(Ordering::SeqCst)
@@ -103,12 +135,14 @@ fn with_runtime(work: impl FnOnce(&tokio::runtime::Runtime)) {
 }
 
 /// The ear of the voice loop. Send it each short sentence; it acts on a "stop"
-/// that the usual listener did not take in time.
+/// that the usual listener did not take in time. It drops words only while
+/// something runs: else a dictated "cancel" would be lost.
 pub(crate) fn start(
     main: Arc<dyn SttProvider>,
     backup: Option<Box<dyn SttProvider>>,
     rate: u32,
     sign: Arc<Sign>,
+    is_working: impl Fn() -> bool + Send + 'static,
     on_stop: impl Fn() + Send + 'static,
 ) -> Sender<(u64, Vec<i16>, Instant)> {
     let (tx, rx) = mpsc::channel::<(u64, Vec<i16>, Instant)>();
@@ -116,12 +150,12 @@ pub(crate) fn start(
         with_runtime(|runtime| {
             for (id, samples, said) in rx {
                 std::thread::sleep(PATIENCE.saturating_sub(said.elapsed()));
-                if sign.has_heard(id) {
+                if sign.has_heard(id) || !sign.is_awake() {
                     continue;
                 }
                 let is_stop =
                     runtime.block_on(says_stop(main.as_ref(), backup.as_deref(), &samples, rate));
-                if is_stop && !sign.has_heard(id) {
+                if is_stop && !sign.has_heard(id) && is_working() {
                     sign.stop(id);
                     on_stop();
                 }
@@ -131,11 +165,13 @@ pub(crate) fn start(
     tx
 }
 
-/// Listen to the microphone until `done`. True when a "stop" was said.
+/// Listen to the microphone until `done`. True when a "stop" was said. A
+/// sentence over the sound of the PC does not count: a video can say "stop".
 fn watch(
     mic: &MicCapture,
     main: &dyn SttProvider,
     backup: Option<&dyn SttProvider>,
+    playing: &mut dyn FnMut() -> bool,
     done: &dyn Fn() -> bool,
 ) -> bool {
     let rate = mic.rate();
@@ -143,15 +179,33 @@ fn watch(
     // Room for the silence before and after the word.
     let longest = ((AT_MOST_S + 1.0) * f64::from(rate)) as usize;
     let mut found = false;
+    // Chunks of this sentence with sound on the output, and without.
+    let (mut over, mut quiet) = (0_u32, 0_u32);
     with_runtime(|runtime| {
+        const WAIT: Duration = Duration::from_millis(50);
         while !found && !done() {
-            let Some(chunk) = mic.next_chunk(Duration::from_millis(50)) else {
+            let asked = Instant::now();
+            let Some(chunk) = mic.next_chunk(WAIT) else {
+                // No sound and no wait: the microphone is gone.
+                if asked.elapsed() < WAIT / 5 {
+                    break;
+                }
                 continue;
             };
+            if playing() {
+                over += 1;
+            } else {
+                quiet += 1;
+            }
             if let VadEvent::End(sentence) = vad.push(&chunk) {
-                found = !sentence.is_empty()
+                // The same rule as the usual listener: a third of the time.
+                found = over * 2 <= quiet
+                    && !sentence.is_empty()
                     && sentence.len() <= longest
                     && runtime.block_on(says_stop(main, backup, &sentence, rate));
+                (over, quiet) = (0, 0);
+            } else if vad.is_idle() {
+                (over, quiet) = (0, 0);
             }
         }
     });
@@ -159,11 +213,13 @@ fn watch(
 }
 
 /// Run `work` while the ear listens on the same microphone, which the usual
-/// loop does not read in that time. A "stop" sets `stop`.
+/// loop does not read in that time. A "stop" sets `stop`. With `guard`, the
+/// sound of the PC is no voice.
 pub(crate) fn while_listening<T>(
     mic: Option<&mut MicCapture>,
     main: &dyn SttProvider,
     backup: Option<&dyn SttProvider>,
+    guard: bool,
     stop: &AtomicBool,
     work: impl FnOnce() -> T,
 ) -> T {
@@ -174,7 +230,9 @@ pub(crate) fn while_listening<T>(
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let is_over = || done.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst);
-            if watch(mic, main, backup, &is_over) {
+            let mut pc = guard.then(OutputWatch::start);
+            let mut playing = || pc.as_mut().is_some_and(OutputWatch::playing);
+            if watch(mic, main, backup, &mut playing, &is_over) {
                 stop.store(true, Ordering::SeqCst);
             }
         });
@@ -201,7 +259,16 @@ impl OwnEar {
             };
             let spare = backup(main.as_ref(), &cfg);
             let is_over = || ended.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst);
-            if watch(&mic, main.as_ref(), spare.as_deref(), &is_over) {
+            // The model speaks through the same PC, and can say "stop" itself.
+            let mut pc = cfg.voice.guard_played_audio.then(OutputWatch::start);
+            let mut playing = || pc.as_mut().is_some_and(OutputWatch::playing);
+            if watch(
+                &mic,
+                main.as_ref(),
+                spare.as_deref(),
+                &mut playing,
+                &is_over,
+            ) {
                 stop.store(true, Ordering::SeqCst);
             }
         });
@@ -238,6 +305,15 @@ mod tests {
 
     /// Send sentence 0 to the ear and give it time. True when it stopped.
     fn ear_stops(main: Option<&'static str>, backup: &'static str, sign: Arc<Sign>) -> bool {
+        ear_stops_at_work(main, backup, sign, true)
+    }
+
+    fn ear_stops_at_work(
+        main: Option<&'static str>,
+        backup: &'static str,
+        sign: Arc<Sign>,
+        is_working: bool,
+    ) -> bool {
         let stopped = Arc::new(AtomicBool::new(false));
         let flag = stopped.clone();
         let spare: Box<dyn SttProvider> = Box::new(Engine(Some(backup)));
@@ -246,9 +322,8 @@ mod tests {
             Some(spare),
             16_000,
             sign,
-            move || {
-                flag.store(true, Ordering::SeqCst);
-            },
+            move || is_working,
+            move || flag.store(true, Ordering::SeqCst),
         );
         ear.send((0, vec![0; 160], Instant::now())).unwrap();
         let began = Instant::now();
@@ -276,6 +351,50 @@ mod tests {
     }
 
     #[test]
+    fn a_dictated_cancel_stays_when_nothing_runs() {
+        let sign = Arc::new(Sign::default());
+        assert!(!ear_stops_at_work(Some("cancel"), "", sign.clone(), false));
+        assert!(!sign.is_dropped(0), "the sentence was thrown away");
+    }
+
+    #[test]
+    fn the_ear_hears_nothing_after_stop_listening() {
+        let sign = Arc::new(Sign::default());
+        sign.set_awake(false);
+        assert!(!ear_stops(Some("stop"), "", sign));
+    }
+
+    /// Half a second of a loud tone between silence.
+    fn a_word(rate: u32) -> Vec<i16> {
+        let tone = (0..rate / 2).map(|n| if n / 20 % 2 == 0 { 9000 } else { -9000 });
+        let quiet = |seconds: u32| std::iter::repeat_n(0_i16, (rate * seconds) as usize);
+        quiet(1).chain(tone).chain(quiet(2)).collect()
+    }
+
+    #[test]
+    fn a_stop_that_the_pc_plays_is_no_stop() {
+        let mic = MicCapture::from_recording(a_word(16_000), 16_000);
+        let began = Instant::now();
+        let is_over = || began.elapsed() > Duration::from_secs(5);
+        let engine = Engine(Some("stop"));
+        assert!(!watch(&mic, &engine, None, &mut || true, &is_over));
+    }
+
+    #[test]
+    fn a_microphone_that_went_away_ends_the_watch() {
+        // An empty recording ends at once, as a pulled out microphone does.
+        let mic = MicCapture::from_recording(Vec::new(), 16_000);
+        let looks = std::cell::Cell::new(0_u32);
+        let is_over = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 10_000
+        };
+        let engine = Engine(None);
+        assert!(!watch(&mic, &engine, None, &mut || false, &is_over));
+        assert!(looks.get() < 100, "the loop span {} times", looks.get());
+    }
+
+    #[test]
     fn stop_is_heard_while_other_work_holds_the_microphone_loop() {
         // Silence, half a second of a loud tone, then silence.
         let rate = 16_000_u32;
@@ -285,7 +404,8 @@ mod tests {
         let mut mic = MicCapture::from_recording(sound, rate);
         let stop = AtomicBool::new(false);
         let began = Instant::now();
-        while_listening(Some(&mut mic), &Engine(Some("stop")), None, &stop, || {
+        let engine = Engine(Some("stop"));
+        while_listening(Some(&mut mic), &engine, None, false, &stop, || {
             while !stop.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(8) {
                 std::thread::sleep(Duration::from_millis(20));
             }

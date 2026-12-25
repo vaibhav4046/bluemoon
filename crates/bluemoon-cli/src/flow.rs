@@ -161,14 +161,14 @@ pub fn prewarm(cfg: &BlueMoonConfig) {
 }
 
 /// Watches what the PC plays. It follows a change of the output device.
-struct OutputWatch {
+pub(crate) struct OutputWatch {
     capture: Option<MicCapture>,
     device: Option<String>,
     checked: Instant,
 }
 
 impl OutputWatch {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let capture = match MicCapture::start_loopback() {
             Ok(c) => Some(c),
             Err(e) => {
@@ -185,7 +185,7 @@ impl OutputWatch {
     }
 
     /// True when sound plays now, or when that cannot be known.
-    fn playing(&mut self) -> bool {
+    pub(crate) fn playing(&mut self) -> bool {
         if self.checked.elapsed() > Duration::from_secs(3) {
             self.checked = Instant::now();
             if bluemoon_voice::mic::output_name() != self.device {
@@ -483,6 +483,20 @@ fn unless_a_stop_comes<T>(
     done
 }
 
+/// Does the second ear get this sentence? A short one can be a "stop".
+fn ear_takes(voiced: usize, rate: u32, over_audio: bool, awake: bool) -> bool {
+    // A video can say "stop", and after "stop listening" nothing is heard.
+    awake && !over_audio && voiced as f64 <= crate::ear::AT_MOST_S * f64::from(rate)
+}
+
+/// What a "stop" of the second ear does.
+fn stop_by_voice(desktop: &dyn DesktopControl, refuse: &dyn Fn()) {
+    // Stopping is safe, so its result needs no message.
+    let _ = desktop.stop();
+    // An open question gets a "no": a later "yes" must not approve it.
+    refuse();
+}
+
 /// A task or a live session runs.
 fn is_working(desktop: &dyn DesktopControl) -> bool {
     desktop.live_active()
@@ -554,10 +568,22 @@ pub fn listen(
             crate::ear::backup(stt.as_ref(), cfg),
             rate,
             sign.clone(),
+            {
+                let (desktop, overlay) = (desktop.clone(), overlay.clone());
+                let sign = sign.clone();
+                move || {
+                    sign.is_busy()
+                        || is_working(desktop.as_ref())
+                        || overlay.as_ref().is_some_and(|o| o.is_asking())
+                }
+            },
             move || {
                 println!("        stop (heard while busy)");
-                // Stopping is safe, so its result needs no message.
-                let _ = desktop.stop();
+                stop_by_voice(desktop.as_ref(), &|| {
+                    if let Some(ov) = &overlay {
+                        ov.refuse();
+                    }
+                });
                 if let Some(ov) = &overlay {
                     ov.set_pill(CompanionState::Paused, "Stopped");
                 }
@@ -613,7 +639,11 @@ pub fn listen(
         let mut read_in: Option<u64> = None;
         // Sentences that came while a model call ran.
         let mut later = VecDeque::new();
-        while let Some(heard) = later.pop_front().or_else(|| rx.recv().ok()) {
+        while let Some(heard) = {
+            // The last sentence can have been "stop listening".
+            sign.set_awake(session.awake);
+            later.pop_front().or_else(|| rx.recv().ok())
+        } {
             let (utterance, voiced_end, over_audio, id) = match heard {
                 Heard::Partial(u, played, id) => {
                     prewarm(&settings);
@@ -739,6 +769,7 @@ pub fn listen(
             // While something runs or asks, a bare "stop" is no dictated word.
             let asking = worker_overlay.as_ref().filter(|o| o.is_asking());
             if session.awake
+                && !over_audio
                 && crate::phrases::is_stop_order(&text)
                 && (is_working(desktop.as_ref()) || asking.is_some())
             {
@@ -749,7 +780,7 @@ pub fn listen(
                     continue;
                 }
                 if let Some(overlay) = asking {
-                    overlay.answer(false, began);
+                    overlay.refuse();
                 }
                 show(&worker_overlay, CompanionState::Paused, "Stopped");
                 spoken_to = Instant::now();
@@ -937,6 +968,7 @@ pub fn listen(
                 };
                 let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
                 // A stop keeps the dictated words as they are.
+                let _work = sign.work();
                 if let Some(Some(Some(clean))) = unless_a_stop_comes(
                     &runtime,
                     &mut (&rx, &mut later),
@@ -1035,6 +1067,7 @@ pub fn listen(
                 action = route_in(&command, true, true);
                 decided = true;
             } else if let Some(steps) = for_us.as_ref().and_then(|_| memory.routine(&sentence)) {
+                let _work = sign.work();
                 let is_stopped = || sign.stopped_since(stops);
                 if let Err(e) = session.routine(&steps, desktop.as_ref(), &is_stopped) {
                     session.say(&message(&e));
@@ -1051,6 +1084,7 @@ pub fn listen(
                 action = route_in(&command, true, true);
             } else if needs_intent && !decided && !models.is_empty() {
                 use crate::intent::Meaning;
+                let _work = sign.work();
                 show(&worker_overlay, CompanionState::Thinking, "");
                 let mut share = settings.with_saved_services();
                 share.model.planner = planner.clone().unwrap_or_default();
@@ -1315,7 +1349,7 @@ pub fn listen(
                 .checked_sub(Duration::from_secs_f64(silence))
                 .unwrap_or_else(Instant::now);
             // A short sentence can be a "stop": the ear takes it if the worker does not.
-            if voiced.min(u.len()) as f64 <= crate::ear::AT_MOST_S * f64::from(rate) {
+            if ear_takes(voiced.min(u.len()), rate, over_audio, sign.is_awake()) {
                 let _ = ear.send((this, u.clone(), Instant::now()));
             }
             if tx
@@ -1336,6 +1370,26 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ear_gets_no_sound_of_the_pc_and_nothing_after_stop_listening() {
+        assert!(ear_takes(8_000, 16_000, false, true));
+        assert!(
+            !ear_takes(8_000, 16_000, true, true),
+            "a video can say stop"
+        );
+        assert!(!ear_takes(8_000, 16_000, false, false), "asleep");
+        assert!(!ear_takes(80_000, 16_000, false, true), "a long sentence");
+    }
+
+    #[test]
+    fn a_heard_stop_also_answers_the_open_question() {
+        let desktop = crate::guard::FakeDesktop::new("running");
+        let refused = std::cell::Cell::new(false);
+        stop_by_voice(&desktop, &|| refused.set(true));
+        assert!(refused.get(), "a later yes could approve it");
+        assert_eq!(desktop.stops.load(Ordering::SeqCst), 1);
+    }
 
     /// The first sample of the audio says which words it holds.
     struct Words(&'static [&'static str]);

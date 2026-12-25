@@ -12,6 +12,7 @@ cargo run -p bluemoon-overlay --example island_png -- <folder>
 
 - No button. The island takes no mouse input and no keyboard input. A click goes to the window below.
 - You end work by voice: "stop", "cancel", "stop it" or "Blue Moon, stop". Esc two times stays as the safety.
+- A "yes" counts only if it begins 0.7 s after the whole question shows.
 - The island shows the full text. It grows wider, then taller, then uses smaller text. It does not cut a text.
 - It covers as little as possible. A text closes after its reading time. A small capsule stays.
 - It draws at the pixel size of the monitor. It reads the scale of each monitor.
@@ -22,7 +23,7 @@ cargo run -p bluemoon-overlay --example island_png -- <folder>
 | State | Text | Moon | Sign | Size in DIP |
 |---|---|---|---|---|
 | Rest | None | Crescent | None | 44 x 22 |
-| Paused or stopped | "Stopped" for a short time | Thin crescent | Square | 44 x 22 |
+| Paused or stopped | "Stopped" for a short time | Thin crescent | None | 44 x 22 |
 | Listening | None | Full moon, breathing ring | Bars | 96 x 30 |
 | Heard | Your sentence, all at once | Full moon | Bars | Fits the text |
 | Thinking | Your sentence, then none | Half moon, turning arc | Dots | 96 x 30 or fits the text |

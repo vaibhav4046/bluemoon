@@ -86,6 +86,10 @@ fn reading_ms(text: &str, least: u64) -> u64 {
     (1200 + 55 * text.chars().count() as u64).clamp(least, least.max(14_000))
 }
 
+/// A "yes" counts only when it begins this long after the whole question
+/// shows: before that nobody has read it.
+const READ_TIME: Duration = Duration::from_millis(700);
+
 /// How long new text stays open.
 const PEEK_MS: u64 = 2400;
 /// The reason of a failure takes longer to read.
@@ -159,7 +163,7 @@ struct PendingQuestion {
     /// The one line that the island shows.
     line: String,
     reply: Sender<bool>,
-    /// When the island first drew it. No earlier word can answer it.
+    /// When the island showed all of it. No earlier word can answer it.
     shown: Option<Instant>,
 }
 
@@ -169,7 +173,12 @@ struct OverlayShared {
     next_question_id: AtomicU64,
     /// One question at a time: a second one waits for the first to end.
     asking: Mutex<()>,
+    /// Counts the stops. A question that waits for its turn ends at one.
+    refusals: AtomicU64,
     epoch: Instant,
+    /// A test makes the island fail to reach the screen.
+    #[cfg(test)]
+    fail_present: AtomicBool,
 }
 
 impl OverlayShared {
@@ -193,7 +202,10 @@ impl OverlayShared {
             }),
             next_question_id: AtomicU64::new(0),
             asking: Mutex::new(()),
+            refusals: AtomicU64::new(0),
             epoch: Instant::now(),
+            #[cfg(test)]
+            fail_present: AtomicBool::new(false),
         }
     }
 
@@ -409,7 +421,9 @@ impl Overlay {
         let is_set = || stop.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
         // The flag of an earlier task can still be set.
         let was_stopped = is_set();
-        let is_stopped = || !was_stopped && is_set();
+        let refused = self.shared.refusals.load(Ordering::SeqCst);
+        let is_refused = || self.shared.refusals.load(Ordering::SeqCst) != refused;
+        let is_stopped = || !was_stopped && is_set() || is_refused();
         let _turn = loop {
             if let Some(turn) = self.shared.asking.try_lock_for(Duration::from_millis(20)) {
                 break turn;
@@ -420,6 +434,10 @@ impl Overlay {
         };
         {
             let mut m = self.shared.model.lock();
+            // Under the lock of the model, so a stop cannot fall between.
+            if is_refused() {
+                return None;
+            }
             m.question = Some(PendingQuestion {
                 id,
                 line: question_line(what),
@@ -433,6 +451,7 @@ impl Overlay {
         self.shared.wake();
         let began = Instant::now();
         let answer = loop {
+            // The "no" of a stop arrives here before the stop flag is read.
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(answer) => break Some(answer),
                 Err(RecvTimeoutError::Disconnected) => break None,
@@ -441,7 +460,7 @@ impl Overlay {
             if win::is_esc_down() {
                 break Some(false);
             }
-            if is_stopped() || began.elapsed() >= timeout {
+            if !was_stopped && is_set() || began.elapsed() >= timeout {
                 break None;
             }
         };
@@ -456,12 +475,13 @@ impl Overlay {
     }
 
     /// Answer the open question with words that began at `spoke_at`. False when
-    /// no question is open, or when the words began before it was on the
-    /// screen: they are about something else.
+    /// no question is open, or when the words began before the person could
+    /// read it: they are about something else.
     pub fn answer(&self, yes: bool, spoke_at: Instant) -> bool {
         let pending = {
             let mut model = self.shared.model.lock();
-            let is_about_it = |q: &PendingQuestion| q.shown.is_some_and(|at| spoke_at >= at);
+            let is_about_it =
+                |q: &PendingQuestion| q.shown.is_some_and(|at| spoke_at >= at + READ_TIME);
             if !model.question.as_ref().is_some_and(is_about_it) {
                 return false;
             }
@@ -469,6 +489,18 @@ impl Overlay {
         };
         self.shared.wake();
         pending.is_some_and(|q| q.reply.send(yes).is_ok())
+    }
+
+    /// A stop: the open question and the waiting ones are answered with no.
+    pub fn refuse(&self) {
+        {
+            let mut m = self.shared.model.lock();
+            self.shared.refusals.fetch_add(1, Ordering::SeqCst);
+            if let Some(q) = m.question.take() {
+                let _ = q.reply.send(false);
+            }
+        }
+        self.shared.wake();
     }
 
     /// Whether a question waits for its answer.
@@ -1033,11 +1065,11 @@ mod win {
                 .moon
                 .map(|_| ANIM.with(|a| a.borrow().frame(now, animate)));
             // SAFETY: Direct2D and window calls on the thread that made them.
-            let (island_moves, is_open) = unsafe {
+            let (island_moves, is_open, is_readable) = unsafe {
                 draw_ink_window(state, &frame, orb, now, animate);
                 present_island(state, &frame, orb, now, animate)
             };
-            if let Some(id) = frame.unseen {
+            if let Some(id) = frame.unseen.filter(|_| is_readable) {
                 let mut m = shared.model.lock();
                 if let Some(q) = m.question.as_mut().filter(|q| q.id == id) {
                     q.shown = Some(Instant::now());
@@ -1049,6 +1081,8 @@ mod win {
             let breathing = (frame.moon.is_some()
                 && ANIM.with(|a| a.borrow().needs_animation(now, animate)))
                 || frame.moon == Some(CompanionState::Waiting)
+                // A question that did not reach the screen is tried again.
+                || frame.unseen.is_some()
                 || is_open;
             let interval = match (moving, breathing) {
                 (true, _) => Some(MOVE_INTERVAL_MS),
@@ -1059,17 +1093,17 @@ mod win {
         });
     }
 
-    /// Draw the island in its own window. The answer is: it still moves, and
-    /// it is open.
+    /// Draw the island in its own window. The answer is: it still moves, it is
+    /// open, and the screen now shows all of its text.
     unsafe fn present_island(
         state: &RenderState,
         frame: &Frame,
         orb: Option<OrbFrame>,
         now: u64,
         animate: bool,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let Some(pill) = &frame.pill else {
-            return (false, false);
+            return (false, false, false);
         };
         let (place, size, scene, age) = ISLAND.with(|i| {
             let mut island = i.borrow_mut();
@@ -1114,10 +1148,23 @@ mod win {
             // The moon is away while it flies.
             moon: orb.filter(|_| frame.flight.is_none()),
         };
-        ISLAND_WINDOW.with(|w| {
+        #[cfg(test)]
+        if SHARED.with(|s| {
+            let shared = s.borrow();
+            shared
+                .as_ref()
+                .is_some_and(|s| s.fail_present.load(Ordering::SeqCst))
+        }) {
+            return (false, pill.is_open(), false);
+        }
+        let presented = ISLAND_WINDOW.with(|w| {
             let Some(window) = &mut *w.borrow_mut() else {
-                return;
+                return false;
             };
+            // Another window may have come on top since the start.
+            if frame.unseen.is_some() {
+                window.raise();
+            }
             let shown = window.present(
                 (left + origin.x, top.round() as i32 + origin.y),
                 pixels,
@@ -1126,12 +1173,14 @@ mod win {
                     draw_island(rt, &scene, pill, &look);
                 },
             );
-            if let Err(e) = shown {
+            if let Err(e) = &shown {
                 tracing::debug!("island: {e}");
             }
+            shown.is_ok()
         });
         let moves = !size.settled(scene.size) || (animate && age < FADE_MS);
-        (moves, pill.is_open())
+        let is_readable = presented && size.settled(scene.size) && text_alpha >= 1.0;
+        (moves, pill.is_open(), is_readable)
     }
 
     /// Draw the drawings, the flying moon and the caption. Nothing to draw and
@@ -1466,20 +1515,128 @@ mod tests {
         }
     }
 
-    /// Wait until the island has drawn the open question.
-    fn wait_until_shown(overlay: &super::Overlay) {
+    /// Wait until the island has drawn the open question, and say when.
+    fn wait_until_shown(overlay: &super::Overlay) -> Instant {
         let began = Instant::now();
-        let is_shown = || {
+        loop {
             let model = overlay.shared.model.lock();
-            model.question.as_ref().is_some_and(|q| q.shown.is_some())
-        };
-        while !is_shown() {
+            let shown = model.question.as_ref().and_then(|q| q.shown);
+            drop(model);
+            if let Some(at) = shown {
+                return at;
+            }
             assert!(
                 began.elapsed() < Duration::from_secs(5),
                 "no question shown"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// A person reads before they answer.
+    fn read_it() {
+        std::thread::sleep(Duration::from_millis(750));
+    }
+
+    #[test]
+    fn a_yes_counts_only_after_the_question_could_be_read() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        std::thread::scope(|scope| {
+            let asked_at = Instant::now();
+            let first = scope.spawn(|| overlay.ask("First?", Duration::from_secs(10)));
+            let shown = wait_until_shown(&overlay);
+            // The island grew and the text faded in before the question counts.
+            if win::animations_enabled() {
+                let grew = shown - asked_at;
+                assert!(grew >= Duration::from_millis(120), "stamped after {grew:?}");
+            }
+            assert!(!overlay.answer(true, Instant::now()), "no time to read");
+            read_it();
+            let second = scope.spawn(|| overlay.ask("Second?", Duration::from_secs(10)));
+            assert!(overlay.answer(true, Instant::now()));
+            assert_eq!(first.join().unwrap(), Some(true));
+            wait_until_shown(&overlay);
+            // The same "yes", said again for the first question.
+            assert!(!overlay.answer(true, Instant::now()), "Q2 was not read");
+            read_it();
+            assert!(overlay.answer(false, Instant::now()));
+            assert_eq!(second.join().unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn a_question_that_did_not_reach_the_screen_takes_no_answer() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        overlay.shared.fail_present.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| overlay.ask("Send?", Duration::from_secs(3)));
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!overlay.answer(true, Instant::now()), "nothing was shown");
+            assert_eq!(asked.join().unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn a_question_is_raised_above_a_newer_window() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, FindWindowW, GetWindow, GW_HWNDPREV, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        };
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        // SAFETY: windows of this test and the island of this process.
+        unsafe {
+            let island = FindWindowW(w!("BlueMoonIsland"), None).expect("island");
+            let other = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("newer"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a window");
+            let is_above = || {
+                std::iter::successors(GetWindow(island, GW_HWNDPREV).ok(), |w| {
+                    GetWindow(*w, GW_HWNDPREV).ok()
+                })
+                .any(|w| w == other)
+            };
+            assert!(is_above(), "the newer window starts above");
+            std::thread::scope(|scope| {
+                let asked = scope.spawn(|| overlay.ask("Send?", Duration::from_secs(2)));
+                wait_until_shown(&overlay);
+                assert!(!is_above(), "the question is hidden under another window");
+                asked.join().unwrap();
+            });
+            let _ = DestroyWindow(other);
+        }
+    }
+
+    #[test]
+    fn a_stop_answers_the_open_question_with_no() {
+        let _guard = lock();
+        let overlay = super::Overlay::start().expect("overlay window");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| overlay.ask("First?", Duration::from_secs(3)));
+            wait_until_shown(&overlay);
+            let second = scope.spawn(|| overlay.ask("Second?", Duration::from_secs(3)));
+            std::thread::sleep(Duration::from_millis(100));
+            overlay.refuse();
+            read_it();
+            assert!(!overlay.answer(true, Instant::now()), "a later yes counted");
+            assert_eq!(first.join().unwrap(), Some(false));
+            assert_eq!(second.join().unwrap(), None);
+        });
     }
 
     #[test]
@@ -1505,6 +1662,7 @@ mod tests {
                 assert_eq!(hit_test(&overlay, x, y), -1, "takes the mouse at {x} {y}");
             }
             // A "yes" that began before the question is about something else.
+            read_it();
             assert!(!overlay.answer(true, early));
             assert!(overlay.answer(true, Instant::now()));
             asked.join().unwrap()
@@ -1525,12 +1683,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             assert!(overlay.shown().unwrap().detail.starts_with("First?"));
             // One "yes", said once, answers only the question on the screen.
+            read_it();
             let said = Instant::now();
             assert!(overlay.answer(true, said));
             assert_eq!(first.join().unwrap(), Some(true));
             wait_until_shown(&overlay);
             assert!(overlay.shown().unwrap().detail.starts_with("Second?"));
             assert!(!overlay.answer(true, said), "the old yes counted again");
+            read_it();
             assert!(overlay.answer(false, Instant::now()));
             assert_eq!(second.join().unwrap(), Some(false));
         });
