@@ -56,6 +56,9 @@ struct Programs {
     /// Looks until the window of the opened program is there.
     late: usize,
     did: Vec<String>,
+    /// The person takes the mouse during the press on this button.
+    grabs: Option<(&'static str, Arc<AtomicBool>)>,
+    agrees: bool,
 }
 
 impl Programs {
@@ -68,6 +71,8 @@ impl Programs {
             folder: None,
             late: 0,
             did: Vec::new(),
+            grabs: None,
+            agrees: false,
         }
     }
 
@@ -114,7 +119,12 @@ impl Window for Programs {
         if c.name == "OK" {
             self.at = (self.at + 1).min(self.windows.len() - 1);
         }
-        self.note(format!("press {}", c.name))
+        self.note(format!("press {}", c.name))?;
+        if let Some((_, stop)) = self.grabs.take_if(|(name, _)| *name == c.name) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(STOPPED.into());
+        }
+        Ok(())
     }
     fn key(&mut self, chord: &str) -> Result<(), String> {
         self.note(format!("key {chord}"))
@@ -137,7 +147,7 @@ impl Window for Programs {
     }
     fn confirm(&mut self, what: &str) -> bool {
         self.did.push(format!("asked: {what}"));
-        false
+        self.agrees
     }
     fn settle(&mut self) {}
 }
@@ -578,6 +588,73 @@ fn a_press_under_a_cookie_panel_points_to_the_button_that_refuses() {
     ]);
     let (_, prompts) = go(&mut page, "play it", &["press 1", "done \"ok\""]);
     assert!(prompts.iter().all(|p| !p.contains("cookie panel")));
+}
+
+/// Run a task that the person interrupts, then let it go on.
+fn go_twice(window: &mut Programs, name: &'static str, replies: &[&'static str]) -> Vec<String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    window.grabs = Some((name, stop.clone()));
+    window.agrees = true;
+    let script = Arc::new(Script(Mutex::new(replies.to_vec()), Mutex::default()));
+    let models: Vec<Arc<dyn ModelProvider>> = vec![script.clone()];
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut kept = Kept::default();
+    let first = go_on(&models, window, "send it", &mut kept, &stop, &rx);
+    assert_eq!(runtime.block_on(first), Outcome::Stopped("Stopped.".into()));
+    stop.store(false, std::sync::atomic::Ordering::SeqCst);
+    kept.go_on();
+    let _ = runtime.block_on(go_on(&models, window, "send it", &mut kept, &stop, &rx));
+    let prompts = script.1.lock().clone();
+    prompts
+}
+
+fn form() -> Programs {
+    let items = vec![
+        control(1, "Button", "Preview"),
+        control(2, "Button", "Submit"),
+        control(3, "Button", "Zoom"),
+    ];
+    Programs::new(vec![("Form", items)])
+}
+
+#[test]
+fn a_task_that_goes_on_does_no_step_again() {
+    // "Submit" can have worked before the person took the mouse.
+    let mut window = form();
+    let prompts = go_twice(
+        &mut window,
+        "Submit",
+        &[
+            "press 1",
+            "press 2",
+            "press 1\npress 2",
+            "done \"ok\"",
+            "done \"ok\"",
+        ],
+    );
+    let presses = |name: &str| window.did.iter().filter(|d| *d == name).count();
+    assert_eq!(presses("press Preview"), 1, "{:?}", window.did);
+    assert_eq!(presses("press Submit"), 1, "{:?}", window.did);
+    assert!(prompts[2].contains("wants you to go on"), "{}", prompts[2]);
+    assert!(
+        prompts[2].contains("not known if it worked"),
+        "{}",
+        prompts[2]
+    );
+    assert!(prompts[2].contains("Press(1)"), "{}", prompts[2]);
+}
+
+#[test]
+fn a_harmless_step_that_was_stopped_can_run_again() {
+    let mut window = form();
+    go_twice(
+        &mut window,
+        "Zoom",
+        &["press 3", "again 3", "done \"ok\"", "done \"ok\""],
+    );
+    let zooms = window.did.iter().filter(|d| *d == "press Zoom").count();
+    assert_eq!(zooms, 2, "{:?}", window.did);
 }
 
 /// Needs a signed-in Claude Code CLI. It puts one small file into the Recycle

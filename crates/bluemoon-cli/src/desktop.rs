@@ -632,13 +632,13 @@ impl DesktopControl for LocalDesktop {
             }
             // Esc two times, or the user's own mouse and keyboard, stop the task.
             let acts = matches!(mode, Mode::Drive | Mode::Background);
-            let guard = acts.then(|| {
-                let tolerance = crate::guard::effective_tolerance_px(
-                    &cfg.safety.pointer_tolerance_mode,
-                    cfg.safety.pointer_tolerance_px,
-                );
-                crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
-            });
+            let tolerance = crate::guard::effective_tolerance_px(
+                &cfg.safety.pointer_tolerance_mode,
+                cfg.safety.pointer_tolerance_px,
+            );
+            let watch = || crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance);
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut guard = acts.then(watch);
             // The picture agent sees no path, and "save it" means this folder.
             // A download can choose its name, so it is never a part of the task.
             #[cfg(windows)]
@@ -674,7 +674,30 @@ impl DesktopControl for LocalDesktop {
                 let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
                     window.asks = asks;
                     crate::hands::Window::look_for(&mut window, &text);
-                    rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
+                    let mut kept = crate::hands::Kept::default();
+                    loop {
+                        let end = rt.block_on(crate::hands::go_on(
+                            &models,
+                            &mut window,
+                            &ask,
+                            &mut kept,
+                            &stop,
+                            &srx,
+                        ));
+                        let why = guard.as_ref().and_then(crate::guard::Guard::why);
+                        let island = overlay.as_deref();
+                        let Some(ov) = island.filter(|_| why == Some(crate::guard::TOOK_OVER))
+                        else {
+                            break end;
+                        };
+                        // A stop during the question sets the flag again.
+                        stop.store(false, Ordering::SeqCst);
+                        if !crate::guard::wants_to_go_on(ov) || stop.load(Ordering::SeqCst) {
+                            break end;
+                        }
+                        guard = Some(watch());
+                        kept.go_on();
+                    }
                 });
                 let (status, message) = match outcome {
                     Ok(crate::hands::Outcome::Done(said)) => ("done", said),
