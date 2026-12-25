@@ -169,11 +169,16 @@ def attempt(name, start, say, patterns, voice, agent):
     env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
                BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
     close_leftovers()
-    browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
-                                '--no-default-browser-check', '--start-maximized', start])
+    open_browser = [CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
+                                '--no-default-browser-check', '--start-maximized', start]
+    browser = subprocess.Popen(open_browser)
     try:
         if not front(browser.pid):
-            return dict(row, result='not run', why='the browser did not come to the front')
+            # One more start: a window that stays behind would lose the task.
+            close_leftovers()
+            browser = subprocess.Popen(open_browser)
+            if not front(browser.pid):
+                return dict(row, result='not run', why='the browser did not come to the front')
         began, seen, took = time.time(), '', None
         with log.open('w', encoding='utf-8', errors='replace') as out:
             flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

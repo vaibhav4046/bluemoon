@@ -22,6 +22,7 @@ const MAX_CONTROLS: usize = 150;
 const SLOW_READ: Duration = Duration::from_secs(5);
 /// Reads of a window that shows no controls yet. Each has a pause after it.
 const FIRST_READS: usize = 8;
+const FIRST_READ_LIMIT: Duration = Duration::from_secs(3);
 const ANSWER_LIMIT: Duration = Duration::from_secs(15);
 const MAX_TOKENS: u32 = 500;
 
@@ -261,6 +262,14 @@ pub trait Window {
     fn wait_for_page(&mut self) {}
     /// Give the window time to react.
     fn settle(&mut self);
+    /// The title and controls of the newest read, with no new read.
+    fn newest(&self) -> Option<(String, String)> {
+        None
+    }
+    /// The page text of the newest read of it, with no new read.
+    fn newest_text(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -601,6 +610,9 @@ fn why_doubt(
 
 /// A read of the window is this long still the window.
 const FRESH: Duration = Duration::from_millis(500);
+/// Only a slow read is kept. A quick one costs little, and a new one gives the
+/// page time to react to the last step.
+const WORTH_KEEPING: Duration = Duration::from_millis(700);
 
 /// The last read of a window, kept until something can have changed it. On a
 /// large page a read takes seconds, and the agent asked for the same one twice.
@@ -615,8 +627,9 @@ impl LastRead {
             .map(|(_, _, controls)| controls.clone())
     }
 
-    fn keep(&mut self, window: isize, controls: &[UiaElement]) {
-        self.0 = Some((std::time::Instant::now(), window, controls.to_vec()));
+    fn keep(&mut self, window: isize, controls: &[UiaElement], took: Duration) {
+        self.0 =
+            (took >= WORTH_KEEPING).then(|| (std::time::Instant::now(), window, controls.to_vec()));
     }
 
     fn drop_it(&mut self) {
@@ -700,9 +713,38 @@ fn shows_nothing(chord: &str) -> bool {
 }
 
 /// All that a step can change in the window.
-fn look(window: &mut dyn Window) -> Option<(String, String, String)> {
+fn look(window: &mut dyn Window) -> Option<Seen> {
+    // The newest read is used when the window keeps one: a new one can take seconds.
+    if let Some(seen) = window.newest() {
+        return Some(seen);
+    }
     let controls = window.read().ok()?;
-    Some((window.title(), list(&controls), window.text()))
+    Some((window.title(), list(&controls)))
+}
+
+/// True when the page text did not change. It is read only when the controls
+/// did not, because a read takes half a second.
+fn same_text(window: &mut dyn Window, before: Option<String>) -> bool {
+    before.is_none_or(|text| text == window.text())
+}
+
+/// The title of a window and its list of controls.
+type Seen = (String, String);
+
+/// A step that changes nothing is waited for this long.
+const REACT: Duration = Duration::from_millis(900);
+
+/// True when the window can be taken as it is after a step: the page reacted
+/// (or had its time) and two looks agree. A slow read is its own wait.
+fn is_settled(
+    now: &Seen,
+    before: Option<&Seen>,
+    stepped_from: Option<&Seen>,
+    waited: Duration,
+    read_took: Duration,
+) -> bool {
+    read_took >= WORTH_KEEPING
+        || (before == Some(now) && (stepped_from != Some(now) || waited >= REACT))
 }
 
 /// True when the task asks to change text that is there.
@@ -1003,14 +1045,14 @@ fn act(
                 return Err("use press for a button".into());
             }
             let title = window.title();
-            let before = look(window);
+            let (before, before_text) = (look(window), window.newest_text());
             if is_double {
                 window.double(control)?;
             } else {
                 window.press(control)?;
             }
             window.settle();
-            let same = before.is_some() && before == look(window);
+            let same = before.is_some() && before == look(window) && same_text(window, before_text);
             Ok(match control.role.as_str() {
                 "Edit" => "pressed, but nothing is written. Use set to write in it".into(),
                 // A page changes on its own, so a link is proved by the title.
@@ -1052,10 +1094,13 @@ fn act(
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED.into());
             }
-            let before = look(window);
+            let (before, before_text) = (look(window), window.newest_text());
             window.key(&windows_chord(chord))?;
             window.settle();
-            let same = !shows_nothing(chord) && before.is_some() && before == look(window);
+            let same = !shows_nothing(chord)
+                && before.is_some()
+                && before == look(window)
+                && same_text(window, before_text);
             Ok(if same {
                 "pressed, nothing changed"
             } else {
@@ -1255,7 +1300,12 @@ fn is_question(task: &str) -> bool {
 /// question, so an empty list gets more time.
 fn first_read(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
     let mut last = Err("the window has almost no controls".to_string());
+    let first = std::time::Instant::now();
     for _ in 0..FIRST_READS {
+        // On a slow page each try takes seconds. With a list in hand, stop.
+        if first.elapsed() > FIRST_READ_LIMIT && last.is_ok() {
+            break;
+        }
         let began = std::time::Instant::now();
         let seen = window.read();
         if began.elapsed() > SLOW_READ {
@@ -1506,6 +1556,7 @@ pub async fn run(
                 history.push(format!("{action:?}{named}: {why}"));
                 continue;
             }
+            let step_began = std::time::Instant::now();
             let result = act(
                 window,
                 action,
@@ -1528,7 +1579,8 @@ pub async fn run(
                 });
             }
             let named = control.as_ref().map_or(String::new(), name);
-            eprintln!("        {action:?}{named}: {result:?}");
+            let ms = step_began.elapsed().as_millis();
+            eprintln!("        {action:?}{named}: {result:?} ({ms} ms)");
             if let Err(e) = &result {
                 if e == WINDOW_CHANGED || e == STOPPED || e == HIDDEN {
                     return give_up(&worked, e);
@@ -1658,6 +1710,12 @@ mod real {
         copied: bool,
         /// Dropped by every step, pause and wait.
         last_read: LastRead,
+        /// The window as the newest read saw it.
+        newest: Option<Seen>,
+        /// The page text of the newest read of it.
+        newest_text: Option<String>,
+        /// The window as it was when the last step began.
+        stepped_from: Option<Seen>,
     }
 
     fn line(text: &str) -> Result<(), String> {
@@ -1680,6 +1738,9 @@ mod real {
                 before: Default::default(),
                 copied: false,
                 last_read: LastRead::default(),
+                newest: None,
+                newest_text: None,
+                stepped_from: None,
                 asks: true,
             })
         }
@@ -1729,6 +1790,7 @@ mod real {
         /// Note a step that can open another window.
         fn note(&mut self) {
             self.acted = Some(Instant::now());
+            self.stepped_from.clone_from(&self.newest);
         }
     }
 
@@ -1759,20 +1821,25 @@ mod real {
             if let Some(controls) = self.last_read.get(hwnd) {
                 return Ok(controls);
             }
+            let began = Instant::now();
             let controls = self
                 .engine
                 .tree(hwnd, MAX_CONTROLS)
                 .map_err(|e| e.to_string())?;
-            self.last_read.keep(hwnd, &controls);
+            self.last_read.keep(hwnd, &controls, began.elapsed());
+            self.newest = Some((self.title(), list(&controls)));
             Ok(controls)
         }
 
         fn text(&mut self) -> String {
             const MOST: i32 = 6000;
-            self.front()
+            let text: String = self
+                .front()
                 .ok()
                 .and_then(|hwnd| self.engine.text(hwnd, MOST).ok())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            self.newest_text = Some(text.clone());
+            text
         }
 
         fn set(&mut self, control: &UiaElement, text: &str) -> Result<(), String> {
@@ -1948,20 +2015,42 @@ mod real {
             std::thread::sleep(Duration::from_millis(250));
         }
 
-        /// Wait until two looks agree, so the list is of the finished window.
+        /// Wait until the page has reacted and two looks agree.
         fn settle(&mut self) {
             let began = Instant::now();
+            let stepped_from = self.stepped_from.take();
             let mut before = None;
             while began.elapsed() < Duration::from_millis(1500) {
                 std::thread::sleep(Duration::from_millis(60));
                 // Each look here must be a new one. The last is kept for the next turn.
                 self.last_read.drop_it();
-                let now = self.read().ok().map(|c| (self.title(), list(&c)));
-                if now.is_some() && now == before {
+                let asked = Instant::now();
+                let now = match self.read() {
+                    Ok(_) => self.newest.clone(),
+                    Err(_) => None,
+                };
+                let settled = now.as_ref().is_some_and(|now| {
+                    is_settled(
+                        now,
+                        before.as_ref(),
+                        stepped_from.as_ref(),
+                        began.elapsed(),
+                        asked.elapsed(),
+                    )
+                });
+                if settled {
                     return;
                 }
                 before = now;
             }
+        }
+
+        fn newest(&self) -> Option<Seen> {
+            self.newest.clone()
+        }
+
+        fn newest_text(&self) -> Option<String> {
+            self.newest_text.clone()
         }
     }
 }
@@ -2882,10 +2971,33 @@ mod review_tests {
     use super::*;
 
     #[test]
+    fn a_page_has_time_to_react_and_a_slow_read_is_its_own_wait() {
+        let old: Seen = ("a".into(), "1".into());
+        let new: Seen = ("b".into(), "2".into());
+        let (soon, late, quick, slow) = (
+            Duration::from_millis(120),
+            Duration::from_millis(950),
+            Duration::from_millis(40),
+            Duration::from_secs(2),
+        );
+        let settled = |now, before, waited, took| is_settled(now, before, Some(&old), waited, took);
+        assert!(
+            !settled(&old, Some(&old), soon, quick),
+            "the page has not reacted"
+        );
+        assert!(settled(&old, Some(&old), late, quick), "it never will");
+        assert!(settled(&new, Some(&new), soon, quick));
+        assert!(!settled(&new, Some(&old), soon, quick), "still changing");
+        assert!(settled(&old, None, soon, slow));
+    }
+
+    #[test]
     fn a_read_is_used_again_only_for_the_same_window_and_no_step() {
         let mut last = LastRead::default();
         assert!(last.get(1).is_none());
-        last.keep(1, &[]);
+        last.keep(1, &[], Duration::from_millis(50));
+        assert!(last.get(1).is_none(), "a quick read is read again");
+        last.keep(1, &[], Duration::from_secs(2));
         assert!(last.get(1).is_some());
         assert!(last.get(2).is_none(), "another window");
         last.drop_it();

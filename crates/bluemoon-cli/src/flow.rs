@@ -499,10 +499,17 @@ pub fn listen(
             let ready = ahead.take().filter(|(same, samples, _)| {
                 *same == id && voiced_end.is_some_and(|end| *samples >= end)
             });
+            let asked = Instant::now();
             let read = match ready {
                 Some((_, _, text)) => Ok(text),
                 None => runtime.block_on(stt.transcribe(&utterance, rate)),
             };
+            // Where the time goes before a command: waiting for this turn, then hearing.
+            println!(
+                "        heard: {} ms after the last word, {} ms to hear",
+                spoke_at.elapsed().as_millis(),
+                asked.elapsed().as_millis()
+            );
             let mut text = match read {
                 Ok(t) => t,
                 Err(e) => {
@@ -855,12 +862,15 @@ pub fn listen(
                         Action::Command(_) | Action::Control(_)
                     )
                 };
-                match runtime.block_on(crate::intent::meaning_of_with_context(
+                let asked = Instant::now();
+                let meant = runtime.block_on(crate::intent::meaning_of_with_context(
                     &models,
                     query,
                     &intent_ctx,
                     &known,
-                )) {
+                ));
+                println!("        meaning: {} ms", asked.elapsed().as_millis());
+                match meant {
                     Some(Meaning::Command(command)) => {
                         action = route_in(&command, true, true);
                         learning = Some(command);

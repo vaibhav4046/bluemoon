@@ -729,8 +729,10 @@ fn open_target(target: &str) -> ExecOutcome {
         };
         match started {
             Ok(_) => {
-                // Wait up to 1.2 s for the new app/browser window to come to foreground.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+                // Wait up to 1.2 s for the new window to come to the front. An
+                // address for the browser in front opens in the same window.
+                let wait = if browser.is_some() { 150 } else { 1200 };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
                 while std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(25));
                     let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
