@@ -223,6 +223,29 @@ fn the_model_reads_a_file_before_it_can_say_done() {
 }
 
 #[test]
+fn a_file_gets_a_new_text_only_when_it_was_read_and_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prices.csv");
+    std::fs::write(&file, "tea,9\nmilk,2").unwrap();
+    let write = "write \"prices.csv\" \"milk,2\\ntea,9\"";
+    let read = "read \"prices.csv\"";
+    let blind: &'static str = Box::leak(format!("{read}\n{write}").into_boxed_str());
+    for (task, answers, why) in [
+        ("sort the prices file", vec![write], "First: read"),
+        // The model did not see the text when it wrote this answer.
+        ("sort the prices file", vec![blind], "First: read"),
+        ("show the prices", vec![read, write], "did not ask"),
+    ] {
+        let mut window = files_window(dir.path());
+        let answers = [answers, vec!["done \"\""]].concat();
+        let (_, prompts) = go(&mut window, task, &answers);
+        let last = prompts.last().unwrap();
+        assert!(last.contains(why), "{task}: {last}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "tea,9\nmilk,2");
+    }
+}
+
+#[test]
 fn an_ok_button_of_the_next_dialog_is_not_a_repeat() {
     let dialog = || {
         vec![
@@ -389,4 +412,199 @@ fn the_end_of_a_long_document_is_in_the_text() {
     assert!(text.starts_with("line 0\n") && text.ends_with("line 1999"));
     assert!(text.contains("not shown") && text.chars().count() < 3600);
     assert!(!tidy(&long, false).contains("line 1999"));
+}
+
+/// A page with a text in a link. The text itself does not react.
+struct Page {
+    title: &'static str,
+    controls: Vec<UiaElement>,
+    /// The control that holds the text.
+    holder: Option<UiaElement>,
+    /// What a new read shows after the first one.
+    late: Vec<UiaElement>,
+    /// The title that the page gets after this many reads.
+    late_title: Option<(usize, &'static str)>,
+    reads: usize,
+    did: Vec<String>,
+}
+
+impl Page {
+    fn new(controls: Vec<UiaElement>) -> Self {
+        Self {
+            title: "Results",
+            controls,
+            holder: None,
+            late: Vec::new(),
+            late_title: None,
+            reads: 0,
+            did: Vec::new(),
+        }
+    }
+}
+
+impl Window for Page {
+    fn title(&self) -> String {
+        self.title.into()
+    }
+    fn read(&mut self) -> Result<Vec<UiaElement>, String> {
+        let now = self.controls.clone();
+        self.controls.append(&mut self.late);
+        self.reads += 1;
+        if let Some((_, title)) = self.late_title.filter(|(n, _)| self.reads > *n) {
+            self.title = title;
+        }
+        Ok(now)
+    }
+    fn holder(&mut self, _: &UiaElement) -> Option<UiaElement> {
+        self.holder.clone()
+    }
+    fn set(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn type_over(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn press(&mut self, c: &UiaElement) -> Result<(), String> {
+        self.did.push(format!("press {} {}", c.role, c.name));
+        Ok(())
+    }
+    fn key(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn scroll(&mut self, _: bool) -> Result<(), String> {
+        self.did.push("scroll".into());
+        Ok(())
+    }
+    fn open(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn confirm(&mut self, what: &str) -> bool {
+        self.did.push(format!("asked: {what}"));
+        false
+    }
+    fn settle(&mut self) {}
+}
+
+fn results() -> Vec<UiaElement> {
+    vec![
+        control(1, "Text", "A quiet film"),
+        control(2, "Button", "Help"),
+        control(3, "Button", "Menu"),
+    ]
+}
+
+#[test]
+fn a_press_on_a_text_goes_to_the_link_that_holds_it() {
+    let mut page = Page::new(results());
+    page.holder = Some(control(1, "Hyperlink", "A quiet film, 3 hours"));
+    let replies = ["press #1", "press #1", "again #1", "done \"ok\""];
+    let (_, prompts) = go(&mut page, "play the film", &replies);
+    let press = "press Hyperlink A quiet film, 3 hours";
+    assert_eq!(page.did[0], press);
+    // A link that opened nothing did not "work", and that is no success.
+    assert!(prompts[2].contains("opened no page yet"), "{}", prompts[2]);
+    // With no link around it, the text gets the press as before.
+    let mut page = Page::new(results());
+    go(&mut page, "play the film", &["press #1", "done \"ok\""]);
+    assert_eq!(page.did, ["press Text A quiet film"]);
+}
+
+#[test]
+fn the_question_before_a_risky_press_knows_both_names() {
+    for (text, link) in [("Next", "Buy now"), ("Buy now", "Item 3")] {
+        let mut list = results();
+        list[0].name = text.into();
+        let mut page = Page::new(list);
+        page.holder = Some(control(1, "Button", link));
+        let (outcome, _) = go(&mut page, "go on", &["press #1"]);
+        assert!(matches!(outcome, Outcome::Stopped(_)), "{outcome:?}");
+        assert_eq!(page.did.len(), 1, "{:?}", page.did);
+        assert!(page.did[0].contains("Press \"Buy now\""), "{:?}", page.did);
+    }
+}
+
+#[test]
+fn a_named_control_that_came_late_is_found_in_the_same_turn() {
+    let mut page = Page::new(results());
+    page.late = vec![control(4, "Button", "Order: newest")];
+    let replies = ["press button \"Order: newest\"", "done \"ok\""];
+    go(&mut page, "show the newest", &replies);
+    assert_eq!(page.did, ["press Button Order: newest"]);
+}
+
+#[test]
+fn a_proof_that_came_while_the_model_wrote_is_taken() {
+    let mut page = Page::new(results());
+    let replies = ["press #2", "done \"It is open\" if \"quiet film\""];
+    // The fourth read is the look before the second question.
+    page.late_title = Some((4, "A quiet film"));
+    let (outcome, prompts) = go(&mut page, "open the quiet film help", &replies);
+    assert_eq!(outcome, Outcome::Done("It is open".into()));
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Window: Results"), "the old title");
+}
+
+#[test]
+fn a_scroll_that_moves_nothing_is_told_and_a_full_list_too() {
+    let mut page = Page::new(results());
+    let (_, prompts) = go(&mut page, "sort it", &["scroll up", "done \"ok\""]);
+    assert!(
+        prompts[1].contains("the top of the window"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("more controls than this list"));
+    let many = (1..=MAX_CONTROLS as u32).map(|n| control(n, "Button", "x"));
+    let mut page = Page::new(many.collect());
+    let (_, prompts) = go(&mut page, "sort it", &["done \"ok\""]);
+    assert!(prompts[0].contains("more controls than this list"));
+}
+
+/// Needs a signed-in Claude Code CLI. It puts one small file into the Recycle
+/// Bin: `cargo test -- --ignored sort_model_live`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn sort_model_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fruit.csv");
+    std::fs::write(
+        &file,
+        "fruit,weight\r\nfig,40\r\nplum,7\r\npear,120\r\nkiwi,65\r\n",
+    )
+    .unwrap();
+    let mut window = files_window(dir.path());
+    let model = bluemoon_llm::claude_code::ClaudeCode::new("haiku").unwrap();
+    let models: Vec<Arc<dyn ModelProvider>> = vec![Arc::new(model)];
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let task = "sort the fruit file by weight from high to low and save it";
+    let work = run(&models, &mut window, task, &stop, &rx);
+    let outcome = tokio::runtime::Runtime::new().unwrap().block_on(work);
+    println!("{outcome:?}\n{}", std::fs::read_to_string(&file).unwrap());
+}
+
+#[test]
+fn a_model_knows_when_a_picture_is_not_possible() {
+    let mut page = Page::new(results());
+    let (_, prompts) = go(&mut page, "sort it", &["press #2", "done \"ok\""]);
+    assert!(!prompts[0].contains("look is not possible"));
+    assert!(
+        prompts[1].contains("look is not possible"),
+        "{}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn a_reply_text_keeps_its_own_question() {
+    let mut list = results();
+    list[0].name = "Reply".into();
+    let mut field = control(4, "Edit", "Your answer");
+    field.value = Some("I agree".into());
+    list.push(field);
+    let mut page = Page::new(list);
+    page.holder = Some(control(1, "Button", "Reply to Ana"));
+    go(&mut page, "answer Ana", &["press #1"]);
+    assert!(page.did[0].starts_with("asked"), "{:?}", page.did);
 }

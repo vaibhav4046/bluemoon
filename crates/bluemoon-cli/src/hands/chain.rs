@@ -17,7 +17,7 @@ const PROOF_LOOKS: usize = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name {
     roles: &'static [&'static str],
-    name: String,
+    pub(super) name: String,
 }
 
 impl Name {
@@ -125,7 +125,7 @@ fn plain(text: &str) -> String {
 
 /// Wider than the rule that asks: it also has "Delete", "Reply" and "Confirm".
 /// The model did not see this control, so a doubt costs one look.
-fn can_harm(control: &UiaElement) -> bool {
+pub(super) fn can_harm(control: &UiaElement) -> bool {
     use bluemoon_safety::{scorer::HeuristicScorer, target};
     let is_field = ["Edit", "ComboBox", "Document"].contains(&control.role.as_str());
     target::key_reason(&control.role, &control.name).is_some()

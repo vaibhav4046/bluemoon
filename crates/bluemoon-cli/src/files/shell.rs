@@ -16,8 +16,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFolderView, IPersistFolder2, IShellBrowser, IShellItem,
     IShellWindows, IWebBrowserApp, SHCreateItemFromParsingName, SHGetNameFromIDList,
-    SID_STopLevelBrowser, ShellWindows, FOFX_ADDUNDORECORD, FOF_ALLOWUNDO, FOF_NO_UI,
-    FOF_RENAMEONCOLLISION, SIGDN_FILESYSPATH,
+    SHQueryRecycleBinW, SID_STopLevelBrowser, ShellWindows, FOFX_ADDUNDORECORD,
+    FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_UI, FOF_RENAMEONCOLLISION, SHQUERYRBINFO,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW};
 
@@ -99,6 +100,7 @@ enum Job {
     Rename(PathBuf, String),
     Copy(PathBuf, PathBuf, String),
     Move(Vec<PathBuf>, PathBuf),
+    ToBin(PathBuf),
 }
 
 pub fn work(work: &Work) -> Result<(), String> {
@@ -112,11 +114,46 @@ pub fn work(work: &Work) -> Result<(), String> {
             home.to_path_buf(),
         ),
     };
+    run_job(job)
+}
+
+fn run_job(job: Job) -> Result<(), String> {
     // SAFETY: COM calls on the COM thread; each result is checked.
     on_com_thread(move || unsafe { do_job(&job) })
         .recv()
         .map_err(|_| "Windows did not answer".to_string())?
         .map_err(|e| format!("Windows says: {}", e.message()))
+}
+
+/// How many items the Recycle Bin of this drive has.
+fn in_bin(path: &Path) -> Result<i64, String> {
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the structure has its size and lives during the call.
+    unsafe { SHQueryRecycleBinW(&HSTRING::from(path.as_os_str()), &mut info) }
+        .map_err(|_| "this drive has no Recycle Bin".to_string())?;
+    Ok(info.i64NumItems)
+}
+
+/// Move one small file to the Recycle Bin. A drive can be set to delete at
+/// once, and Windows does not say so: then the file is put back.
+pub fn to_bin(path: &Path) -> Result<(), String> {
+    let old = std::fs::read(path).map_err(|e| e.to_string())?;
+    let folder = path.parent().ok_or("the file has no folder")?;
+    let before = in_bin(folder)?;
+    let worked = run_job(Job::ToBin(path.to_path_buf()));
+    if path.symlink_metadata().is_ok() {
+        return Err(worked
+            .err()
+            .unwrap_or("Windows did not move the old version".into()));
+    }
+    if in_bin(folder).is_ok_and(|now| now > before) {
+        return Ok(());
+    }
+    std::fs::write(path, old).map_err(|e| format!("the old version is lost: {e}"))?;
+    Err("the old version did not go to the Recycle Bin".into())
 }
 
 unsafe fn item(path: &Path) -> windows::core::Result<IShellItem> {
@@ -127,7 +164,11 @@ unsafe fn do_job(job: &Job) -> windows::core::Result<()> {
     let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
     // A name that appears in the last moment gives a second name, not a loss.
     operation.SetOperationFlags(
-        FOF_NO_UI | FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_RENAMEONCOLLISION,
+        FOF_NO_UI
+            | FOF_ALLOWUNDO
+            | FOFX_ADDUNDORECORD
+            | FOFX_RECYCLEONDELETE
+            | FOF_RENAMEONCOLLISION,
     )?;
     match job {
         Job::Rename(from, name) => {
@@ -137,6 +178,7 @@ unsafe fn do_job(job: &Job) -> windows::core::Result<()> {
             let name = HSTRING::from(name.as_str());
             operation.CopyItem(&item(from)?, &item(home)?, &name, None)?;
         }
+        Job::ToBin(path) => operation.DeleteItem(&item(path)?, None)?,
         Job::Move(items, home) => {
             let home = item(home)?;
             for from in items {

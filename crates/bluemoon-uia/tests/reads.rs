@@ -248,6 +248,9 @@ mod page {
     /// Groups on the screen, groups below it, and the items in each.
     pub static SHAPE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     const QUESTION: Duration = Duration::from_micros(100);
+    /// 1: each item has a text in it.
+    pub static HAS_TEXT: AtomicU64 = AtomicU64::new(0);
+    pub static PRESSES: AtomicU64 = AtomicU64::new(0);
 
     fn shape(i: usize) -> u64 {
         SHAPE[i].load(Ordering::SeqCst)
@@ -258,12 +261,14 @@ mod page {
         Root,
         Group(u64),
         Item(u64, u64),
+        Text(u64, u64),
     }
 
     #[implement(
         IRawElementProviderSimple,
         IRawElementProviderFragment,
-        IRawElementProviderFragmentRoot
+        IRawElementProviderFragmentRoot,
+        IInvokeProvider
     )]
     pub struct Node {
         hwnd: isize,
@@ -283,7 +288,7 @@ mod page {
             match self.at {
                 At::Root => (0.0, 0.0),
                 At::Group(g) => (0.0, g as f64 * 20.0),
-                At::Item(g, i) => (i as f64 * 20.0, g as f64 * 20.0),
+                At::Item(g, i) | At::Text(g, i) => (i as f64 * 20.0, g as f64 * 20.0),
             }
         }
     }
@@ -299,12 +304,27 @@ mod page {
         }
     }
 
+    impl IInvokeProvider_Impl for Node_Impl {
+        fn Invoke(&self) -> Result<()> {
+            PRESSES.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
     impl IRawElementProviderSimple_Impl for Node_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
             Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
         }
-        fn GetPatternProvider(&self, _: UIA_PATTERN_ID) -> Result<windows::core::IUnknown> {
-            Err(Error::empty())
+        fn GetPatternProvider(&self, kind: UIA_PATTERN_ID) -> Result<windows::core::IUnknown> {
+            if !matches!(self.at, At::Item(..)) || kind != UIA_InvokePatternId {
+                return Err(Error::empty());
+            }
+            let press: IInvokeProvider = Node {
+                hwnd: self.hwnd,
+                at: self.at,
+            }
+            .into();
+            Ok(press.into())
         }
         fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
             let began = Instant::now();
@@ -313,15 +333,17 @@ mod page {
             }
             let group = match self.at {
                 At::Root => return Err(Error::empty()),
-                At::Group(g) | At::Item(g, _) => g,
+                At::Group(g) | At::Item(g, _) | At::Text(g, _) => g,
             };
             Ok(match property {
                 UIA_NamePropertyId => match self.at {
                     At::Item(g, i) => VARIANT::from(format!("Item {g}-{i}").as_str()),
+                    At::Text(g, i) => VARIANT::from(format!("Text {g}-{i}").as_str()),
                     _ => return Err(Error::empty()),
                 },
                 UIA_ControlTypePropertyId => VARIANT::from(match self.at {
                     At::Item(..) => UIA_ButtonControlTypeId.0,
+                    At::Text(..) => UIA_TextControlTypeId.0,
                     _ => UIA_GroupControlTypeId.0,
                 }),
                 UIA_IsOffscreenPropertyId => VARIANT::from(group >= shape(0)),
@@ -351,6 +373,12 @@ mod page {
                 (At::Group(g), NavigateDirection_NextSibling) if g + 1 < groups => At::Group(g + 1),
                 (At::Group(g), NavigateDirection_PreviousSibling) if g > 0 => At::Group(g - 1),
                 (At::Item(g, _), NavigateDirection_Parent) => At::Group(g),
+                (At::Text(g, i), NavigateDirection_Parent) => At::Item(g, i),
+                (At::Item(g, i), NavigateDirection_FirstChild | NavigateDirection_LastChild)
+                    if HAS_TEXT.load(Ordering::SeqCst) == 1 =>
+                {
+                    At::Text(g, i)
+                }
                 (At::Item(g, i), NavigateDirection_NextSibling) if i + 1 < items => {
                     At::Item(g, i + 1)
                 }
@@ -369,6 +397,7 @@ mod page {
                 At::Root => Err(Error::empty()),
                 At::Group(g) => Ok(array(&[own, g as i32])),
                 At::Item(g, i) => Ok(array(&[own, g as i32, i as i32])),
+                At::Text(g, i) => Ok(array(&[own, g as i32, i as i32, 1])),
             }
         }
         fn BoundingRectangle(&self) -> Result<UiaRect> {
@@ -469,6 +498,20 @@ fn a_long_page_gives_its_visible_part_in_time() {
         let (items, is_cut, took) = read("full screen");
         assert_eq!((items, is_cut), (150, true));
         assert!(took < Duration::from_millis(4000), "{took:?}");
+
+        // A press on a text goes to the control that holds it.
+        page::HAS_TEXT.store(1, Ordering::SeqCst);
+        set([2, 1, 3]);
+        let table = engine.look(hwnd, within(3000)).expect("a list");
+        let named = |name: &str| table.elements.iter().find(|e| e.name == name).cloned();
+        let text = named("Text 1-2").expect("the text");
+        let holder = engine.holder(hwnd, &text).unwrap().expect("its button");
+        assert_eq!((holder.role.as_str(), holder.id), ("Button", text.id));
+        assert_eq!(holder.runtime_id, named("Item 1-2").unwrap().runtime_id);
+        engine.act(hwnd, &holder, UiaAction::Press, None).unwrap();
+        assert_eq!(page::PRESSES.load(Ordering::SeqCst), 1);
+        // A button lies in no other one.
+        assert_eq!(engine.holder(hwnd, &holder), Ok(None));
     });
     pump_until(|| worker.is_finished());
     // SAFETY: our own window.
