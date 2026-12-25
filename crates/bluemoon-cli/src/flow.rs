@@ -830,6 +830,12 @@ pub fn listen(
                 spoken_to = Instant::now();
                 continue;
             }
+            if let Some(answer) = ours.as_deref().and_then(crate::usage::answer) {
+                println!("        {answer}");
+                session.say(&answer);
+                spoken_to = Instant::now();
+                continue;
+            }
             // The words after "type ..." and a breath belong to the same text.
             // The silence after the voice is not part of it.
             let is_plain = control_now

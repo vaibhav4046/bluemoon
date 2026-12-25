@@ -34,6 +34,9 @@ codex_effort = "low"
 coordinate_space = "auto"
 # Disable reasoning on Ollama VLMs by default so command lines stream fast (`true`, `false`, or ["model", ...]).
 ollama_think = false
+# Ask before a new task when the models used this many tokens today. 0 is no limit.
+# Say "show my usage" to see the use of today.
+daily_token_limit = 0
 # Tried in order when the planner fails.
 fallback_models = []
 # dual (planner + decider), single (one model for everything - best on a

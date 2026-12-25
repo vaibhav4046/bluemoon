@@ -151,6 +151,10 @@ pub struct ModelConfig {
     /// Keep Ollama reasoning/thinking enabled (`false` speeds up command output).
     #[serde(default)]
     pub ollama_think: OllamaThink,
+    /// Blue Moon asks before a new task when the models used this many tokens
+    /// today. 0 is no limit.
+    #[serde(default)]
+    pub daily_token_limit: u64,
     /// Optional fallback chain tried in order when the planner fails.
     #[serde(default)]
     pub fallback_models: Vec<String>,
@@ -213,6 +217,7 @@ impl Default for ModelConfig {
             codex_effort: default_codex_effort(),
             coordinate_space: default_coordinate_space(),
             ollama_think: OllamaThink::default(),
+            daily_token_limit: 0,
             fallback_models: Vec::new(),
             routing: RoutingMode::default(),
             timeout_s: default_timeout_s(),

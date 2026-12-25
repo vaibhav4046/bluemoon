@@ -14,6 +14,7 @@ use futures_util::stream;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
+use crate::meter::Call;
 use crate::provider::{ChatRequest, ItemStream, ModelProvider, ProviderError, Role};
 
 /// The longest wait for the next output line.
@@ -63,10 +64,11 @@ enum Line {
 }
 
 /// The text delta or the end mark in one line, or an error that the CLI reports.
-fn parse_line(line: &str) -> Result<Line, ProviderError> {
+fn parse_line(line: &str, call: &mut Call) -> Result<Line, ProviderError> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Ok(Line::Other);
     };
+    call.read(&v);
     if v["type"] == "result" {
         if v["is_error"] == true {
             let message = v["result"].as_str().unwrap_or("Claude Code failed");
@@ -115,6 +117,12 @@ struct Running {
     lines: UnboundedReceiver<std::io::Result<String>>,
     model: String,
     started: Instant,
+}
+
+/// A process that has its request.
+struct Asked {
+    running: Running,
+    call: Call,
 }
 
 impl Drop for Running {
@@ -220,7 +228,7 @@ fn send_request(bin: &Path, model: &str, input: String) -> std::io::Result<Runni
 
 enum State {
     Start(String),
-    Read(Box<Running>),
+    Read(Box<Asked>),
     Done,
 }
 
@@ -236,11 +244,15 @@ impl ModelProvider for ClaudeCode {
             loop {
                 state = match state {
                     State::Start(input) => match send_request(&self.bin, &self.model, input) {
-                        Ok(running) => State::Read(Box::new(running)),
+                        Ok(running) => State::Read(Box::new(Asked {
+                            running,
+                            call: Call::default(),
+                        })),
                         Err(e) => return Some((Err(transport(e)), State::Done)),
                     },
-                    State::Read(mut running) => {
-                        let next = tokio::time::timeout(SILENCE_LIMIT, running.lines.recv()).await;
+                    State::Read(mut asked) => {
+                        let lines = asked.running.lines.recv();
+                        let next = tokio::time::timeout(SILENCE_LIMIT, lines).await;
                         let line = match next {
                             Ok(Some(Ok(line))) => line,
                             // A good run ends with a result line, not with silence.
@@ -254,10 +266,10 @@ impl ModelProvider for ClaudeCode {
                                 return Some((Err(transport(e)), State::Done));
                             }
                         };
-                        match parse_line(&line) {
-                            Ok(Line::Delta(text)) => return Some((Ok(text), State::Read(running))),
+                        match parse_line(&line, &mut asked.call) {
+                            Ok(Line::Delta(text)) => return Some((Ok(text), State::Read(asked))),
                             Ok(Line::End) => return None,
-                            Ok(Line::Other) => State::Read(running),
+                            Ok(Line::Other) => State::Read(asked),
                             Err(e) => return Some((Err(e), State::Done)),
                         }
                     }
@@ -272,6 +284,10 @@ impl ModelProvider for ClaudeCode {
 mod tests {
     use super::*;
     use crate::provider::{ImageAttachment, Message};
+
+    fn parse_line(line: &str) -> Result<Line, ProviderError> {
+        super::parse_line(line, &mut Call::default())
+    }
 
     #[test]
     fn input_carries_text_and_frames() {

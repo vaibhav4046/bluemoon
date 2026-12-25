@@ -156,9 +156,19 @@ fn may_look(
     };
     // Without the island there is nobody to ask: the command line and MCP
     // clients start a task themselves and name the model.
+    let over = crate::usage::over_limit(cfg.model.daily_token_limit);
     let Some(overlay) = overlay else {
+        if over.is_some() {
+            return Err("The limit of tokens for today is reached.".into());
+        }
         return window_is_open();
     };
+    if let Some(question) = over {
+        let wait = std::time::Duration::from_secs(45);
+        if crate::guard::while_asking(|| overlay.ask(&question, wait)) != Some(true) {
+            return Err("The limit of tokens for today is reached, so I stopped.".into());
+        }
+    }
     let is_agreed = crate::consent::is_given(cfg, |who| {
         let question = format!("Share this screen with {who}? Text, sometimes a picture.");
         // The hand still moves after the answer. That is no takeover.

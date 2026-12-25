@@ -7,6 +7,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The local date as a number, for example 20261225.
+pub fn local_day() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: the call takes nothing and only fills its result.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        u32::from(t.wYear) * 10_000 + u32::from(t.wMonth) * 100 + u32::from(t.wDay)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
 /// Coarse capability tier derived from live memory, core count, and power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

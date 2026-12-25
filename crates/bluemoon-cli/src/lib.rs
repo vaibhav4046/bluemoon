@@ -37,5 +37,6 @@ pub mod stream;
 pub mod tidy;
 pub mod tray;
 pub mod update;
+pub mod usage;
 pub mod voice_ui;
 pub mod words;

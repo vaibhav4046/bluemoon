@@ -22,6 +22,15 @@ pub fn shared_client() -> &'static reqwest::Client {
     })
 }
 
+/// Most events are text only, so they are not read two times.
+fn note(call: &mut crate::meter::Call, data: &str) {
+    if data.contains("usage") {
+        if let Ok(event) = serde_json::from_str(data) {
+            call.read(&event);
+        }
+    }
+}
+
 /// Stream `req`'s response, calling `extract` on every SSE data payload.
 pub async fn http_stream(
     req: reqwest::RequestBuilder,
@@ -48,6 +57,7 @@ pub async fn http_stream(
             .await;
         return;
     }
+    let mut call = crate::meter::Call::default();
     let mut bytes = resp.bytes_stream();
     let mut lane = Utf8Lane::new();
     let mut sse = SseBuffer::new();
@@ -63,6 +73,7 @@ pub async fn http_stream(
         };
         let text = lane.push(&chunk);
         for ev in sse.push(&text) {
+            note(&mut call, &ev.data);
             if let Some(delta) = extract(&ev.data) {
                 if tx.send(Ok(delta)).await.is_err() {
                     return; // the consumer went away
@@ -72,11 +83,13 @@ pub async fn http_stream(
     }
     let tail = lane.flush();
     for ev in sse.push(&tail) {
+        note(&mut call, &ev.data);
         if let Some(delta) = extract(&ev.data) {
             let _ = tx.send(Ok(delta)).await;
         }
     }
     if let Some(ev) = sse.flush() {
+        note(&mut call, &ev.data);
         if let Some(delta) = extract(&ev.data) {
             let _ = tx.send(Ok(delta)).await;
         }
