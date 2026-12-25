@@ -74,6 +74,10 @@ fn parse_line(line: &str) -> Result<Line, ProviderError> {
         }
         return Ok(Line::End);
     }
+    // The answer is complete here. The result line comes about 2 s later.
+    if v["type"] == "stream_event" && v["event"]["type"] == "message_stop" {
+        return Ok(Line::End);
+    }
     Ok(v["event"]["delta"]["text"]
         .as_str()
         .map_or(Line::Other, |t| Line::Delta(t.to_string())))
@@ -291,6 +295,10 @@ mod tests {
         assert_eq!(parse_line(delta).unwrap(), Line::Delta("done".into()));
         assert_eq!(parse_line("not json").unwrap(), Line::Other);
         assert_eq!(parse_line(r#"{"type":"result"}"#).unwrap(), Line::End);
+        let stop = r#"{"type":"stream_event","event":{"type":"message_stop"}}"#;
+        assert_eq!(parse_line(stop).unwrap(), Line::End);
+        let block = r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#;
+        assert_eq!(parse_line(block).unwrap(), Line::Other);
         assert!(parse_line(r#"{"type":"result","is_error":true,"result":"no login"}"#).is_err());
     }
 

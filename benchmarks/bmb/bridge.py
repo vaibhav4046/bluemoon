@@ -67,6 +67,8 @@ def reply(messages):
                 delta = event['event'].get('delta') or {}
                 if delta.get('type') == 'text_delta':
                     yield delta['text']
+                elif event['event'].get('type') == 'message_stop':
+                    return  # The result line comes about 2 s later.
             elif event.get('type') == 'result':
                 return
     finally:
