@@ -16,7 +16,7 @@ use bluemoon_overlay::CompanionState;
 use futures_util::StreamExt;
 
 use super::{add_words, ends_work, give_up, same_window, Outcome, SoFar, Window, WINDOW_CHANGED};
-use crate::files::{asks_to_write, own_words, unescape};
+use crate::files::{asks_to_save, asks_to_write, unescape};
 
 /// Editors in which Ctrl+1 puts the cursor in the text, also from a terminal,
 /// a chat or a search box in the same window.
@@ -57,17 +57,35 @@ fn is_editor(exe: &str) -> bool {
     EDITORS.contains(&exe.strip_suffix(".exe").unwrap_or(&exe))
 }
 
-/// The name of the open file says that its text is a secret.
-fn is_secret(title: &str) -> bool {
-    const ENDINGS: &[&str] = &["pem", "key", "pfx", "p12", "ppk", "kdbx"];
+/// The name of the open file. `None` when the title starts with something else:
+/// a terminal, a chat or a page of the editor can be open in the same place,
+/// and there the keys do other things.
+fn file_of(title: &str) -> Option<String> {
     let title = same_window(title).to_lowercase();
-    let file = title.split(" - ").next().unwrap_or_default().trim();
+    let file = title.split(" - ").next().unwrap_or_default();
+    let file = file.split(" (").next().unwrap_or_default();
+    let file = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let file = file.trim_matches(|c: char| c.is_whitespace() || c == '\u{2022}');
+    let (_, end) = file.rsplit_once('.')?;
+    let is_file = (1..=10).contains(&end.len())
+        && end.chars().all(|c| c.is_ascii_alphanumeric())
+        && end.chars().any(|c| c.is_ascii_alphabetic())
+        && end != "exe"
+        && !file.starts_with("preview ");
+    is_file.then(|| file.to_string())
+}
+
+/// The name of the open file says that its text is a secret.
+fn is_secret(file: &str) -> bool {
+    const ENDINGS: &[&str] = &["pem", "key", "pfx", "p12", "ppk", "kdbx"];
     file.starts_with(".env")
         || file.starts_with("id_")
         || file
             .rsplit_once('.')
             .is_some_and(|(_, end)| ENDINGS.contains(&end))
-        || file.contains("credential")
+        || ["credential", "password", "secret"]
+            .iter()
+            .any(|w| file.contains(w))
         || bluemoon_uia::tree::is_labeled_secret(file)
 }
 
@@ -75,6 +93,8 @@ fn is_secret(title: &str) -> bool {
 pub(super) trait Desk {
     /// Press keys in the window of the task, or fail when it is not in front.
     fn chord(&mut self, keys: &str) -> Result<(), String>;
+    /// True while the title names the file that was open at the start.
+    fn is_same_file(&mut self) -> bool;
     /// Rises with each change of the clipboard.
     fn copies(&mut self) -> u32;
     fn text(&mut self) -> Option<String>;
@@ -95,12 +115,19 @@ fn plain(text: &str) -> String {
     }
 }
 
-/// Select all and copy. The text stays selected.
+const UNSURE: &str = "I cannot see if the editor took the change. Please look at the file.";
+
+/// Select all and copy. The text stays selected. Ctrl+A is not used: with the
+/// keys of Vim it changes a number in the text.
 fn copy_all(desk: &mut dyn Desk) -> Result<String, String> {
     const LOOKS: usize = 20;
     desk.chord("ctrl+1")?;
-    desk.wait(80);
-    desk.chord("ctrl+a")?;
+    desk.wait(150);
+    if !desk.is_same_file() {
+        return Err("another tab of the editor has the focus".into());
+    }
+    desk.chord("ctrl+home")?;
+    desk.chord("ctrl+shift+end")?;
     desk.wait(40);
     let before = desk.copies();
     desk.chord("ctrl+c")?;
@@ -147,8 +174,14 @@ fn paste_over(desk: &mut dyn Desk, old: &str, new: &str) -> Result<(), String> {
             let _ = desk.chord("right");
             Ok(())
         }
+        // An undo here would take back the last change of the person.
+        Ok(now) if now == plain(old) => {
+            let _ = desk.chord("right");
+            Err("the editor did not take the text".into())
+        }
         Err(e) if ends_work(&e) => Err(e),
-        _ => {
+        Err(_) => Err(UNSURE.into()),
+        Ok(_) => {
             desk.chord("ctrl+z")?;
             Err("the editor did not take the text, so it was undone".into())
         }
@@ -273,7 +306,10 @@ fn do_lines(
             return Err("an empty text does not replace the file".into());
         }
         window.show(CompanionState::Working, "Writing in the editor");
-        window.set_editor_text(text, &new)?;
+        match window.set_editor_text(text, &new) {
+            Err(e) if e == UNSURE => return Ok(Some(Outcome::Stopped(e))),
+            result => result?,
+        }
         *text = new;
         so_far.is_changed = true;
         so_far.worked.push("the text of the file".into());
@@ -282,7 +318,7 @@ fn do_lines(
         so_far.history.push(note.into());
     }
     if saves {
-        if !own_words(task).iter().any(|w| w == "save") {
+        if !asks_to_save(task) {
             return Err("the user did not ask to save".into());
         }
         save(window)?;
@@ -304,7 +340,7 @@ pub(super) async fn work(
     stop: &AtomicBool,
     steer: &Receiver<String>,
 ) -> Option<Outcome> {
-    if !is_editor(&window.app()) || is_secret(&window.title()) {
+    if !is_editor(&window.app()) || file_of(&window.title()).is_none_or(|f| is_secret(&f)) {
         return None;
     }
     let mut text = match window.editor_text() {
@@ -374,13 +410,19 @@ mod real {
     /// The real keys, for one window only.
     pub struct Keys {
         window: isize,
+        file: Option<String>,
         saved: Option<Saved>,
+    }
+
+    fn open_file() -> Option<String> {
+        file_of(&winlist::foreground()?.title)
     }
 
     impl Keys {
         pub fn new(window: isize) -> Self {
             Self {
                 window,
+                file: open_file(),
                 saved: None,
             }
         }
@@ -393,6 +435,9 @@ mod real {
             }
             let keys = keys.split('+').map(str::to_string).collect();
             crate::session::send(&bluemoon_core::dsl::Command::Press { keys })
+        }
+        fn is_same_file(&mut self) -> bool {
+            self.file.is_some() && open_file() == self.file
         }
         fn copies(&mut self) -> u32 {
             clipboard::change_count()

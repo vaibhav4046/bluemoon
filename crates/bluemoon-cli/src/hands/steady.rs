@@ -27,8 +27,10 @@ pub(super) fn press_target(
     let Some(holder) = window.holder(&control) else {
         return control;
     };
-    let hides_risk = key_reason(&control.role, &control.name).is_some()
-        && key_reason(&holder.role, &holder.name).is_none();
+    // "Reply" alone has its own question, about text that is already written.
+    let is_risk = key_reason(&control.role, &control.name).is_some()
+        || control.name.trim().eq_ignore_ascii_case("reply");
+    let hides_risk = is_risk && key_reason(&holder.role, &holder.name).is_none();
     if hides_risk {
         control
     } else {

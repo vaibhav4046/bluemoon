@@ -109,6 +109,12 @@ pub(crate) fn asks_to_write(task: &str) -> bool {
     !asks_or_refuses(&said) && said.iter().any(|w| is_in(CHANGES, w) || is_in(WRITES, w))
 }
 
+/// True when the person asks to save the open document.
+pub(crate) fn asks_to_save(task: &str) -> bool {
+    let said = own_words(task);
+    !asks_or_refuses(&said) && said.iter().any(|w| w == "save")
+}
+
 /// True when these words ask for a change of the file with this name, and not
 /// for another file with the result. A doubt means no.
 fn asks_for(task: &str, stem: &str) -> bool {
@@ -150,6 +156,13 @@ fn asks_for(task: &str, stem: &str) -> bool {
             continue;
         }
         has_verb |= is_in(CHANGES, word);
+        // "Add the total of prices to notes" changes the notes.
+        if is_in(&["add", "append", "insert"], word) {
+            let place = said[at + 1..].iter().rposition(|w| w == "to");
+            if place.is_some_and(|to| !said[at + 1 + to..].iter().any(|w| name.contains(w))) {
+                return false;
+            }
+        }
         if is_in(SAVES, word) {
             let object = said[at + 1..]
                 .iter()
@@ -188,6 +201,13 @@ fn loses_rows(task: &str, old: &[u8], text: &str) -> bool {
         rows
     };
     is_said(&sorts) && !is_said(&others) && rows(&String::from_utf8_lossy(old)) != rows(text)
+}
+
+/// `\\n` in the text of a file is two characters. A model that copies it with one
+/// backslash gives a new line, and a path or a JSON text breaks.
+fn loses_backslashes(old: &[u8], text: &str) -> bool {
+    let before = old.iter().filter(|b| **b == b'\\').count();
+    text.matches('\\').count() < before
 }
 
 /// The new text with the line ends, the mark and the last line end of the old
@@ -251,11 +271,13 @@ pub(super) fn replace(
             "nothing is written: a sorted file must have the same rows. Write each row".into(),
         );
     }
+    if loses_backslashes(old, text) {
+        return Err("nothing is written: a backslash is missing. Write each \\ as \\\\".into());
+    }
     let new = like(old, text);
     to_bin(path).map_err(|e| format!("nothing is written: {e}"))?;
     if let Err(e) = write_new(path, &new) {
         // The person must find a file under this name.
-        let _ = fs::remove_file(path);
         let back = write_new(path, old).err();
         let back = back.map_or("The old text is back".into(), |_| {
             "The old version is in the Recycle Bin".to_string()
@@ -271,20 +293,37 @@ pub(super) fn replace(
 }
 
 /// "prices" can mean prices.csv or prices.txt. Then the words must say which.
+/// Words that also name another file here, or a name such as "list" that is
+/// only a usual word, say too little.
 fn is_only_one(path: &Path, task: &str) -> bool {
+    const USUAL: &[&str] = &[
+        "data", "document", "file", "info", "items", "list", "my", "new", "table", "test", "text",
+        "the", "this",
+    ];
     let stem = |name: &str| {
         let stem = Path::new(name).file_stem().unwrap_or_default();
         stem.to_string_lossy().to_lowercase()
     };
     let name = name_of(path);
-    let same = path.parent().and_then(|folder| entries(folder).ok());
-    let same = same.map_or(0, |all| {
-        let is_like = |(n, dir): &&(String, bool)| {
-            !dir && stem(n) == stem(&name) && TEXTS.contains(&ending(n).as_str())
-        };
-        all.iter().filter(is_like).count()
-    });
-    same == 1 || same > 1 && own_words(task).contains(&ending(&name))
+    let Some(all) = path.parent().and_then(|folder| entries(folder).ok()) else {
+        return false;
+    };
+    let said = own_words(task);
+    let own = words(&stem(&name));
+    let is_other = |n: &str| {
+        let other = words(&stem(n));
+        // "report" is a part of the name "report 2".
+        other.iter().any(|w| !own.contains(w)) && other.iter().all(|w| said.contains(w))
+    };
+    let files = || all.iter().filter(|(_, dir)| !dir).map(|(n, _)| n.as_str());
+    if files().any(is_other) {
+        return false;
+    }
+    let same = files()
+        .filter(|n| stem(n) == stem(&name) && TEXTS.contains(&ending(n).as_str()))
+        .count();
+    let is_usual = own.iter().all(|w| is_in(USUAL, w));
+    same == 1 && !is_usual || same > 0 && said.contains(&ending(&name))
 }
 
 /// Nothing may be there, and the disk must have all of it afterwards.
@@ -295,12 +334,17 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .create_new(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    file.write_all(bytes).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    let is_there = fs::read(path).is_ok_and(|now| now == bytes);
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let is_there = result.is_ok() && fs::read(path).is_ok_and(|now| now == bytes);
+    if !is_there {
+        // Only a file that was made here goes away again.
+        let _ = fs::remove_file(path);
+    }
+    let why = result.err().map(|e| e.to_string());
     is_there
         .then_some(())
-        .ok_or("the disk has another text".into())
+        .ok_or(why.unwrap_or("the disk has another text".into()))
 }
 
 #[cfg(test)]
@@ -390,6 +434,32 @@ mod tests {
         fs::write(place.dir.path().join("prices.txt"), "x").unwrap();
         assert!(place.go(SORT, NEW).is_err());
         place.go("sort the prices csv file", NEW).unwrap();
+
+        // The words name another file too.
+        let mut place = Place::new();
+        fs::write(place.dir.path().join("notes.txt"), "x").unwrap();
+        let task = "change the notes with the prices";
+        assert!(place.go(task, NEW).is_err());
+        assert_eq!(place.now(), OLD);
+    }
+
+    #[test]
+    fn a_usual_word_is_no_name_and_no_backslash_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list.txt");
+        fs::write(&path, "D:\\new\\a\nb").unwrap();
+        let mut known = Known::default();
+        known.keep(&path, fs::read(&path).unwrap());
+        known.show();
+        let mut go = |task: &str, text: &str| {
+            let bin = |from: &Path| fs::remove_file(from).map_err(|e| e.to_string());
+            replace(&path, text, task, &mut known, &bin)
+        };
+        assert!(go("sort the shopping list", "b\nD:\\new\\a").is_err());
+        let task = "sort the list txt file";
+        assert!(go(task, "b\nD:\\new\\a").is_ok());
+        let error = go("change b to c in list txt", "c\nD:\new\\a").unwrap_err();
+        assert!(error.contains("backslash"), "{error}");
     }
 
     #[test]
@@ -408,6 +478,7 @@ mod tests {
             "save the rows of the prices file that cost more than 50 into a new file called hi",
             "save the cheap rows of prices to hi.csv",
             "sort prices and save it as sorted",
+            "add the total of prices to notes",
             "sort the prices file and save a copy",
             "sort the prices but do not change the file",
             "sort the prices file. The user adds: no, keep it",

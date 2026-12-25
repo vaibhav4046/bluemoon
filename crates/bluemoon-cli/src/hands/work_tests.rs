@@ -583,3 +583,28 @@ fn sort_model_live() {
     let outcome = tokio::runtime::Runtime::new().unwrap().block_on(work);
     println!("{outcome:?}\n{}", std::fs::read_to_string(&file).unwrap());
 }
+
+#[test]
+fn a_model_knows_when_a_picture_is_not_possible() {
+    let mut page = Page::new(results());
+    let (_, prompts) = go(&mut page, "sort it", &["press #2", "done \"ok\""]);
+    assert!(!prompts[0].contains("look is not possible"));
+    assert!(
+        prompts[1].contains("look is not possible"),
+        "{}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn a_reply_text_keeps_its_own_question() {
+    let mut list = results();
+    list[0].name = "Reply".into();
+    let mut field = control(4, "Edit", "Your answer");
+    field.value = Some("I agree".into());
+    list.push(field);
+    let mut page = Page::new(list);
+    page.holder = Some(control(1, "Button", "Reply to Ana"));
+    go(&mut page, "answer Ana", &["press #1"]);
+    assert!(page.did[0].starts_with("asked"), "{:?}", page.did);
+}
