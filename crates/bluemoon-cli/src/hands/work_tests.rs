@@ -560,6 +560,26 @@ fn a_scroll_that_moves_nothing_is_told_and_a_full_list_too() {
     assert!(prompts[0].contains("more controls than this list"));
 }
 
+#[test]
+fn a_press_under_a_cookie_panel_points_to_the_button_that_refuses() {
+    let refuse = "Reject the use of cookies and other data";
+    let mut page = Page::new(vec![
+        control(1, "Hyperlink", "First video"),
+        control(2, "Button", refuse),
+        control(3, "Button", "Accept all"),
+    ]);
+    let (_, prompts) = go(&mut page, "play it", &["press 1", "done \"ok\""]);
+    assert!(!prompts[0].contains("cookie panel"), "{}", prompts[0]);
+    assert!(prompts[1].contains("First: press 2"), "{}", prompts[1]);
+    // Without a panel nothing is said.
+    let mut page = Page::new(vec![
+        control(1, "Hyperlink", "First video"),
+        control(2, "Button", "Reject offer"),
+    ]);
+    let (_, prompts) = go(&mut page, "play it", &["press 1", "done \"ok\""]);
+    assert!(prompts.iter().all(|p| !p.contains("cookie panel")));
+}
+
 /// Needs a signed-in Claude Code CLI. It puts one small file into the Recycle
 /// Bin: `cargo test -- --ignored sort_model_live`.
 #[cfg(windows)]

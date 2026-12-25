@@ -74,6 +74,32 @@ pub(super) fn more_controls(count: usize) -> &'static str {
      page, use its kind and exact name: press button \"Name\")"
 }
 
+/// The button that refuses cookies. Its panel can cover the whole page, and then
+/// no press on the page does anything.
+fn refuses_cookies(control: &UiaElement) -> bool {
+    let name = control.name.trim().to_lowercase();
+    let refuses = ["reject", "decline", "refuse", "deny"]
+        .iter()
+        .any(|w| name.starts_with(w));
+    let is_all = ["reject all", "decline all", "refuse all", "deny all"].contains(&name.as_str());
+    control.role == "Button" && refuses && (is_all || name.contains("cookie"))
+}
+
+/// What to do when the last press changed nothing and a cookie panel is there.
+pub(super) fn cookie_panel(last: Option<&String>, controls: &[UiaElement]) -> String {
+    let button = controls.iter().find(|c| refuses_cookies(c));
+    let had_no_effect =
+        |row: &String| row.contains(super::SAME) || row.contains("the window title is the same");
+    match button.filter(|_| last.is_some_and(had_no_effect)) {
+        Some(button) => format!(
+            "\n(A cookie panel covers the page, so a press on the page does nothing. \
+             First: press {})",
+            button.id
+        ),
+        None => String::new(),
+    }
+}
+
 /// False while the lower half of the page has nothing: the rest is on its way.
 pub(super) fn is_filled(controls: &[UiaElement]) -> bool {
     let Some(page) = page_of(controls) else {
@@ -117,6 +143,22 @@ mod tests {
             dialog: None,
             ancestor: None,
         }
+    }
+
+    #[test]
+    fn only_a_button_that_refuses_cookies_is_named_and_only_after_no_effect() {
+        let named = |name: &str, last: &str| {
+            let mut button = control(7, "Button", 0, 0);
+            button.name = name.into();
+            cookie_panel(Some(&last.to_string()), &[button])
+        };
+        let none = "Press(1): pressed, nothing changed";
+        assert!(named("Reject all", none).contains("press 7"));
+        assert!(named("Decline optional cookies", none).contains("press 7"));
+        for other in ["Accept all cookies", "Reject offer", "Cookie settings"] {
+            assert_eq!(named(other, none), "", "{other}");
+        }
+        assert_eq!(named("Reject all", "Press(1): pressed"), "");
     }
 
     #[test]

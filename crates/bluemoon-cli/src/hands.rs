@@ -1860,6 +1860,7 @@ async fn work(
         folder = in_front.clone().or(folder);
         let place = describe(folder.as_deref(), in_front.is_some());
         let more = steady::more_controls(controls.len());
+        let panel = steady::cookie_panel(so_far.history.last(), &controls);
         // Without this, a model asks for a picture and the turn is lost.
         let no_look = if so_far.is_changed {
             "\n\nlook is not possible now. Use the list, the text, or another way."
@@ -1867,7 +1868,7 @@ async fn work(
             ""
         };
         let prompt = format!(
-            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{page}{place}{no_look}"
+            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{panel}{page}{place}{no_look}"
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();

@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-broker"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "bluemoon-core",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-capture"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "crossbeam-channel",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-cdp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "bluemoon-safety",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-input"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "parking_lot",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-llm"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "bluemoon-core",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-mcp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "bluemoon-core",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-overlay"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "parking_lot",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-safety"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "regex",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-term"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "bluemoon-safety",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-uia"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bluemoon-core",
  "crossbeam-channel",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-voice"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "bluemoon-core",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "bluemoon-worker"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "bluemoon-cdp",
