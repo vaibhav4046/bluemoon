@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
@@ -76,26 +77,19 @@ TASKS = [
      [r'wikipedia\.org/.*title=Moon', r'action=history', r'limit=500']),
 ]
 
-ADDRESS = r'''
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();}'
-$a=[System.Windows.Automation.AutomationElement]
-$root=$a::FromHandle([W]::GetForegroundWindow())
-# The first match only: a search of every box on a large page can take over 30 s.
-$bar=New-Object System.Windows.Automation.PropertyCondition($a::NameProperty,'Address and search bar')
-$e=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$bar)
-if($e){$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
-'''
+PORT = 9333
 
 
 def address():
-    """The address of the browser in front. Empty if the front window is not a browser."""
+    """The address of the newest tab of the test browser, from Chrome itself.
+
+    A check through UI Automation loads the PC and reads the same data as Blue Moon."""
     try:
-        out = subprocess.run(['powershell', '-NoProfile', '-Command', ADDRESS], capture_output=True, text=True,
-                             stdin=subprocess.DEVNULL, check=False, timeout=30)
-    except subprocess.TimeoutExpired:
-        return ''  # A busy PC: look again on the next turn.
-    return out.stdout.strip()
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json', timeout=3) as reply:
+            tabs = [t for t in json.load(reply) if t.get('type') == 'page']
+    except (OSError, ValueError):
+        return ''
+    return tabs[0]['url'].split('://', 1)[-1].removeprefix('www.') if tabs else ''
 
 
 def windows(pid):
@@ -118,10 +112,14 @@ def front(pid, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
         for h in windows(pid):
-            u.keybd_event(0x12, 0, 0, 0)  # A tap of Alt lets this program move a window to the front.
-            u.keybd_event(0x12, 0, 2, 0)
+            k = ctypes.windll.kernel32
+            holder = u.GetWindowThreadProcessId(ctypes.c_void_p(u.GetForegroundWindow()), None)
+            me = k.GetCurrentThreadId()
+            u.AttachThreadInput(me, holder, True)
             u.ShowWindow(ctypes.c_void_p(h), 3)
+            u.BringWindowToTop(ctypes.c_void_p(h))
             u.SetForegroundWindow(ctypes.c_void_p(h))
+            u.AttachThreadInput(me, holder, False)
             time.sleep(2)
             if u.GetForegroundWindow() == h:
                 return True
@@ -169,7 +167,7 @@ def attempt(name, start, say, patterns, voice, agent):
     env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
                BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
     close_leftovers()
-    open_browser = [CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
+    open_browser = [CHROME, f'--user-data-dir={PROFILE}', f'--remote-debugging-port={PORT}', '--no-first-run', '--hide-crash-restore-bubble',
                                 '--no-default-browser-check', '--start-maximized', start]
     browser = subprocess.Popen(open_browser)
     try:
@@ -191,7 +189,7 @@ def attempt(name, start, say, patterns, voice, agent):
                 for row_of_log in flow.stdout:
                     out.write(row_of_log)
                     out.flush()
-                    spoke = re.search(r'(\d+) ms after the last word', row_of_log)
+                    spoke = re.match(r'\s*(\d+) ms after the last word', row_of_log)
                     if not heard and (spoke or '] task:' in row_of_log):
                         heard.append(time.time() - began - (int(spoke[1]) / 1000 if spoke else 0))
 
