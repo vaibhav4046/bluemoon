@@ -187,7 +187,8 @@ static SHELL_APPS: &[&str] = &[
     "wsl",
 ];
 
-fn is_shell(app: Option<&str>) -> bool {
+/// True when a window with this title or program file is a command shell.
+pub fn is_shell(app: Option<&str>) -> bool {
     match app {
         Some(a) => {
             let a = a.to_ascii_lowercase();

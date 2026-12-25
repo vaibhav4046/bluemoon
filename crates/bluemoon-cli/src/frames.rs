@@ -119,6 +119,10 @@ pub trait FrameSource: Send {
     fn frame(&mut self) -> Option<FrameSnapshot>;
     fn elements(&mut self) -> Vec<UiaElement>;
     fn hwnd(&self) -> Option<isize>;
+    /// The title of the window of the elements.
+    fn title(&self) -> String {
+        String::new()
+    }
     /// Physical desktop `(origin_x, origin_y, scale)` where `physical = origin + frame * scale`.
     fn frame_transform(&self) -> (f64, f64, f64) {
         (0.0, 0.0, 1.0)
@@ -349,6 +353,14 @@ impl FrameSource for LiveFrames {
 
     fn hwnd(&self) -> Option<isize> {
         self.hwnd
+    }
+
+    fn title(&self) -> String {
+        bluemoon_core::winlist::list_windows_zorder()
+            .into_iter()
+            .find(|w| Some(w.hwnd) == self.hwnd)
+            .map(|w| w.title)
+            .unwrap_or_default()
     }
 }
 

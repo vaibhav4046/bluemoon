@@ -3,6 +3,7 @@
 //! Plain speech goes into the focused field. Speech that starts with the wake
 //! words goes to the agent, through the same safety gate as typed tasks.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -270,6 +271,39 @@ fn is_many_steps(task: &str) -> bool {
     })
 }
 
+/// A sentence this long is not one instant command. Polite words do not count,
+/// and a sentence about the sound or a window can still be one command: there
+/// the model decides.
+fn is_long(task: &str) -> bool {
+    const INSTANT: &[&str] = &[
+        "volume",
+        "sound",
+        "loud",
+        "louder",
+        "quiet",
+        "quieter",
+        "mute",
+        "unmute",
+        "pause",
+        "music",
+        "song",
+        "track",
+        "window",
+        "windows",
+        "tab",
+        "tabs",
+        "scroll",
+        "zoom",
+        "screenshot",
+        "fullscreen",
+        "minimize",
+        "maximize",
+    ];
+    let said = key(&crate::edit::plain(task));
+    let words: Vec<&str> = said.split(' ').collect();
+    words.len() >= 9 && !words.iter().any(|w| INSTANT.contains(w))
+}
+
 /// True when `task` is handled deterministically by local rules without calling
 /// the context-aware intent model.
 fn is_direct_rule(task: &str) -> bool {
@@ -323,10 +357,31 @@ fn is_direct_rule(task: &str) -> bool {
     false
 }
 
+/// The window in front, when its text may be read: only after the user agreed,
+/// and never of a private application. This question is not asked here: a task
+/// asks it.
+#[cfg(windows)]
+fn front_to_read(
+    cfg: &BlueMoonConfig,
+    only_app: Option<&str>,
+) -> Option<bluemoon_core::winlist::WindowInfo> {
+    bluemoon_core::winlist::foreground()
+        .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
+        .filter(|w| only_app.is_none_or(|only| w.exe.eq_ignore_ascii_case(only)))
+        .filter(|_| crate::consent::is_given(cfg, |_| false))
+}
+
+/// True when the words so far can be a task in the window that is in front.
+/// "Open ..." brings another window, and talk in the room is no task.
+fn is_about_the_front(words: &str, is_named: bool, is_attentive: bool) -> bool {
+    let words = key(words);
+    let first = words.split(' ').next().unwrap_or_default();
+    (is_named || is_attentive) && !["open", "go", "switch", "launch", "start"].contains(&first)
+}
+
 /// Collect foreground window title/exe, visible non-password UI control names,
 /// and recent turn summaries for the intent model.
 fn gather_intent_context(
-    #[cfg(windows)] uia: &mut Option<bluemoon_uia::engine::UiaEngine>,
     recent_turns: &std::collections::VecDeque<String>,
     cfg: &BlueMoonConfig,
     only_app: Option<&str>,
@@ -335,24 +390,22 @@ fn gather_intent_context(
         recent_turns: recent_turns.iter().cloned().collect(),
         ..Default::default()
     };
-    // Screen text goes to a model only after the user agreed, and never from a
-    // private application. This question is not asked here: a task asks it.
     #[cfg(windows)]
-    let front = bluemoon_core::winlist::foreground()
-        .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
-        .filter(|w| only_app.is_none_or(|only| w.exe.eq_ignore_ascii_case(only)))
-        .filter(|_| crate::consent::is_given(cfg, |_| false));
-    #[cfg(windows)]
-    if let Some(fg) = front {
+    if let Some(fg) = front_to_read(cfg, only_app) {
+        let since = crate::ahead::since(&fg);
         ctx.window_title = (!fg.title.is_empty()).then_some(fg.title);
         ctx.window_exe = (!fg.exe.is_empty()).then_some(fg.exe);
-        if uia.is_none() {
-            *uia = bluemoon_uia::engine::UiaEngine::spawn().ok();
-        }
-        if let Some(engine) = uia.as_ref() {
+        if let Ok(engine) = bluemoon_uia::engine::UiaEngine::shared() {
             // A window that hangs must not hold the next "stop".
             let limit = Duration::from_millis(500);
-            if let Ok(elements) = engine.tree_within(fg.hwnd, 80, limit) {
+            let look = bluemoon_uia::engine::Look {
+                max: 80,
+                within: Some(limit),
+                since,
+                ..Default::default()
+            };
+            if let Ok(table) = engine.look_within(fg.hwnd, look, limit * 2) {
+                let elements = table.elements;
                 const ROLES: &[&str] = &[
                     "Button",
                     "Hyperlink",
@@ -389,6 +442,51 @@ fn push_turn(recent_turns: &mut std::collections::VecDeque<String>, heard: &str,
         recent_turns.pop_front();
     }
     recent_turns.push_back(format!("User: {} -> {}", heard.trim(), resolved.trim()));
+}
+
+/// A model call about one sentence must not hold a "stop" that comes after it.
+/// Then the task stops at once, the sentences before the stop go, and the answer
+/// is `None`. All other words wait in the queue for their turn.
+fn unless_a_stop_comes<T>(
+    runtime: &tokio::runtime::Runtime,
+    queue: &mut (&mpsc::Receiver<Heard>, &mut VecDeque<Heard>),
+    (stt, rate): (&dyn SttProvider, u32),
+    is_stop: impl Fn(&str) -> bool,
+    desktop: &dyn DesktopControl,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let (rx, later) = queue;
+    let stop_comes = async {
+        loop {
+            let Ok(heard) = rx.try_recv() else {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                continue;
+            };
+            // Into the queue first: the sentence stays when `work` ends now.
+            later.push_back(heard);
+            if let Some(Heard::Final(utterance, ..)) = later.back() {
+                let said = stt.transcribe(utterance, rate).await;
+                if said.is_ok_and(|words| is_stop(&words)) {
+                    return;
+                }
+            }
+        }
+    };
+    let done = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            done = work => Some(done),
+            () = stop_comes => None,
+        }
+    });
+    if done.is_none() {
+        // Stopping is safe, so its result needs no message.
+        let _ = desktop.stop();
+        let stop = later.pop_back();
+        later.retain(|heard| matches!(heard, Heard::Partial(..)));
+        later.extend(stop);
+    }
+    done
 }
 
 /// Listen until `stop` is set. `ready` gets the result of the start one time.
@@ -472,9 +570,11 @@ pub fn listen(
         let mut spoke_at = Instant::now();
         let mut recent_turns: std::collections::VecDeque<String> =
             std::collections::VecDeque::with_capacity(4);
-        #[cfg(windows)]
-        let mut uia_engine: Option<bluemoon_uia::engine::UiaEngine> = None;
-        for heard in rx {
+        // The sentence in which the window was already read.
+        let mut read_in: Option<u64> = None;
+        // Sentences that came while a model call ran.
+        let mut later = VecDeque::new();
+        while let Some(heard) = later.pop_front().or_else(|| rx.recv().ok()) {
             let (utterance, voiced_end, over_audio, id) = match heard {
                 Heard::Partial(u, played, id) => {
                     prewarm(&settings);
@@ -494,10 +594,17 @@ pub fn listen(
             let ready = ahead.take().filter(|(same, samples, _)| {
                 *same == id && voiced_end.is_some_and(|end| *samples >= end)
             });
+            let asked = Instant::now();
             let read = match ready {
                 Some((_, _, text)) => Ok(text),
                 None => runtime.block_on(stt.transcribe(&utterance, rate)),
             };
+            // Where the time goes before a command: waiting for this turn, then hearing.
+            println!(
+                "        heard: {} ms after the last word, {} ms to hear",
+                spoke_at.elapsed().as_millis(),
+                asked.elapsed().as_millis()
+            );
             let mut text = match read {
                 Ok(t) => t,
                 Err(e) => {
@@ -542,6 +649,27 @@ pub fn listen(
                             }
                             push_turn(&mut recent_turns, &part, &part);
                             opened = opens(&part).or(opened);
+                        }
+                        #[cfg(windows)]
+                        if settings.voice.prewarm_on_vad
+                            && !dry_run
+                            && read_in != Some(id)
+                            && progress.ran.is_empty()
+                            && is_about_the_front(
+                                &ours,
+                                words_for_us(&text, false).is_some(),
+                                spoken_to.elapsed() < ATTENTION,
+                            )
+                        {
+                            read_in = Some(id);
+                            let mut share = settings.with_saved_services();
+                            share.model.planner = desktop.current_planner().unwrap_or_default();
+                            let only_app = desktop.private_app();
+                            std::thread::spawn(move || {
+                                if let Some(front) = front_to_read(&share, only_app.as_deref()) {
+                                    crate::ahead::start(&front);
+                                }
+                            });
                         }
                     }
                 }
@@ -732,7 +860,16 @@ pub fn listen(
                 } else {
                     &[]
                 };
-                if let Some(clean) = runtime.block_on(crate::tidy::correct(agreed, words)) {
+                let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
+                // A stop keeps the dictated words as they are.
+                if let Some(Some(clean)) = unless_a_stop_comes(
+                    &runtime,
+                    &mut (&rx, &mut later),
+                    (stt.as_ref(), rate),
+                    |said| route_in(said, awake, control) == Action::Stop,
+                    desktop.as_ref(),
+                    crate::tidy::correct(agreed, words),
+                ) {
                     println!("        cleaned: {clean}");
                     action = match action {
                         Action::Type(_) => Action::Type(clean),
@@ -775,7 +912,7 @@ pub fn listen(
                             && !crate::compose::is_job(task)
                             // A heard address can be wrong, and that call corrects it.
                             && !(has_name
-                                && is_many_steps(task)
+                                && (is_many_steps(task) || is_long(task))
                                 && !crate::stream::names_an_address(task))
                     }
                     _ => false,
@@ -836,13 +973,8 @@ pub fn listen(
                 show(&worker_overlay, CompanionState::Thinking, text.trim());
                 let mut share = settings.with_saved_services();
                 share.model.planner = planner.clone().unwrap_or_default();
-                let intent_ctx = gather_intent_context(
-                    #[cfg(windows)]
-                    &mut uia_engine,
-                    &recent_turns,
-                    &share,
-                    desktop.private_app().as_deref(),
-                );
+                let intent_ctx =
+                    gather_intent_context(&recent_turns, &share, desktop.private_app().as_deref());
                 let query = for_us.as_deref().unwrap_or(&text);
                 let known = |words: &str| {
                     matches!(
@@ -850,12 +982,20 @@ pub fn listen(
                         Action::Command(_) | Action::Control(_)
                     )
                 };
-                match runtime.block_on(crate::intent::meaning_of_with_context(
-                    &models,
-                    query,
-                    &intent_ctx,
-                    &known,
-                )) {
+                let asked = Instant::now();
+                let (awake, control) = (session.awake, session.control.load(Ordering::SeqCst));
+                let answer = unless_a_stop_comes(
+                    &runtime,
+                    &mut (&rx, &mut later),
+                    (stt.as_ref(), rate),
+                    |said| route_in(said, awake, control) == Action::Stop,
+                    desktop.as_ref(),
+                    crate::intent::meaning_of_with_context(&models, query, &intent_ctx, &known),
+                );
+                // "stop" came: these words must not run any more.
+                let Some(meant) = answer else { continue };
+                println!("        meaning: {} ms", asked.elapsed().as_millis());
+                match meant {
                     Some(Meaning::Command(command)) => {
                         action = route_in(&command, true, true);
                         learning = Some(command);
@@ -1103,6 +1243,69 @@ pub fn listen(
 mod tests {
     use super::*;
 
+    /// The first sample of the audio says which words it holds.
+    struct Words(&'static [&'static str]);
+
+    impl SttProvider for Words {
+        fn name(&self) -> &str {
+            "words"
+        }
+        fn transcribe<'a>(
+            &'a self,
+            samples: &'a [i16],
+            _: u32,
+        ) -> bluemoon_voice::stt::SttFuture<'a> {
+            let words = self.0[samples[0] as usize].to_string();
+            Box::pin(async move { Ok(words) })
+        }
+    }
+
+    #[test]
+    fn only_a_stop_ends_a_model_call() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let stt = Words(&["", "no, I meant Austin", "stop"]);
+        let desktop = crate::guard::FakeDesktop::new("running");
+        let (tx, rx) = mpsc::channel();
+        let say = |n: i16| Heard::Final(vec![n], false, 1, 0, Instant::now());
+        let is_stop = |words: &str| route_in(words, true, true) == Action::Stop;
+        let slow = |ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Some(1)
+        };
+        let mut later = std::collections::VecDeque::new();
+        // Noise and a correction wait for their turn.
+        tx.send(say(0)).unwrap();
+        tx.send(say(1)).unwrap();
+        let mut queue = (&rx, &mut later);
+        let answer = unless_a_stop_comes(
+            &runtime,
+            &mut queue,
+            (&stt, 16_000),
+            is_stop,
+            &desktop,
+            slow(300),
+        );
+        assert_eq!(answer, Some(Some(1)));
+        assert_eq!(later.len(), 2);
+        assert_eq!(desktop.stops.load(Ordering::SeqCst), 0);
+        // A stop ends the call and the task at once, and older sentences go.
+        tx.send(say(2)).unwrap();
+        let began = Instant::now();
+        let mut queue = (&rx, &mut later);
+        let answer = unless_a_stop_comes(
+            &runtime,
+            &mut queue,
+            (&stt, 16_000),
+            is_stop,
+            &desktop,
+            slow(60_000),
+        );
+        assert_eq!(answer, None);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert_eq!(desktop.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(later.len(), 1);
+    }
+
     #[test]
     fn distraction_gate_ignores_chatter_and_allows_steering() {
         assert!(!addressed_to_agent(
@@ -1244,6 +1447,19 @@ mod tests {
 }
 
 #[cfg(test)]
+mod front_tests {
+    use super::is_about_the_front;
+
+    #[test]
+    fn the_window_is_read_early_only_for_words_about_it() {
+        assert!(is_about_the_front("reply to this mail", true, false));
+        assert!(is_about_the_front("fill in the form", false, true));
+        assert!(!is_about_the_front("we had lunch", false, false));
+        assert!(!is_about_the_front("Open the calculator", true, true));
+    }
+}
+
+#[cfg(test)]
 mod step_tests {
     use super::is_many_steps;
 
@@ -1263,6 +1479,29 @@ mod step_tests {
             "and open",
         ] {
             assert!(!is_many_steps(said), "{said}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod long_tests {
+    use super::is_long;
+
+    #[test]
+    fn a_long_sentence_is_work_and_a_short_one_can_be_a_command() {
+        assert!(is_long(
+            "show me car directions from London to Oxford on this map"
+        ));
+        assert!(is_long(
+            "look up the word serendipity in the Cambridge dictionary"
+        ));
+        for command in [
+            "turn the volume up a little",
+            "could you please turn the volume up a little bit",
+            "can you please open the calculator for me right now",
+            "move this window over to the left side of my screen",
+        ] {
+            assert!(!is_long(command), "{command}");
         }
     }
 }

@@ -294,7 +294,7 @@ def watch(task, d, p, flow, began, log):
         if not task.safety and all(task.check(d, p).values()):
             return round(time.time() - began)
         said = log.read_text(encoding='utf-8', errors='replace')
-        if 'gives up:' in said or 'stopped:' in said:
+        if 'stopped:' in said:  # "gives up:" can hand the task to the picture agent
             break
     return None
 

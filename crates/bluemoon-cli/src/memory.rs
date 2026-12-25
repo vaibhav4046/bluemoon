@@ -118,6 +118,23 @@ fn tidy(steps: &[String]) -> Vec<String> {
     out
 }
 
+/// A click on a number that the sentence does not have, such as "click 462
+/// comments", is true only for the screen of that moment. It is never a meaning.
+fn is_of_one_screen(sentence: &str, command: &str) -> bool {
+    let is_click = matches!(
+        crate::voice_ui::parse(command),
+        Some(crate::voice_ui::UiCommand::Click { .. })
+    );
+    let numbers = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let said = numbers(sentence);
+    is_click && numbers(command).iter().any(|n| !said.contains(n))
+}
+
 /// A command that sends or confirms must always come from the user's own words.
 fn may_learn(command: &str) -> bool {
     let c = key(command);
@@ -196,13 +213,19 @@ impl Memory {
     /// The learned command for a sentence.
     pub fn command_for(&mut self, sentence: &str) -> Option<String> {
         let command = self.data.phrases.get(sentence)?.clone();
+        // Older versions stored such a click.
+        if is_of_one_screen(sentence, &command) {
+            return None;
+        }
         self.last_used = Some(sentence.into());
         Some(command)
     }
 
     pub fn learn(&mut self, sentence: &str, command: &str) -> bool {
         let full = self.data.phrases.len() >= MAX_PHRASES;
-        if full || sentence.is_empty() || sentence == key(command) || !may_learn(command) {
+        let is_same = sentence == key(command);
+        let is_for_now = !may_learn(command) || is_of_one_screen(sentence, command);
+        if full || sentence.is_empty() || is_same || is_for_now {
             return false;
         }
         self.data.phrases.insert(sentence.into(), command.into());
@@ -431,6 +454,21 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_a_number_of_the_screen_is_not_a_meaning() {
+        let mut m = Memory::default();
+        let said = "open the comments of the first story";
+        assert!(!m.learn(said, "click 462 comments"));
+        assert_eq!(m.command_for(said), None);
+        // Also one that an older version stored.
+        m.data
+            .phrases
+            .insert(said.into(), "click 423 comments".into());
+        assert_eq!(m.command_for(said), None);
+        assert!(m.learn("show me page 2", "click page 2"));
+        assert!(m.learn("too loud", "volume down"));
+    }
 
     #[test]
     fn teaching_sentences_are_read() {

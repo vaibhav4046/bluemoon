@@ -5,6 +5,7 @@
 //! control come from Freefall (MIT).
 
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use crate::scorer::HeuristicScorer;
@@ -167,6 +168,69 @@ const PUBLIC_SITES: &[&str] = &[
     "stackoverflow.com",
 ];
 
+/// Real sites whose names are close to a known one. They are no mistake.
+const TWINS: &[&str] = &["gitlab.com"];
+
+/// How many letters are different. Speech gives "antigravty" or "obsidien".
+pub fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = cost.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The host of a web address, and what comes after it. Both in small letters.
+fn parts(address: &str) -> (String, String) {
+    let plain = address.trim().to_lowercase();
+    // Only a real scheme is cut off: "evil.example/?u=://google.com" has none.
+    let is_scheme = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
+    let plain = match plain.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => plain.as_str(),
+    };
+    let end = plain.find(['/', '?', '#', '\\']).unwrap_or(plain.len());
+    let (host, rest) = plain.split_at(end);
+    (host.to_string(), rest.to_string())
+}
+
+/// "export.arxiv.org" is "arxiv.org", and "www.amazon.co.uk" is "amazon.co.uk".
+fn domain_of(host: &str) -> &str {
+    let labels = if host.ends_with(".co.uk") { 3 } else { 2 };
+    match host.rmatch_indices('.').nth(labels - 1) {
+        Some((at, _)) => &host[at + 1..],
+        None => host,
+    }
+}
+
+/// The known site that this address looks like, when it is none of them. One
+/// or two wrong letters in a heard name can open the site of a stranger.
+pub fn looks_like(address: &str) -> Option<&'static str> {
+    let (host, _) = parts(address);
+    let host = host.split(':').next().unwrap_or_default();
+    let domain = domain_of(host.trim_end_matches('.'));
+    let known = || {
+        let all = SEARCH_SITES.iter().chain(PUBLIC_SITES);
+        all.chain(&["wikipedia.org"]).map(|site| domain_of(site))
+    };
+    if TWINS.contains(&domain) || known().any(|site| site == domain) {
+        return None;
+    }
+    let (name, ending) = domain.split_once('.')?;
+    known().find(|site| {
+        site.split_once('.').is_some_and(|(other, end)| {
+            end == ending && other.len() >= 5 && (1..=2).contains(&distance(other, name))
+        })
+    })
+}
+
 /// The address bar of a browser, by the name that Windows gives it.
 pub fn is_address_bar(name: &str) -> bool {
     let name = name.to_lowercase();
@@ -194,21 +258,14 @@ pub fn is_search_phrase(text: &str) -> bool {
 /// Why opening this web address needs a yes. An address can carry data to a
 /// server: in its path, its query, or the name of the computer. Text on a page
 /// can tell the model to do that. `task` is what the user asked.
-pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
+pub fn address_reason(address: &str, task: &str) -> Option<Cow<'static, str>> {
     const ENDINGS: &[&str] = &[
         "com", "org", "net", "in", "io", "ai", "so", "co", "dev", "app", "gov", "edu",
     ];
-    let plain = address.trim().to_lowercase();
-    // Only a real scheme is cut off: "evil.example/?u=://google.com" has none.
-    let is_scheme = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
-    let plain = match plain.split_once("://") {
-        Some((scheme, rest)) if is_scheme(scheme) => rest,
-        _ => plain.as_str(),
-    };
-    let end = plain.find(['/', '?', '#', '\\']).unwrap_or(plain.len());
-    let (host, rest) = plain.split_at(end);
+    let (host, rest) = parts(address);
+    let (host, rest) = (host.as_str(), rest.as_str());
     if host.contains('@') {
-        return Some("this address hides where it goes");
+        return Some("this address hides where it goes".into());
     }
     let host = host
         .split(':')
@@ -231,12 +288,15 @@ pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
         "/resolve/",
     ];
     if is_public && ACCOUNT.iter().any(|w| rest.contains(w)) {
-        return Some("this address opens an account page or a file");
+        return Some("this address opens an account page or a file".into());
     }
     if is_search_site {
         let leaves =
             rest.starts_with("/url") || rest.starts_with("/redirect") || rest.contains("http");
-        return leaves.then_some("this address sends you to another site");
+        return leaves.then_some("this address sends you to another site".into());
+    }
+    if let Some(site) = looks_like(host) {
+        return Some(format!("it looks like {site}, but it is a different site").into());
     }
     let task = task.to_lowercase();
     let short = host.strip_prefix("www.").unwrap_or(host);
@@ -253,7 +313,7 @@ pub fn address_reason(address: &str, task: &str) -> Option<&'static str> {
     let is_bare = rest.is_empty() || rest == "/";
     let said_rest = said_host && task.contains(rest.trim_end_matches('/'));
     let is_asked_for = (is_bare && (said_name || said_host)) || said_rest;
-    (!is_asked_for).then_some("you did not say this address, and it can carry data")
+    (!is_asked_for).then_some("you did not say this address, and it can carry data".into())
 }
 
 /// Why text in this field needs a yes from the user.
@@ -262,6 +322,57 @@ pub fn write_reason(name: &str) -> Option<&'static str> {
         return None;
     }
     always_asks(name)
+}
+
+/// Names of controls that a person works to pass a check for robots.
+const CHECKS: &[&str] = &[
+    "i'm not a robot",
+    "i am not a robot",
+    "i'm human",
+    "i am human",
+    "verify you are human",
+    "verify you're human",
+    "verify that you are human",
+    "verify i am human",
+    "press & hold",
+];
+/// Titles of pages that are only a check.
+const CHECK_PAGES: &[&str] = &[
+    "just a moment",
+    "attention required! | cloudflare",
+    "verify you are human",
+    "are you a robot",
+    "robot check",
+    "human verification",
+];
+
+/// Does the window ask for proof that a person is there? Only a control that a
+/// person works, or the title of the page, counts: an article that writes about
+/// such a check is no check.
+pub fn is_human_check<'a>(
+    title: &str,
+    mut controls: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+) -> bool {
+    let plain = |text: &str| {
+        let text = text.to_lowercase().replace('\u{2019}', "'");
+        let end = |c: char| c.is_whitespace() || ".\u{2026}?!".contains(c);
+        text.trim_matches(end).to_string()
+    };
+    // "Just a moment... - Google Chrome", or "... and 2 more pages - ..." in Edge.
+    let mut page = title.split(" - ").next().unwrap_or_default();
+    if let Some(at) = page.rfind(" and ") {
+        if page[at..].contains(" more page") {
+            page = &page[..at];
+        }
+    }
+    CHECK_PAGES.contains(&plain(page).as_str())
+        || controls.any(|(role, name, value)| {
+            let name = plain(name);
+            // A box with a tick is a check that the person did already.
+            ["CheckBox", "Button", "RadioButton"].contains(&role)
+                && value != Some("on")
+                && (CHECKS.contains(&name.as_str()) || name.starts_with("hcaptcha checkbox"))
+        })
 }
 
 /// Does Enter send something in this window? True when a button there sends.
@@ -420,6 +531,47 @@ mod tests {
         }
     }
 
+    /// The heard words are the words of the user, also when they are wrong.
+    #[test]
+    fn a_name_close_to_a_known_site_asks_and_names_it() {
+        for (address, site) in [
+            ("arcsiv.org", "arxiv.org"),
+            ("https://export.arxlv.org/abs/1", "arxiv.org"),
+            ("www.amazom.com", "amazon.com"),
+            ("amazom.co.uk", "amazon.co.uk"),
+            ("githup.com", "github.com"),
+            ("gogle.com", "google.com"),
+            ("youtub.com", "youtube.com"),
+            ("wikipeda.org", "wikipedia.org"),
+        ] {
+            let why = address_reason(address, &format!("open {address}"));
+            assert!(why.is_some_and(|w| w.contains(site)), "{address}");
+        }
+        for address in [
+            "arxiv.org",
+            "export.arxiv.org",
+            "www.google.com",
+            "mail.google.com",
+            "en.wikipedia.org",
+            "amazon.in",
+            "news.ycombinator.com",
+            "docs.python.org",
+            "gitlab.com",
+            "netflix.com",
+            "weather.com",
+            "example.com",
+            "ping.com",
+            "pypy.org",
+            "arxiv.net",
+        ] {
+            assert_eq!(
+                address_reason(address, &format!("open {address}")),
+                None,
+                "{address}"
+            );
+        }
+    }
+
     #[test]
     fn an_address_bar_takes_only_search_words_unasked() {
         for name in [
@@ -448,6 +600,69 @@ mod tests {
                 address_reason(address, "summarize this page").is_some(),
                 "{address}"
             );
+        }
+    }
+
+    #[test]
+    fn a_check_for_robots_is_seen_in_a_control_or_a_title() {
+        for (title, role, name) in [
+            ("Sign up", "CheckBox", "I'm not a robot"),
+            ("Sign up", "CheckBox", "I\u{2019}m not a robot"),
+            ("Shop", "CheckBox", "Verify you are human"),
+            ("Shop", "Button", "Press & Hold"),
+            (
+                "Form",
+                "CheckBox",
+                "hCaptcha checkbox with text 'I am human'. Select to start the challenge",
+            ),
+            ("Just a moment... - Google Chrome", "Button", "Back"),
+            (
+                "Just a moment... and 2 more pages - Personal - Microsoft\u{200b} Edge",
+                "Button",
+                "Back",
+            ),
+            ("Robot Check", "Button", "Back"),
+            (
+                "Attention Required! | Cloudflare - Mozilla Firefox",
+                "Button",
+                "Back",
+            ),
+        ] {
+            let found = is_human_check(title, [(role, name, None)].into_iter());
+            assert!(found, "{title} {role} {name}");
+        }
+        for (title, role, name, value) in [
+            (
+                "CAPTCHA - Wikipedia - Google Chrome",
+                "Text",
+                "I'm not a robot",
+                None,
+            ),
+            (
+                "News - Google Chrome",
+                "Hyperlink",
+                "I am not a robot",
+                None,
+            ),
+            (
+                "Just a moment of your time - Outlook",
+                "Button",
+                "Send",
+                None,
+            ),
+            (
+                "Are you a robot? How sites know - Google Chrome",
+                "Button",
+                "Back",
+                None,
+            ),
+            ("Jobs", "CheckBox", "I am human resources staff", None),
+            ("Chat", "Button", "Press and hold to record", None),
+            // The person did the check already.
+            ("Sign up", "CheckBox", "I'm not a robot", Some("on")),
+        ] {
+            let found = is_human_check(title, [(role, name, value)].into_iter());
+            assert!(!found, "{title} {role} {name}");
         }
     }
 

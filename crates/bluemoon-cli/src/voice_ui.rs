@@ -33,18 +33,6 @@ pub enum Kind {
     Right,
 }
 
-/// True for a description, such as "the cheapest flight" or "first video".
-/// Buttons have short names.
-pub fn is_described(target: &str) -> bool {
-    const HINTS: &[&str] = &[
-        "first", "second", "third", "last", "next", "best", "most", "cheapest", "newest", "latest",
-        "oldest", "biggest", "smallest", "longest", "shortest", "highest", "lowest", "that",
-        "with", "about", "from",
-    ];
-    let words = key(target);
-    words.split(' ').count() >= 4 || words.split(' ').any(|w| HINTS.contains(&w))
-}
-
 /// Read one spoken command. A bare "click" stays the click at the pointer.
 pub fn parse(spoken: &str) -> Option<UiCommand> {
     let words = key(spoken);
@@ -164,6 +152,11 @@ pub fn find_control<'a>(target: &str, elements: &'a [UiaElement]) -> Option<&'a 
                     .find_map(|name| best_match(name, elements))
             })
     })
+}
+
+/// Is this a number of the list on the screen, not the name of a control?
+pub fn is_number(target: &str) -> bool {
+    number(target).is_some()
 }
 
 /// A spoken number, as digits or as a word up to twenty.
@@ -431,13 +424,6 @@ mod win {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_description_is_not_a_name() {
-        assert!(is_described("cheapest flight that has no stops"));
-        assert!(is_described("first video"));
-        assert!(!is_described("save draft"));
-        assert!(!is_described("send"));
-    }
     use bluemoon_core::types::Rect;
 
     fn control(id: u32, name: &str) -> UiaElement {
@@ -479,6 +465,12 @@ mod tests {
                 started.elapsed().as_millis()
             );
         }
+    }
+
+    #[test]
+    fn a_number_is_not_a_name() {
+        assert!(is_number("40") && is_number("two"));
+        assert!(!is_number("comments") && !is_number("423 comments"));
     }
 
     #[test]

@@ -15,7 +15,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import urllib.request
 from pathlib import Path
 
 from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
@@ -75,26 +77,19 @@ TASKS = [
      [r'wikipedia\.org/.*title=Moon', r'action=history', r'limit=500']),
 ]
 
-ADDRESS = r'''
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();}'
-$a=[System.Windows.Automation.AutomationElement]
-$root=$a::FromHandle([W]::GetForegroundWindow())
-# The first match only: a search of every box on a large page can take over 30 s.
-$bar=New-Object System.Windows.Automation.PropertyCondition($a::NameProperty,'Address and search bar')
-$e=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$bar)
-if($e){$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
-'''
+PORT = 9333
 
 
 def address():
-    """The address of the browser in front. Empty if the front window is not a browser."""
+    """The address of the newest tab of the test browser, from Chrome itself.
+
+    A check through UI Automation loads the PC and reads the same data as Blue Moon."""
     try:
-        out = subprocess.run(['powershell', '-NoProfile', '-Command', ADDRESS], capture_output=True, text=True,
-                             stdin=subprocess.DEVNULL, check=False, timeout=30)
-    except subprocess.TimeoutExpired:
-        return ''  # A busy PC: look again on the next turn.
-    return out.stdout.strip()
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/json', timeout=3) as reply:
+            tabs = [t for t in json.load(reply) if t.get('type') == 'page']
+    except (OSError, ValueError):
+        return ''
+    return tabs[0]['url'].split('://', 1)[-1].removeprefix('www.') if tabs else ''
 
 
 def windows(pid):
@@ -117,10 +112,14 @@ def front(pid, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
         for h in windows(pid):
-            u.keybd_event(0x12, 0, 0, 0)  # A tap of Alt lets this program move a window to the front.
-            u.keybd_event(0x12, 0, 2, 0)
+            k = ctypes.windll.kernel32
+            holder = u.GetWindowThreadProcessId(ctypes.c_void_p(u.GetForegroundWindow()), None)
+            me = k.GetCurrentThreadId()
+            u.AttachThreadInput(me, holder, True)
             u.ShowWindow(ctypes.c_void_p(h), 3)
+            u.BringWindowToTop(ctypes.c_void_p(h))
             u.SetForegroundWindow(ctypes.c_void_p(h))
+            u.AttachThreadInput(me, holder, False)
             time.sleep(2)
             if u.GetForegroundWindow() == h:
                 return True
@@ -165,37 +164,60 @@ def attempt(name, start, say, patterns, voice, agent):
     log = wav.with_suffix('.log')
     line = command(agent, wav, say, voice)
     # An address that Blue Moon opens must land in the test profile, not in the profile of the person.
-    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8',
+    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
                BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
     close_leftovers()
-    browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
-                                '--no-default-browser-check', '--start-maximized', start])
+    open_browser = [CHROME, f'--user-data-dir={PROFILE}', f'--remote-debugging-port={PORT}', '--no-first-run', '--hide-crash-restore-bubble',
+                                '--no-default-browser-check', '--start-maximized', start]
+    browser = subprocess.Popen(open_browser)
     try:
         if not front(browser.pid):
-            return dict(row, result='not run', why='the browser did not come to the front')
+            # One more start: a window that stays behind would lose the task.
+            close_leftovers()
+            browser = subprocess.Popen(open_browser)
+            if not front(browser.pid):
+                return dict(row, result='not run', why='the browser did not come to the front')
         began, seen, took = time.time(), '', None
         with log.open('w', encoding='utf-8', errors='replace') as out:
-            flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT)
+            flow = subprocess.Popen(line, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
+            # When the agent had the words: the end of speech, or the task line of Freefall.
+            # Both programs are timed from there, so the start and the speaking do not count.
+            heard = []
+
+            def pump():
+                for row_of_log in flow.stdout:
+                    out.write(row_of_log)
+                    out.flush()
+                    spoke = re.match(r'\s*(\d+) ms after the last word', row_of_log)
+                    if not heard and (spoke or '] task:' in row_of_log):
+                        heard.append(time.time() - began - (int(spoke[1]) / 1000 if spoke else 0))
+
+            reader = threading.Thread(target=pump, daemon=True)
+            reader.start()
             while time.time() - began < LIMIT and flow.poll() is None:
-                time.sleep(3)
+                time.sleep(1)
                 seen = address()
                 if seen and all(re.search(p, seen) for p in patterns):
                     took = round(time.time() - began)
                     break
                 said = log.read_text(encoding='utf-8', errors='replace')
-                if 'gives up:' in said or 'stopped:' in said:
+                if 'stopped:' in said:  # "gives up:" can hand the task to the picture agent
                     break
             if flow.poll() is None:
-                flow.kill()
+                # With its children: freefall.exe only starts Python, which would act on.
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(flow.pid)], capture_output=True, check=False)
             if not took:  # An agent that ended on its own can leave the page still loading.
                 time.sleep(3)
                 seen = address()
                 if seen and all(re.search(p, seen) for p in patterns):
                     took = round(time.time() - began)
+            reader.join(timeout=10)
         if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
             return dict(row, result='not run', why='the person used the PC')
-        return dict(row, result='pass' if took else 'fail', seconds=took, address=seen, log=log.name)
+        after = round(took - heard[0], 1) if took and heard else None
+        return dict(row, result='pass' if took else 'fail', seconds=took, after_words=after, address=seen,
+                    log=log.name)
     finally:
         for h in windows(browser.pid):
             ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), 0x0010, 0, 0)
@@ -223,7 +245,8 @@ def main(wanted):
         row = attempt(name, start, say, patterns, VOICES[index % 2], agent)
         rows.append(row)
         out.write_text(json.dumps(rows, indent=1), encoding='utf-8')
-        print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s  {row.get('address', row.get('why', ''))}", flush=True)
+        print(f"{row['result']:8} {name} {row.get('seconds') or '-'} s, after the words {row.get('after_words') or '-'} s  "
+              f"{row.get('address', row.get('why', ''))}", flush=True)
         if row.get('why') == 'the person used the PC':
             break
     ran = [r for r in rows if r['result'] != 'not run']

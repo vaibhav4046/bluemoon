@@ -115,7 +115,7 @@ fn to_address(field: &str, text: &str, task: Option<&str>) -> Option<String> {
     if !is_address_bar(field) || is_search_phrase(text) {
         return None;
     }
-    address_reason(text, task.unwrap_or("")).map(|why| say(text, why))
+    address_reason(text, task.unwrap_or("")).map(|why| say(text, &why))
 }
 
 fn judge(

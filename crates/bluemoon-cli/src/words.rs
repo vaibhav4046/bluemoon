@@ -1,5 +1,7 @@
 //! How all voice rules compare words.
 
+pub use bluemoon_safety::target::distance;
+
 /// Lowercase letters and digits only, with one space between two words. The
 /// recognizer adds commas and capitals, and writes "where's" or "wheres".
 pub fn key(text: &str) -> String {
@@ -9,22 +11,6 @@ pub fn key(text: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// How many letters are different. Speech gives "antigravty" or "obsidien".
-pub fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut before = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let cost = before + usize::from(x != *y);
-            before = row[j + 1];
-            row[j + 1] = cost.min(before + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
 }
 
 /// One style for each message that the user sees: no internal prefix, a capital

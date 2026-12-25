@@ -9,4 +9,6 @@ pub mod engine;
 #[cfg(windows)]
 pub use engine::{UiaEngine, UiaError};
 
-pub use tree::{plan_act, prune, snap_to_element, ActPlan, RawElement, UiaAction, UiaElement};
+pub use tree::{
+    plan_act, prune, snap_to_element, ActPlan, RawElement, UiaAction, UiaElement, Wanted,
+};

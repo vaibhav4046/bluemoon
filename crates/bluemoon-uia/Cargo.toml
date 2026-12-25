@@ -29,3 +29,8 @@ windows = { workspace = true, features = [
   "Win32_System_LibraryLoader",
   "Win32_Graphics_Dwm",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["implement"] }
+# The "implement" macro writes this name.
+windows-core = "0.58"

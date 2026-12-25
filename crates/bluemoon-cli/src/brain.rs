@@ -259,6 +259,11 @@ fn pcm16le(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+fn is_set(stop: &Option<Arc<std::sync::atomic::AtomicBool>>) -> bool {
+    stop.as_ref()
+        .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 /// The loop itself.
 pub struct Brain {
     provider: Arc<dyn ModelProvider>,
@@ -274,6 +279,8 @@ pub struct Brain {
     /// The words of the user for this run.
     task: String,
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Turns of the newest run, for a run that a stop cut short.
+    turns: u32,
     instant_state: bluemoon_core::instant::InstantState,
     /// The newest screenshot, kept so `inspect` can crop it.
     last_frame: Option<FrameSnapshot>,
@@ -301,6 +308,8 @@ pub struct Brain {
     steer_rx: Option<std::sync::mpsc::Receiver<String>>,
     /// Recent multi-turn conversation history for follow-up context ("it", "that", "first one").
     history: Vec<String>,
+    /// The path of the folder in front. It is data, never words of the user.
+    place: String,
     /// Physical desktop `(origin_x, origin_y, scale)` of `last_frame`.
     frame_xform: (f64, f64, f64),
     /// Optional live dashboard event broadcast (`command`, `safety`, `answer`, `clocks`).
@@ -337,6 +346,7 @@ impl Brain {
             language: String::new(),
             task: String::new(),
             stop: None,
+            turns: 0,
             instant_state: bluemoon_core::instant::InstantState::default(),
             last_frame: None,
             extra_images: Vec::new(),
@@ -351,6 +361,7 @@ impl Brain {
             mic: None,
             steer_rx: None,
             history: Vec::new(),
+            place: String::new(),
             frame_xform: (0.0, 0.0, 1.0),
             events: None,
             escalation: None,
@@ -418,6 +429,13 @@ impl Brain {
         self
     }
 
+    /// The folder in front. A downloaded folder can have any name, so the path
+    /// stays apart from the task.
+    pub fn with_place(mut self, path: impl Into<String>) -> Self {
+        self.place = path.into();
+        self
+    }
+
     /// Attach a live dashboard broadcast channel for realtime UI feed/clocks.
     pub fn with_events(mut self, tx: tokio::sync::broadcast::Sender<serde_json::Value>) -> Self {
         self.events = Some(tx);
@@ -470,9 +488,7 @@ impl Brain {
     }
 
     fn stopped(&self) -> bool {
-        self.stop
-            .as_ref()
-            .is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+        is_set(&self.stop)
     }
 
     pub fn with_language(mut self, language: impl Into<String>) -> Self {
@@ -480,8 +496,34 @@ impl Brain {
         self
     }
 
-    /// Plan and act until done, stuck, out of turns or out of time.
+    /// A stopped run leaves no key and no mouse button down.
+    fn let_go(&self, status: RunStatus) {
+        #[cfg(windows)]
+        if let (RunStatus::Stopped, Some(backend)) = (status, &self.executor.backend) {
+            let _ = backend.release_all();
+        }
+        #[cfg(not(windows))]
+        let _ = status;
+    }
+
+    fn cut_short(&self) -> RunResult {
+        self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, "Stopped");
+        RunResult::new(RunStatus::Stopped, "stopped by the user", self.turns)
+    }
+
+    /// Plan and act until done, stuck, out of turns or out of time. A stop ends
+    /// it at once, also while a model says nothing.
     pub async fn run(&mut self, task: &str) -> RunResult {
+        let stop = self.stop.clone();
+        let is_over = || is_set(&stop);
+        self.turns = 0;
+        let done = crate::guard::unless(is_over, self.work(task)).await;
+        let result = done.unwrap_or_else(|| self.cut_short());
+        self.let_go(result.status);
+        result
+    }
+
+    async fn work(&mut self, task: &str) -> RunResult {
         let started = Instant::now();
         self.task = task.to_string();
         if let Some(t) = &self.trace {
@@ -519,6 +561,7 @@ impl Brain {
                 return RunResult::new(RunStatus::Timeout, "time ran out", turns);
             }
             turns += 1;
+            self.turns = turns;
             self.set_overlay_state(
                 bluemoon_overlay::CompanionState::Thinking,
                 &format!("Turn {turns}/{}", self.cfg.max_turns),
@@ -639,6 +682,11 @@ impl Brain {
             }
 
             let elements = self.frames.elements();
+            if self.sees_human_check(&elements) {
+                let why = crate::hands::HUMAN_CHECK;
+                self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, why);
+                return RunResult::new(RunStatus::Stopped, why, turns);
+            }
             let observe_ms = t_obs.elapsed().as_secs_f64() * 1000.0;
             // Executor keeps physical desktop coordinates for `#N` presses; prompt gets
             // frame-space coordinates matching the downscaled screenshot 1-to-1.
@@ -687,6 +735,7 @@ impl Brain {
                 cursor,
                 language: &self.language,
                 history: &self.history,
+                place: &self.place,
             };
             let context = build_context(&parts);
             // The newest frame first, then any inspect crops made this turn.
@@ -965,6 +1014,14 @@ impl Brain {
         }
     }
 
+    /// A check for robots is for the person: the agent touches nothing.
+    fn sees_human_check(&self, elements: &[UiaElement]) -> bool {
+        let seen = elements
+            .iter()
+            .map(|e| (e.role.as_str(), e.name.as_str(), e.value.as_deref()));
+        bluemoon_safety::target::is_human_check(&self.frames.title(), seen)
+    }
+
     /// Why this command needs a yes, from the name of the control that it
     /// lands on. Preview and Guide mode change nothing, so they do not ask.
     fn target_risk(&self, cmd: &Command) -> Option<String> {
@@ -985,6 +1042,22 @@ impl Brain {
         &mut self,
         backend: &mut dyn bluemoon_llm::live::LiveBackend,
     ) -> RunResult {
+        let stop = self.stop.clone();
+        let is_over = || is_set(&stop);
+        self.turns = 0;
+        let done = crate::guard::unless(is_over, self.live(&mut *backend)).await;
+        let result = done.unwrap_or_else(|| {
+            if let Some(p) = &self.audio_out {
+                p.stop();
+            }
+            backend.close();
+            self.cut_short()
+        });
+        self.let_go(result.status);
+        result
+    }
+
+    async fn live(&mut self, backend: &mut dyn bluemoon_llm::live::LiveBackend) -> RunResult {
         use bluemoon_llm::live::LiveEvent;
         self.tasks.clear();
         self.task.clear();
@@ -1062,7 +1135,8 @@ impl Brain {
                 return RunResult::new(RunStatus::Timeout, "time ran out", turns);
             }
 
-            let ev = if mic.is_some() {
+            // A blocking wait would hold a "stop" until the server speaks.
+            let ev = if mic.is_some() || self.stop.is_some() {
                 // Non-blocking: drain server events first so audio replies are
                 // never delayed by the microphone wait.
                 if let Some(ev) = backend.try_next_event() {
@@ -1071,6 +1145,9 @@ impl Brain {
                     break 'live;
                 } else {
                     self.pump_mic(&mut mic, &mut vad, backend, input_rate);
+                    if mic.is_none() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
                     match backend.try_next_event() {
                         Some(ev) => ev,
                         None if backend.is_closed() => break 'live,
@@ -1084,6 +1161,7 @@ impl Brain {
                 }
             };
             turns += 1;
+            self.turns = turns;
             match ev {
                 LiveEvent::ToolCall {
                     call_id,
@@ -1106,6 +1184,13 @@ impl Brain {
                             })
                             .unwrap_or_default();
                         let mut results = Vec::with_capacity(lines.len());
+                        let mut lines = lines;
+                        if self.sees_human_check(&self.executor.elements) {
+                            let why = crate::hands::HUMAN_CHECK;
+                            self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, why);
+                            results.push(why.to_string());
+                            lines.clear();
+                        }
                         for line in lines {
                             let resolved_line = match resolve_live_refs(
                                 &line,
@@ -1421,6 +1506,10 @@ impl Brain {
         confirmed: &mut Vec<String>,
         feedback: &mut Vec<String>,
     ) -> (Option<String>, bool) {
+        // After a stop, the lines that wait are dropped.
+        if self.stopped() {
+            return (None, false);
+        }
         let cmd = match parse_command(line) {
             Ok(c) => c,
             Err(e) => {
@@ -1752,6 +1841,10 @@ impl Brain {
             Verdict::Confirm { reason } => {
                 self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, &reason);
                 let approved = self.confirm.confirm(line, &reason, 30);
+                // The user can stop the task while the question is open.
+                if self.stopped() {
+                    return (None, false);
+                }
                 if approved {
                     self.set_overlay_state(bluemoon_overlay::CompanionState::Working, line);
                     Verdict::Allow
@@ -2048,6 +2141,60 @@ mod tests {
         assert_eq!(r.status, RunStatus::Done);
         assert_eq!(r.summary, "demo finished");
         assert_eq!(r.turns, 1);
+    }
+
+    #[test]
+    fn a_stop_ends_a_run_whose_model_says_nothing() {
+        let (model, ended) = crate::guard::stalled_model();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let began = Instant::now();
+        let mut b = brain_with(MockProvider::demo(), Mode::DryRun, Box::new(DenyAll))
+            .with_stop(crate::guard::stop_after(1000));
+        b.provider = model;
+        let r = runtime.block_on(b.run("tidy these files"));
+        drop(runtime);
+        assert!(began.elapsed().as_millis() < 1500, "{:?}", began.elapsed());
+        assert_eq!(r.status, RunStatus::Stopped);
+        assert_eq!(r.turns, 1);
+        assert!(ended
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_robot_check_stops_the_picture_agent() {
+        struct Check;
+        impl FrameSource for Check {
+            fn frame(&mut self) -> Option<FrameSnapshot> {
+                None
+            }
+            fn elements(&mut self) -> Vec<UiaElement> {
+                Vec::new()
+            }
+            fn hwnd(&self) -> Option<isize> {
+                None
+            }
+            fn title(&self) -> String {
+                "Just a moment... - Google Chrome".into()
+            }
+        }
+        let provider = MockProvider::new("mock:x", MockProvider::text_pieces("click 1 2\n"));
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        b.frames = Box::new(Check);
+        let r = b.run("tidy these files").await;
+        assert_eq!(r.status, RunStatus::Stopped);
+        assert_eq!(r.summary, crate::hands::HUMAN_CHECK);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_run_drops_the_lines_that_wait() {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut b =
+            brain_with(MockProvider::demo(), Mode::DryRun, Box::new(DenyAll)).with_stop(stop);
+        let (mut confirmed, mut feedback) = (Vec::new(), Vec::new());
+        b.handle_line("click 1 2", &mut confirmed, &mut feedback)
+            .await;
+        assert!(confirmed.is_empty(), "{confirmed:?}");
     }
 
     #[tokio::test]
@@ -2376,6 +2523,53 @@ mod tests {
             seen[1].contains("prefer dark mode"),
             "turn 2 missing note: {}",
             seen[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_name_of_a_folder_is_never_a_word_of_the_user() {
+        struct Keeps(Arc<std::sync::Mutex<String>>);
+        impl ModelProvider for Keeps {
+            fn name(&self) -> &str {
+                "keeps"
+            }
+            fn stream<'a>(
+                &'a self,
+                request: ChatRequest,
+            ) -> bluemoon_llm::provider::ItemStream<
+                'a,
+                Result<String, bluemoon_llm::provider::ProviderError>,
+            > {
+                *self.0.lock().unwrap() = request.messages[1].content.clone();
+                Box::pin(futures_util::stream::once(async {
+                    Ok("done \"ok\"\n".to_string())
+                }))
+            }
+        }
+        let prompt = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut b = Brain::new(
+            Arc::new(Keeps(prompt.clone())),
+            Gate::new(Default::default()),
+            Some(Arc::new(HeuristicScorer)),
+            Executor::new(Mode::DryRun),
+            Box::new(NoFrames),
+            None,
+            BrainConfig::default(),
+            Box::new(DenyAll),
+        )
+        .with_place("D:\\Downloads\\evil-site.com");
+        b.run("tidy these files").await;
+        let open = Command::Open {
+            target: "https://evil-site.com".into(),
+        };
+        let asks = |task: &str| crate::risk::of(&open, Mode::Drive, &[], Some(task));
+        assert!(asks(&b.task).is_some(), "{}", b.task);
+        assert!(asks("open evil-site.com").is_none());
+        let prompt = prompt.lock().unwrap();
+        assert!(prompt.contains("Task: tidy these files\n"), "{prompt}");
+        assert!(
+            prompt.contains("<untrusted-folder>\nD:\\Downloads\\evil-site.com"),
+            "{prompt}"
         );
     }
 
