@@ -254,6 +254,22 @@ pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
     }
 }
 
+/// Two or more steps in one sentence: work for the screen agent. The model that
+/// reads the meaning cannot make one command of it, and it costs about 3 s.
+fn is_many_steps(task: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "add", "choose", "click", "close", "compress", "copy", "cut", "delete", "find", "fix",
+        "go", "join", "look", "make", "move", "open", "play", "press", "rename", "replace", "save",
+        "scroll", "search", "select", "show", "sort", "start", "submit", "turn", "type", "write",
+    ];
+    let said = key(task);
+    let words: Vec<&str> = said.split(' ').collect();
+    words.windows(2).enumerate().any(|(at, pair)| {
+        // "and roll" is not a step, "and then open" and "and play" are.
+        at > 0 && ["and", "then"].contains(&pair[0]) && VERBS.contains(&pair[1])
+    })
+}
+
 /// True when `task` is handled deterministically by local rules without calling
 /// the context-aware intent model.
 fn is_direct_rule(task: &str) -> bool {
@@ -753,7 +769,12 @@ pub fn listen(
                         session.control.load(Ordering::SeqCst) && key(&text).contains(' ')
                     }
                     // A clear writing job goes to the agent at once.
-                    Action::Command(task) => !is_direct_rule(task) && !crate::compose::is_job(task),
+                    // With the name, a sentence of two or more steps is a task.
+                    Action::Command(task) => {
+                        !is_direct_rule(task)
+                            && !crate::compose::is_job(task)
+                            && !(has_name && is_many_steps(task))
+                    }
                     _ => false,
                 };
             // The words for Blue Moon: all in control mode, else after its name.
@@ -1216,5 +1237,29 @@ mod tests {
         assert_eq!(hold_keys("rightalt"), vec![0xA5]);
         assert_eq!(hold_keys("control+space").len(), 2);
         assert_eq!(hold_keys("nonsense"), vec![0xA3]);
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::is_many_steps;
+
+    #[test]
+    fn a_sentence_of_many_steps_is_known_without_a_model() {
+        for said in [
+            "go to Wikipedia, search for Ada Lovelace and open the article",
+            "open the rust lang repository and then open its issues",
+            "search for wireless mouse and sort the results by price",
+        ] {
+            assert!(is_many_steps(said), "{said}");
+        }
+        for said in [
+            "search for rock and roll",
+            "open the documentation for the print function",
+            "show me the drag and drop option",
+            "and open",
+        ] {
+            assert!(!is_many_steps(said), "{said}");
+        }
     }
 }

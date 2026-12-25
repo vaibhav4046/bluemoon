@@ -1123,31 +1123,45 @@ fn is_repeat(
 }
 
 async fn ask(models: &[Arc<dyn ModelProvider>], prompt: &str) -> Option<String> {
-    // A second try: a weak or slow model often answers well the next time.
-    for model in models.iter().flat_map(|m| [m, m]) {
-        let messages = vec![
-            Message {
-                role: Role::System,
-                content: INSTRUCTIONS.into(),
-            },
-            Message {
-                role: Role::User,
-                content: prompt.into(),
-            },
-        ];
-        let reply = crate::intent::complete(model.as_ref(), messages, MAX_TOKENS);
-        match tokio::time::timeout(ANSWER_LIMIT, reply).await {
-            Ok(Some(text)) if text.lines().any(|l| parse_line(l).is_some()) => return Some(text),
-            Ok(Some(text)) => {
-                let start: String = text.chars().take(160).collect();
-                eprintln!("        no command in the answer: {start:?}");
+    // Added after an answer with no command: a weak model then answers well.
+    const REMINDER: &str = "\n\nYour last answer had no command. Answer with command lines only.";
+    for model in models {
+        // A failed or slow answer costs time, so it gets two tries. An answer
+        // with no command comes fast, so it gets three.
+        let (mut slow, mut note) = (0, "");
+        for _ in 0..3 {
+            let messages = vec![
+                Message {
+                    role: Role::System,
+                    content: INSTRUCTIONS.into(),
+                },
+                Message {
+                    role: Role::User,
+                    content: format!("{prompt}{note}"),
+                },
+            ];
+            let reply = crate::intent::complete(model.as_ref(), messages, MAX_TOKENS);
+            match tokio::time::timeout(ANSWER_LIMIT, reply).await {
+                Ok(Some(text)) if text.lines().any(|l| parse_line(l).is_some()) => {
+                    return Some(text)
+                }
+                Ok(Some(text)) => {
+                    let start: String = text.chars().take(160).collect();
+                    eprintln!("        no command in the answer: {start:?}");
+                    note = REMINDER;
+                    continue;
+                }
+                Ok(None) => eprintln!("        the model failed"),
+                Err(_) => eprintln!(
+                    "        no answer in {} s from {}",
+                    ANSWER_LIMIT.as_secs(),
+                    model.name()
+                ),
             }
-            Ok(None) => eprintln!("        the model failed"),
-            Err(_) => eprintln!(
-                "        no answer in {} s from {}",
-                ANSWER_LIMIT.as_secs(),
-                model.name()
-            ),
+            slow += 1;
+            if slow == 2 {
+                break;
+            }
         }
     }
     None
@@ -2128,6 +2142,14 @@ mod tests {
         for bad in ["", "press the button", "I will now click", "key"] {
             assert_eq!(parse_line(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn two_answers_with_no_command_do_not_end_the_task() {
+        let mut form = Form::new();
+        let replies = ["", "\"Ada Lovelace\"", "done ok", "done ok", "done ok"];
+        let (outcome, _) = go(&mut form, &replies);
+        assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
     }
 
     #[test]
