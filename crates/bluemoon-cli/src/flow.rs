@@ -270,9 +270,37 @@ fn is_many_steps(task: &str) -> bool {
     })
 }
 
-/// A sentence this long is not one instant command.
+/// A sentence this long is not one instant command. Polite words do not count,
+/// and a sentence about the sound or a window can still be one command: there
+/// the model decides.
 fn is_long(task: &str) -> bool {
-    task.split_whitespace().count() >= 9
+    const INSTANT: &[&str] = &[
+        "volume",
+        "sound",
+        "loud",
+        "louder",
+        "quiet",
+        "quieter",
+        "mute",
+        "unmute",
+        "pause",
+        "music",
+        "song",
+        "track",
+        "window",
+        "windows",
+        "tab",
+        "tabs",
+        "scroll",
+        "zoom",
+        "screenshot",
+        "fullscreen",
+        "minimize",
+        "maximize",
+    ];
+    let said = key(&crate::edit::plain(task));
+    let words: Vec<&str> = said.split(' ').collect();
+    words.len() >= 9 && !words.iter().any(|w| INSTANT.contains(w))
 }
 
 /// True when `task` is handled deterministically by local rules without calling
@@ -1342,6 +1370,13 @@ mod long_tests {
         assert!(is_long(
             "look up the word serendipity in the Cambridge dictionary"
         ));
-        assert!(!is_long("turn the volume up a little"));
+        for command in [
+            "turn the volume up a little",
+            "could you please turn the volume up a little bit",
+            "can you please open the calculator for me right now",
+            "move this window over to the left side of my screen",
+        ] {
+            assert!(!is_long(command), "{command}");
+        }
     }
 }

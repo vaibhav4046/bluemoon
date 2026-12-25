@@ -30,7 +30,7 @@ const NEW_PICTURES: &[&str] = &["png", "jpg", "jpeg", "bmp", "tif", "tiff"];
 /// The model gets this only while a folder is in front.
 pub const HELP: &str = "This folder has its own commands. They are better than clicks, and code checks each one:\n\
 rename \"draft.txt\" to \"plan.txt\"\n\
-copy \"plan.txt\" to \"plan 2.txt\"\n\
+copy \"plan.txt\" to \"plan 2.txt\"      a folder that is there gets the copy inside\n\
 folder \"Old\"                          make a new folder\n\
 move \"a.pdf\" \"b.pdf\" to \"Old\"          it makes the folder when there is none. \"*.pdf\" means all PDF files\n\
 make \"all.zip\" from \"photos\"          a zip file, from one or more items\n\
@@ -365,7 +365,8 @@ fn fresh(folder: &Path, name: &str, old: Option<&str>) -> Result<PathBuf, String
     if !is_ending && !old_end.is_empty() {
         name = format!("{name}.{old_end}");
     }
-    if crate::hands::is_program(&name) && ending(&name) != old_end {
+    // A folder never runs, also when its name ends like a program.
+    if old.is_some() && crate::hands::is_program_file(&name) && ending(&name) != old_end {
         return Err("a file that becomes a program is not possible here".into());
     }
     let path = folder.join(&name);
@@ -477,7 +478,7 @@ fn move_all(folder: &Path, names: &[String], to: &str) -> Result<String, String>
         fs::create_dir(&home).map_err(|e| format!("the folder cannot be made: {e}"))?;
     }
     let paths: Vec<&Path> = items.iter().map(|(path, _)| path.as_path()).collect();
-    shell_work(&Work::Move(&paths, &home))?;
+    let worked = shell_work(&Work::Move(&paths, &home));
     let is_moved = |item: &&Path| home.join(name_of(item)).exists() && !item.exists();
     let (done, left): (Vec<&Path>, Vec<&Path>) = paths.into_iter().partition(is_moved);
     let list = |some: &[&Path]| {
@@ -485,7 +486,8 @@ fn move_all(folder: &Path, names: &[String], to: &str) -> Result<String, String>
         names.join(", ")
     };
     if !left.is_empty() {
-        return Err(format!("these did not move: {}", list(&left)));
+        let why = worked.err().map(|e| format!(". {e}")).unwrap_or_default();
+        return Err(format!("these did not move: {}{why}", list(&left)));
     }
     Ok(format!(
         "checked, {} moved into \"{}\": {}",
@@ -493,6 +495,68 @@ fn move_all(folder: &Path, names: &[String], to: &str) -> Result<String, String>
         name_of(&home),
         list(&done)
     ))
+}
+
+/// Files of `from` that are not in `to` with the same size.
+fn missing(from: &Path, to: &Path) -> usize {
+    let (Ok(old), Ok(new)) = (from.symlink_metadata(), to.symlink_metadata()) else {
+        return 1;
+    };
+    // A link can point back to its own folder, so nothing follows it.
+    if old.is_symlink() {
+        return 0;
+    }
+    if !old.is_dir() {
+        return usize::from(old.len() != new.len());
+    }
+    let Ok(list) = fs::read_dir(from) else {
+        return 1;
+    };
+    list.map(|item| item.map_or(1, |i| missing(&i.path(), &to.join(i.file_name()))))
+        .sum()
+}
+
+/// Copy one item into `home` with a name that is free there.
+fn copy(item: &Path, home: &Path, name: &str) -> Result<(), String> {
+    let worked = shell_work(&Work::Copy(item, home, name));
+    let to = home.join(name);
+    if to.symlink_metadata().is_err() {
+        return Err(worked.err().unwrap_or("Windows did not copy it".into()));
+    }
+    match (missing(item, &to), worked) {
+        (0, worked) => worked,
+        (n, _) => Err(format!(
+            "\"{name}\" is not complete: {n} of its files did not copy"
+        )),
+    }
+}
+
+/// The folder with exactly this name, for a copy that goes into it.
+fn folder_named(folder: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let name = plain_name(name)?;
+    if !folder.join(name).is_dir() {
+        return Ok(None);
+    }
+    let all = entries(folder)?;
+    let own = all
+        .iter()
+        .find(|(n, is_folder)| *is_folder && n.to_lowercase() == name.to_lowercase());
+    own.map(|(n, _)| Some(folder.join(n)))
+        .ok_or_else(|| format!("\"{name}\" is a hidden folder or a link to another place"))
+}
+
+fn copy_into(item: &Path, home: &Path) -> Result<String, String> {
+    let (name, place) = (name_of(item), name_of(home));
+    if item == home {
+        return Err("a folder cannot go into itself".into());
+    }
+    if home.join(&name).symlink_metadata().is_ok() {
+        return Err(format!(
+            "\"{name}\" is in that folder already, and nothing is replaced"
+        ));
+    }
+    copy(item, home, &name)?;
+    Ok(format!("checked, \"{name}\" is copied into \"{place}\""))
 }
 
 fn make(
@@ -506,6 +570,11 @@ fn make(
     let is_plain = *how == How::default();
     let first = &items[0];
     let old_name = name_of(&first.0);
+    if is_plain && items.len() == 1 {
+        if let Some(home) = folder_named(folder, new)? {
+            return copy_into(&first.0, &home);
+        }
+    }
     let old = (items.len() == 1 && !first.1).then_some(old_name.as_str());
     let to = fresh(folder, new, old)?;
     let name = name_of(&to);
@@ -519,10 +588,7 @@ fn make(
     let is_copy =
         is_plain && items.len() == 1 && (first.1 && end != "zip" || end == ending(&old_name));
     if is_copy {
-        shell_work(&Work::Copy(&first.0, &name))?;
-        if !to.exists() {
-            return Err("Windows did not copy it".into());
-        }
+        copy(&first.0, folder, &name)?;
         return Ok(format!("checked, \"{name}\" is a copy of \"{old_name}\""));
     }
     let paths: Vec<PathBuf> = items.iter().map(|(path, _)| path.clone()).collect();
@@ -607,7 +673,8 @@ fn read(
 /// What Explorer does, with its undo.
 enum Work<'a> {
     Rename(&'a Path, &'a str),
-    Copy(&'a Path, &'a str),
+    /// The item, the folder for the copy, and its name there.
+    Copy(&'a Path, &'a Path, &'a str),
     Move(&'a [&'a Path], &'a Path),
 }
 
@@ -623,7 +690,7 @@ mod none {
     const WHY: &str = "this is possible only on Windows";
     pub fn shell_work(work: &Work) -> Result<(), String> {
         match work {
-            Work::Rename(_, name) | Work::Copy(_, name) => Err(format!("{name}: {WHY}")),
+            Work::Rename(_, name) | Work::Copy(_, _, name) => Err(format!("{name}: {WHY}")),
             Work::Move(items, _) => Err(format!("{} items: {WHY}", items.len())),
         }
     }

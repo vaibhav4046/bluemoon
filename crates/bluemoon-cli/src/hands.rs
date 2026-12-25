@@ -20,6 +20,7 @@ mod drawn;
 mod reply;
 
 use crate::files::{self, FileAct};
+pub(crate) use chain::is_loading;
 use chain::{Left, Name};
 use drawn::{draws_itself, is_drawing_key};
 use reply::Part;
@@ -425,7 +426,7 @@ fn is_browser_title(title: &str) -> bool {
 }
 
 /// A tab with no page in it. It never gets controls, so nobody waits for them.
-fn is_blank_page(title: &str) -> bool {
+pub(crate) fn is_blank_page(title: &str) -> bool {
     const BLANK: &[&str] = &[
         "about:blank",
         "new tab",
@@ -792,18 +793,27 @@ type Seen = (String, String);
 
 /// A step that changes nothing is waited for this long.
 const REACT: Duration = Duration::from_millis(900);
+/// A page that never comes to rest is waited for this long.
+const SETTLE: Duration = Duration::from_millis(1500);
 
 /// True when the window can be taken as it is after a step: the page reacted
-/// (or had its time) and two looks agree. A slow read is its own wait.
+/// (or had its time) and two looks agree. A slow read needs no second look, but
+/// a read that began at once can miss a menu that opens later.
 fn is_settled(
-    now: &Seen,
+    now: Option<&Seen>,
     before: Option<&Seen>,
     stepped_from: Option<&Seen>,
     waited: Duration,
     read_took: Duration,
 ) -> bool {
-    read_took >= WORTH_KEEPING
-        || (before == Some(now) && (stepped_from != Some(now) || waited >= REACT))
+    if now.is_none() {
+        return waited >= SETTLE;
+    }
+    let has_reacted = stepped_from != now;
+    let is_late_look = waited.saturating_sub(read_took) >= REACT;
+    read_took >= WORTH_KEEPING && (has_reacted || is_late_look)
+        || before == now && (has_reacted || waited >= REACT)
+        || waited >= SETTLE && is_late_look
 }
 
 /// True when the task asks to change text that is there.
@@ -881,10 +891,43 @@ fn may_go(window: &mut dyn Window, address: &str, task: &str) -> Result<(), Stri
 /// A file that runs when it is opened.
 pub(crate) fn is_program(name: &str) -> bool {
     const ENDINGS: &[&str] = &[
-        ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".msi", ".reg", ".hta",
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".vbs",
+        ".vbe",
+        ".js",
+        ".jse",
+        ".ws",
+        ".wsf",
+        ".wsh",
+        ".hta",
+        ".lnk",
+        ".url",
+        ".scf",
+        ".pif",
+        ".scr",
+        ".cpl",
+        ".msc",
+        ".msi",
+        ".msp",
+        ".msix",
+        ".msixbundle",
+        ".appx",
+        ".appxbundle",
+        ".jar",
+        ".reg",
     ];
     let low = name.trim().to_lowercase();
     ENDINGS.iter().any(|end| low.ends_with(end))
+}
+
+/// A name that runs when File Explorer opens it. In other places ".com" is an
+/// address, and ".py" opens as text.
+pub(crate) fn is_program_file(name: &str) -> bool {
+    let low = name.trim().to_lowercase();
+    is_program(name) || [".com", ".py", ".pyw"].iter().any(|end| low.ends_with(end))
 }
 
 /// An application or a website by its name. Never a file or a script.
@@ -1142,7 +1185,12 @@ fn act(
                 why = Some("this can post what you wrote");
             }
             let opens = matches!(action, Act::Dbl(_));
-            if why.is_none() && opens && is_program(&control.name) {
+            let runs = if window.app() == "explorer.exe" {
+                is_program_file(&control.name)
+            } else {
+                is_program(&control.name)
+            };
+            if why.is_none() && opens && runs {
                 why = Some("this runs a program");
             }
             // Two clicks on "Send" can send two times.
@@ -2393,6 +2441,8 @@ mod real {
             self.opened_from = self.title();
             let is_address = crate::executor::resolve_open_target(name).starts_with("http");
             let mut executor = crate::executor::Executor::new(bluemoon_core::Mode::Drive);
+            // Each step here waits for the window that it needs.
+            executor.is_watched = true;
             let command = bluemoon_core::dsl::Command::Open {
                 target: name.into(),
             };
@@ -2434,7 +2484,7 @@ mod real {
             let began = Instant::now();
             let stepped_from = self.stepped_from.take();
             let mut before = None;
-            while began.elapsed() < Duration::from_millis(1500) {
+            loop {
                 std::thread::sleep(Duration::from_millis(60));
                 // Each look here must be a new one. The last is kept for the next turn.
                 self.last_read.drop_it();
@@ -2443,16 +2493,14 @@ mod real {
                     Ok(_) => self.newest.clone(),
                     Err(_) => None,
                 };
-                let settled = now.as_ref().is_some_and(|now| {
-                    is_settled(
-                        now,
-                        before.as_ref(),
-                        stepped_from.as_ref(),
-                        began.elapsed(),
-                        asked.elapsed(),
-                    )
-                });
-                if settled {
+                let took = asked.elapsed();
+                if is_settled(
+                    now.as_ref(),
+                    before.as_ref(),
+                    stepped_from.as_ref(),
+                    began.elapsed(),
+                    took,
+                ) {
                     return;
                 }
                 before = now;
@@ -3496,7 +3544,8 @@ mod review_tests {
             Duration::from_millis(40),
             Duration::from_secs(2),
         );
-        let settled = |now, before, waited, took| is_settled(now, before, Some(&old), waited, took);
+        let settled =
+            |now, before, waited, took| is_settled(Some(now), before, Some(&old), waited, took);
         assert!(
             !settled(&old, Some(&old), soon, quick),
             "the page has not reacted"
@@ -3504,7 +3553,22 @@ mod review_tests {
         assert!(settled(&old, Some(&old), late, quick), "it never will");
         assert!(settled(&new, Some(&new), soon, quick));
         assert!(!settled(&new, Some(&old), soon, quick), "still changing");
-        assert!(settled(&old, None, soon, slow));
+        let after = |ms: u64, took| Duration::from_millis(ms) + took;
+        assert!(
+            !settled(&old, None, after(60, slow), slow),
+            "a menu can open later than this read began"
+        );
+        assert!(settled(&old, None, after(950, slow), slow));
+        assert!(settled(&new, None, after(60, slow), slow));
+        // A window that never rests, or that cannot be read, has an end.
+        assert!(settled(
+            &old,
+            Some(&new),
+            Duration::from_millis(1500),
+            quick
+        ));
+        let unread = |waited| is_settled(None, None, Some(&old), waited, quick);
+        assert!(!unread(late) && unread(SETTLE));
     }
 
     #[test]
@@ -3691,6 +3755,12 @@ mod review_tests {
         }
         let _ = &mut window;
         assert!(is_program("Setup.EXE") && !is_program("notes.txt"));
+        for name in [
+            "a.scr", "a.pif", "a.cpl", "a.jar", "a.wsf", "a.vbe", "a.msc",
+        ] {
+            assert!(is_program(name), "{name}");
+        }
+        assert!(is_plain_name("example.com"), "an address, not a program");
         assert_eq!(new_lines(r"CORP\nancy"), r"CORP\nancy");
         assert!(asks_to_change("fix the spelling in this note"));
         assert!(!asks_to_change("add a line to the note"));

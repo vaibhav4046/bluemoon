@@ -5,6 +5,25 @@ use bluemoon_uia::UiaElement;
 
 use super::{is_browser_title, Window, CHATS};
 
+/// Programs where one letter is a tool. A list of the others can never be
+/// complete: a remote desktop or a virtual machine also only draws, and there
+/// the letters write a command.
+const PROGRAMS: &[&str] = &[
+    "3dsmax",
+    "aseprite",
+    "blender",
+    "freecad",
+    "gimp",
+    "illustrator",
+    "inkscape",
+    "krita",
+    "maya",
+    "mspaint",
+    "paintdotnet",
+    "photoshop",
+    "sketchup",
+];
+
 /// Parts that each window has. They say nothing about the content.
 const FRAME: &[&str] = &["Window", "Pane", "TitleBar", "MenuBar", "Custom", "Image"];
 const CAPTION: &[&str] = &["minimize", "maximize", "restore", "close", "system"];
@@ -28,9 +47,17 @@ fn is_short_key(chord: &str) -> bool {
     is_one || ["period", "minus", ".", "-"].contains(&chord.as_str())
 }
 
+/// "gimp-3.0.exe" is "gimp" with a version.
+fn is_drawing_program(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    let name = exe.strip_suffix(".exe").unwrap_or(&exe);
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || ".-_ ".contains(c));
+    PROGRAMS.contains(&name)
+}
+
 /// True when a single key is a command of a program that draws its content.
-/// In a browser, a mail or chat program, a shell or a question, one letter can
-/// delete, send or agree, so there it asks.
+/// In all other programs one letter can delete, send, agree or write a command,
+/// so there it asks.
 pub(super) fn is_drawing_key(chord: &str, window: &mut dyn Window) -> bool {
     const NO_CANVAS: &[&str] = &["mail", "thunderbird", "terminal", "console", "putty", "ssh"];
     if !is_short_key(chord) {
@@ -42,17 +69,12 @@ pub(super) fn is_drawing_key(chord: &str, window: &mut dyn Window) -> bool {
     if !["Window", "Pane", "Custom", "Image"].contains(&role.as_str()) {
         return false;
     }
-    let (title, app) = (window.title().to_lowercase(), window.app().to_lowercase());
-    let is_other = |text: &str| {
-        CHATS.iter().chain(NO_CANVAS).any(|w| text.contains(w))
-            || bluemoon_safety::rules::names_a_shell(text)
-            || bluemoon_safety::rules::is_shell(Some(text))
-    };
-    if app.is_empty()
-        || is_other(&title)
-        || is_other(&app)
+    let title = window.title().to_lowercase();
+    if !is_drawing_program(&window.app())
+        || CHATS.iter().chain(NO_CANVAS).any(|w| title.contains(w))
+        || bluemoon_safety::rules::names_a_shell(&title)
+        || bluemoon_safety::rules::is_shell(Some(&title))
         || is_browser_title(&title)
-        || crate::executor::is_browser(&app)
     {
         return false;
     }

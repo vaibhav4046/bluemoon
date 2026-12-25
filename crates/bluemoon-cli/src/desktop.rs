@@ -613,11 +613,12 @@ impl DesktopControl for LocalDesktop {
                 crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
             });
             // The picture agent sees no path, and "save it" means this folder.
+            // A download can choose its name, so it is never a part of the task.
             #[cfg(windows)]
             let place = bluemoon_core::winlist::foreground()
                 .filter(|w| !crate::consent::is_hidden(&w.exe, &cfg.capture.exclude_apps))
                 .and_then(|w| crate::files::folder_of(w.hwnd))
-                .map(|path| format!(" (the folder of the task: {})", path.display()))
+                .map(|path| path.display().to_string())
                 .unwrap_or_default();
             #[cfg(not(windows))]
             let place = "";
@@ -752,6 +753,7 @@ impl DesktopControl for LocalDesktop {
             .with_stop(stop)
             .with_steer(srx)
             .with_history(prior_history)
+            .with_place(place)
             .with_events(events.clone());
             if let Some(esc) = escalation {
                 brain = brain.with_escalation(esc);
@@ -776,7 +778,7 @@ impl DesktopControl for LocalDesktop {
             if !facts.is_empty() {
                 brain = brain.with_memories(facts);
             }
-            let result = rt.block_on(brain.run(&format!("{text}{place}")));
+            let result = rt.block_on(brain.run(&text));
             let mut final_msg = if !result.spoken.is_empty() {
                 result.spoken.join(" ")
             } else if !result.summary.is_empty() {

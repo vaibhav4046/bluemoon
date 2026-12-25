@@ -219,17 +219,20 @@ pub(super) fn find_after(
     Err(why.into())
 }
 
-/// True when the title, or the address of the page, has this text. While a page
-/// loads, its title is its address: that proves nothing.
+/// While a page loads, its title is its address.
+pub(crate) fn is_loading(title: &str) -> bool {
+    let page = title.split(" - ").next().unwrap_or_default().trim();
+    is_browser_title(title) && !page.contains(char::is_whitespace) && page.contains(['.', '/'])
+}
+
+/// True when the title, or the address of the page, has this text. The title of
+/// a page that still loads proves nothing.
 pub(super) fn is_shown(proof: &str, title: &str, controls: &[UiaElement], opened: bool) -> bool {
     let proof = plain(proof);
     if proof.chars().filter(|c| c.is_alphanumeric()).count() < 3 || !has_page(title, controls) {
         return false;
     }
-    let page = title.split(" - ").next().unwrap_or_default().trim();
-    let is_loading =
-        is_browser_title(title) && !page.contains(char::is_whitespace) && page.contains(['.', '/']);
-    if !is_loading && plain(title).contains(&proof) {
+    if !is_loading(title) && plain(title).contains(&proof) {
         return true;
     }
     // The agent chose the address itself, and a page with an error has it too.

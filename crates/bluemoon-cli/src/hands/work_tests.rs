@@ -63,7 +63,7 @@ impl Programs {
         Self {
             windows,
             at: 0,
-            app: "paint.exe",
+            app: "mspaint.exe",
             focus: ("Pane", "Drawing"),
             folder: None,
             late: 0,
@@ -330,6 +330,10 @@ fn single_letters_are_commands_only_in_a_drawing() {
         "windowsterminal.exe",
         "outlook.exe",
         "cmd.exe",
+        "virtualboxvm.exe",
+        "vmware.exe",
+        "mstsc.exe",
+        "unknown viewer.exe",
         "",
     ] {
         asks(&|w| w.app = app);
@@ -338,6 +342,27 @@ fn single_letters_are_commands_only_in_a_drawing() {
         asks(&|w| w.windows[0].0 = title);
     }
     asks(&|w| w.windows[0].1.push(control(9, "Button", "Yes")));
+}
+
+#[test]
+fn a_file_that_runs_asks_before_it_opens() {
+    let asked = |app: &'static str, name: &str| {
+        let list = vec![
+            control(1, "ListItem", name),
+            control(2, "Button", "a"),
+            control(3, "Button", "b"),
+        ];
+        let mut window = Programs::new(vec![("Work", list)]);
+        window.app = app;
+        go(&mut window, "open it", &["dbl #1", "done \"\""]);
+        window.did.iter().any(|d| d.starts_with("asked"))
+    };
+    for name in ["photo.scr", "run.com", "tool.py"] {
+        assert!(asked("explorer.exe", name), "{name}");
+    }
+    assert!(!asked("explorer.exe", "photo.png"));
+    // A bookmark with an address is no program.
+    assert!(!asked("chrome.exe", "github.com"));
 }
 
 #[test]

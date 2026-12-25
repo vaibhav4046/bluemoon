@@ -87,6 +87,8 @@ pub struct Executor {
     pub hwnd: Option<isize>,
     /// The element table of the last frame, for `#N` and snapping.
     pub elements: Vec<UiaElement>,
+    /// The caller waits for the page itself, so `open` returns at once.
+    pub is_watched: bool,
     #[cfg(windows)]
     pub backend: Option<bluemoon_input::backend::DriveBackend>,
     #[cfg(windows)]
@@ -101,6 +103,7 @@ impl Executor {
             mode,
             hwnd: None,
             elements: Vec::new(),
+            is_watched: false,
             #[cfg(windows)]
             backend: if mode == Mode::Drive {
                 Some(bluemoon_input::backend::DriveBackend::new(
@@ -255,7 +258,7 @@ impl Executor {
                     detail: format!("waited {ms} ms"),
                 };
             }
-            Command::Open { target } => return open_target(target),
+            Command::Open { target } => return open_target(target, self.is_watched),
             Command::Point { .. }
             | Command::Circle { .. }
             | Command::Arrow { .. }
@@ -353,7 +356,7 @@ impl Executor {
                 ExecOutcome::Ran { .. } => self.drive_ops(&Command::Type { text: text.clone() }),
                 other => other,
             },
-            Command::Open { target } => open_target(target),
+            Command::Open { target } => open_target(target, self.is_watched),
             Command::Window { action, app } => window_action(action, app),
             Command::Point { .. }
             | Command::Circle { .. }
@@ -687,7 +690,7 @@ fn shell_open_with(target: &str, argument: Option<&str>) -> Result<(), String> {
 
 /// Open an app, URL, or folder by name through the shell without console flash,
 /// waiting briefly for the launched window to take focus so immediate `type` works.
-fn open_target(target: &str) -> ExecOutcome {
+fn open_target(target: &str, is_watched: bool) -> ExecOutcome {
     let (target, want) = crate::apps::want(target);
     let resolved = resolve_open_target(target);
     #[cfg(windows)]
@@ -713,7 +716,8 @@ fn open_target(target: &str) -> ExecOutcome {
             || resolved.to_string(),
             |a| format!("shell:AppsFolder\\{}", a.id),
         );
-        let before_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
+        let front = || bluemoon_core::winlist::foreground().map(|w| (w.hwnd, w.title));
+        let before = front();
         let browser = is_plain_address(&launch).then(browser_in_front).flatten();
         let started = match &browser {
             Some(browser) => {
@@ -729,21 +733,20 @@ fn open_target(target: &str) -> ExecOutcome {
         };
         match started {
             Ok(_) => {
-                // Wait up to 1.2 s for the new window to come to the front. An
-                // address for the browser in front opens in the same window.
-                let wait = if browser.is_some() { 150 } else { 1200 };
+                // Wait up to 1.2 s for the new window or page: the next step can
+                // be a key, and it must not go to the old page.
+                let in_browser = browser.is_some();
+                let wait = if in_browser && is_watched { 150 } else { 1200 };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
                 while std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(25));
-                    let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
-                    if now_hwnd.is_some() && now_hwnd != before_hwnd {
+                    if has_opened(before.as_ref(), front().as_ref(), in_browser) {
                         std::thread::sleep(std::time::Duration::from_millis(40));
                         break;
                     }
                 }
                 // Windows can keep a new window behind the one in use.
-                let now_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
-                if now_hwnd == before_hwnd {
+                if front().map(|w| w.0) == before.map(|w| w.0) {
                     if let Some(w) = bluemoon_core::winlist::find_window(target.trim()) {
                         let _ = bluemoon_core::winlist::activate(w.hwnd);
                     }
@@ -766,6 +769,26 @@ fn open_target(target: &str) -> ExecOutcome {
     }
 }
 
+/// The window in front: its handle and its title.
+type Front = (isize, String);
+
+/// True when the window in front shows what was opened. An address for the
+/// browser in front opens in the same window, so only its title tells it.
+fn has_opened(before: Option<&Front>, now: Option<&Front>, in_browser: bool) -> bool {
+    use crate::hands::{is_blank_page, is_loading};
+    let Some((hwnd, title)) = now else {
+        return false;
+    };
+    before.is_none_or(|(old, old_title)| {
+        old != hwnd
+            || in_browser
+                && old_title != title
+                && !title.starts_with("Untitled")
+                && !is_blank_page(title)
+                && !is_loading(title)
+    })
+}
+
 /// Convenience for tests and benches: an executor bound to a fake element table.
 pub fn fake_executor(mode: Mode, elements: Vec<UiaElement>) -> Executor {
     let mut ex = Executor::new(mode);
@@ -786,6 +809,26 @@ pub fn button(s: &str) -> MouseButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_in_the_same_window_is_open_when_its_title_is_there() {
+        let front = |hwnd: isize, title: &str| (hwnd, title.to_string());
+        let before = front(1, "News - Google Chrome");
+        let opened = |title: &str| has_opened(Some(&before), Some(&front(1, title)), true);
+        assert!(opened("Moon - Wikipedia - Google Chrome"));
+        for not_yet in [
+            "News - Google Chrome",
+            "New Tab - Google Chrome",
+            "Untitled - Google Chrome",
+            "en.wikipedia.org/wiki/Moon - Google Chrome",
+        ] {
+            assert!(!opened(not_yet), "{not_yet}");
+        }
+        // Another program shows a new window. A new title says nothing there.
+        assert!(has_opened(Some(&before), Some(&front(2, "Notepad")), false));
+        assert!(!has_opened(Some(&before), Some(&front(1, "Mail")), false));
+        assert!(!has_opened(Some(&before), None, true));
+    }
 
     #[test]
     fn rate_limiter_caps_bursts_and_recovers_after_one_second() {

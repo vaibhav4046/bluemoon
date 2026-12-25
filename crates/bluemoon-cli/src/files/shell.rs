@@ -97,14 +97,16 @@ unsafe fn find_folder(hwnd: isize) -> windows::core::Result<Option<PathBuf>> {
 /// An owned copy of the work, for the COM thread.
 enum Job {
     Rename(PathBuf, String),
-    Copy(PathBuf, String),
+    Copy(PathBuf, PathBuf, String),
     Move(Vec<PathBuf>, PathBuf),
 }
 
 pub fn work(work: &Work) -> Result<(), String> {
     let job = match work {
         Work::Rename(from, name) => Job::Rename(from.to_path_buf(), name.to_string()),
-        Work::Copy(from, name) => Job::Copy(from.to_path_buf(), name.to_string()),
+        Work::Copy(from, home, name) => {
+            Job::Copy(from.to_path_buf(), home.to_path_buf(), name.to_string())
+        }
         Work::Move(items, home) => Job::Move(
             items.iter().map(|p| p.to_path_buf()).collect(),
             home.to_path_buf(),
@@ -131,9 +133,9 @@ unsafe fn do_job(job: &Job) -> windows::core::Result<()> {
         Job::Rename(from, name) => {
             operation.RenameItem(&item(from)?, &HSTRING::from(name.as_str()), None)?;
         }
-        Job::Copy(from, name) => {
-            let folder = item(from.parent().unwrap_or(from))?;
-            operation.CopyItem(&item(from)?, &folder, &HSTRING::from(name.as_str()), None)?;
+        Job::Copy(from, home, name) => {
+            let name = HSTRING::from(name.as_str());
+            operation.CopyItem(&item(from)?, &item(home)?, &name, None)?;
         }
         Job::Move(items, home) => {
             let home = item(home)?;
@@ -142,7 +144,15 @@ unsafe fn do_job(job: &Job) -> windows::core::Result<()> {
             }
         }
     }
-    operation.PerformOperations()
+    operation.PerformOperations()?;
+    // Without a window, Windows leaves out what it cannot do and reports success.
+    if operation.GetAnyOperationsAborted()?.as_bool() {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_ABORT,
+            "a part of the work was not done",
+        ));
+    }
+    Ok(())
 }
 
 /// Windows has its own program for zip files. `to` is an empty file.

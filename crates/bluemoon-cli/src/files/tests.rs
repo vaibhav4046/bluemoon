@@ -103,6 +103,8 @@ fn a_name_never_leaves_the_folder() {
         "write \"b.txt:x\" \"1\"",
         "write \"run.bat\" \"1\"",
         "rename \"a.txt\" to \"a.exe\"",
+        "rename \"a.txt\" to \"a.scr\"",
+        "copy \"a.txt\" to \"a.com\"",
     ] {
         assert!(go(&inner, text).is_err(), "{text}");
     }
@@ -183,6 +185,51 @@ fn nothing_is_replaced_and_no_half_of_the_work_is_done() {
     let read = |p: PathBuf| fs::read_to_string(p).unwrap();
     assert_eq!(read(at.join("b.txt")), "b.txt");
     assert_eq!(read(at.join("Old").join("b.txt")), "keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_copy_to_a_folder_that_is_there_goes_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    put(at, &["report.txt"]);
+    for name in ["Backup", "Photos"] {
+        fs::create_dir(at.join(name)).unwrap();
+    }
+    let said = go(at, "copy \"report.txt\" to \"backup\"").unwrap();
+    assert!(said.contains("into \"Backup\""), "{said}");
+    assert_eq!(names(at), ["Backup", "Photos", "report.txt"]);
+    assert_eq!(names(&at.join("Backup")), ["report.txt"]);
+    // A second copy replaces nothing, and a folder does not go into itself.
+    fs::write(at.join("Backup").join("report.txt"), "keep").unwrap();
+    assert!(go(at, "copy \"report\" to \"Backup\"").is_err());
+    let kept = fs::read_to_string(at.join("Backup").join("report.txt")).unwrap();
+    assert_eq!(kept, "keep");
+    assert!(go(at, "copy \"Backup\" to \"Backup\"").is_err());
+    go(at, "copy \"Photos\" to \"Backup\"").unwrap();
+    assert!(at.join("Backup").join("Photos").is_dir());
+    // A folder with the end of an address in its name is no program.
+    go(at, "folder \"example.com\"").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_copy_with_a_missing_file_is_no_success() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    fs::create_dir(at.join("Photos")).unwrap();
+    put(&at.join("Photos"), &["a.txt", "b.txt", "c.txt"]);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(at.join("Photos").join("b.txt"))
+        .unwrap();
+    let said = go(at, "copy \"Photos\" to \"Photos 2\"");
+    assert!(said.is_err(), "{said:?}");
+    drop(locked);
+    go(at, "copy \"Photos\" to \"Photos 3\"").unwrap();
+    assert_eq!(names(&at.join("Photos 3")), ["a.txt", "b.txt", "c.txt"]);
 }
 
 #[cfg(windows)]
