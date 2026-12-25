@@ -21,6 +21,7 @@ mod check;
 mod drawn;
 mod island;
 mod reply;
+mod steady;
 
 use crate::files::{self, FileAct};
 pub(crate) use chain::is_loading;
@@ -31,6 +32,7 @@ use drawn::{draws_itself, is_drawing_key};
 pub(crate) use island::command_words;
 use island::step_words;
 use reply::Part;
+use steady::{moved, press_target};
 
 /// Looks at the window, at most. A task in a program with dialogs needs many.
 /// A task that makes no progress ends much earlier.
@@ -278,6 +280,10 @@ pub trait Window {
     /// Another way to write, for a control that did not take `set`.
     fn type_over(&mut self, control: &UiaElement, text: &str) -> Result<(), String>;
     fn press(&mut self, control: &UiaElement) -> Result<(), String>;
+    /// The link or button that this text is in.
+    fn holder(&mut self, _: &UiaElement) -> Option<UiaElement> {
+        None
+    }
     fn double(&mut self, _: &UiaElement) -> Result<(), String> {
         Err("a double click is not possible here".into())
     }
@@ -1456,6 +1462,9 @@ fn is_same(a: &UiaElement, b: &UiaElement) -> bool {
     a.role == b.role && a.name == b.name && (a.runtime_id == b.runtime_id || a.rect == b.rect)
 }
 
+const NOT_OPENED: &str = "not done again, the last press on this link opened no page yet. \
+    If it did not work, use again";
+
 const AFTER_ERROR: &str = "not done again, the last try gave an error and can have worked. \
     Look at the window. If it did not work, use again";
 
@@ -1489,6 +1498,12 @@ fn is_repeat(
     })?;
     match action {
         Act::Press(_) | Act::Dbl(_) if last.is_error => Some(AFTER_ERROR),
+        // The title is the first line. A link that worked changes it.
+        Act::Press(_) | Act::Dbl(_)
+            if control.role == "Hyperlink" && last.seen.lines().next() == seen.lines().next() =>
+        {
+            Some(NOT_OPENED)
+        }
         Act::Press(_) | Act::Dbl(_) => Some(
             "not done again, this press already worked. \
              If the task is complete, say done. If the task needs one more press, use again",
@@ -1764,6 +1779,8 @@ async fn work(
     // The last folder that was in front, for a file that a program saves.
     let mut folder: Option<PathBuf> = None;
     let mut files_done: Vec<FileAct> = Vec::new();
+    // The controls before the last scroll, and where it went.
+    let mut scrolled: Option<(bool, Vec<UiaElement>)> = None;
     // The checks for robots that the person did in this task.
     let mut passed = window.hand_overs();
     for turn_number in 0..MAX_TURNS {
@@ -1790,6 +1807,11 @@ async fn work(
         let read = turn.elapsed();
         if draws_itself(&controls) && !so_far.is_changed {
             return give_up(&so_far, "this window draws its own content");
+        }
+        if let Some((down, old)) = scrolled.take() {
+            if !moved(&old, &controls) {
+                so_far.history.push(steady::end_of_window(down));
+            }
         }
         let listed = list(&controls);
         // Nothing changed in two looks: this way does not work here.
@@ -1821,8 +1843,9 @@ async fn work(
         let in_front = window.folder();
         folder = in_front.clone().or(folder);
         let place = describe(folder.as_deref(), in_front.is_some());
+        let more = steady::more_controls(controls.len());
         let prompt = format!(
-            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{page}{place}"
+            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{page}{place}"
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();
@@ -1918,7 +1941,13 @@ async fn work(
                     let mut only_opened = so_far.only_opened;
                     // The proof of a file step is on the disk, not in the title.
                     if let (Act::DoneIf(_, proof), 0) = (&action, checked) {
-                        if !chain::is_shown(proof, &title, &controls, only_opened) {
+                        // The page can have opened while the model wrote.
+                        let is_shown = chain::is_shown(proof, &title, &controls, only_opened)
+                            || match chain::wait_for_proof(window, proof, only_opened, stop) {
+                                Err(e) if ends_work(&e) => return give_up(&so_far, &e),
+                                seen => seen == Ok(true),
+                            };
+                        if !is_shown {
                             // One time the same window is no reason to give up.
                             if !std::mem::replace(&mut had_false_proof, true) {
                                 before.clear();
@@ -1929,7 +1958,7 @@ async fn work(
                             ));
                             break;
                         }
-                        only_opened &= !so_far.can_be_all(&task, &title);
+                        only_opened &= !so_far.can_be_all(&task, &window.title());
                     }
                     let no_work = so_far.worked.is_empty() && !is_question(&task);
                     let failed = so_far.failed.as_deref();
@@ -1992,14 +2021,19 @@ async fn work(
                     }),
                     None => chain::only_one(&now, name, window.is_cut()),
                 };
-                // A change before this line can have made the control appear.
-                if found == Ok(None) && !changes.work.is_empty() {
+                // A change before this line can have made the control appear. It can
+                // also be new on a page that still loaded, or cut from a full list.
+                if found == Ok(None) {
                     let row = std::mem::take(&mut changes);
-                    match so_far.check(window, row, &task, stop) {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(outcome) => return outcome,
+                    if !row.work.is_empty() {
+                        match so_far.check(window, row, &task, stop) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(outcome) => return outcome,
+                        }
                     }
+                    window.look_for(&name.name);
+                    window.pause();
                     found = read_window(window, stop).and_then(|list| {
                         now = list;
                         chain::only_one(&now, name, window.is_cut())
@@ -2060,6 +2094,14 @@ async fn work(
                 }
                 None
             };
+            let control = control.map(|c| press_target(window, &action, c));
+            // The model saw the text only, not the button around it.
+            if name.is_some() && control.as_ref().is_some_and(chain::can_harm) {
+                so_far.history.push(format!(
+                    "{action:?} {name:?}: not done, look at the window first, then use its number"
+                ));
+                break;
+            }
             // The person can take over during the wait.
             if stop.load(Ordering::SeqCst) {
                 return Outcome::Stopped("Stopped.".into());
@@ -2097,7 +2139,7 @@ async fn work(
             if let Some(why) = why {
                 // After an error the press did not surely work, so it is no
                 // proof that the task is done. The model gets a turn for "again".
-                if why == AFTER_ERROR {
+                if [AFTER_ERROR, NOT_OPENED].contains(&why) {
                     before.clear();
                 } else if why != BEFORE_CHECK {
                     repeats += 1;
@@ -2139,6 +2181,9 @@ async fn work(
             // The text of a file does not belong in a log.
             let first_line = result.as_ref().map(|said| said.lines().next());
             eprintln!("        {action:?}{named}: {first_line:?} ({ms} ms)");
+            if let (Act::Scroll(down), 1) = (&action, tried) {
+                scrolled = Some((*down, controls.clone()));
+            }
             let what = |other: &str| {
                 control
                     .as_ref()
@@ -2201,6 +2246,11 @@ async fn work(
             reply.waited.as_millis()
         );
         so_far.history.extend(not_done.map(str::to_string));
+        if tried == 0 {
+            // Without the reason, the log shows a lost turn and not why.
+            let why = so_far.history.last().map_or("", String::as_str);
+            eprintln!("        no step: {why}");
+        }
         only_repeats = tried > 0 && repeats == tried;
     }
     give_up(&so_far, "too many steps")
@@ -2509,6 +2559,11 @@ mod real {
             self.click(control)
         }
 
+        fn holder(&mut self, control: &UiaElement) -> Option<UiaElement> {
+            let hwnd = self.front().ok()?;
+            self.engine.holder(hwnd, control).ok().flatten()
+        }
+
         fn add_selection(&mut self, control: &UiaElement) -> Result<(), String> {
             self.last_read.drop_it();
             let hwnd = self.front()?;
@@ -2637,23 +2692,32 @@ mod real {
             let began = Instant::now();
             let stepped_from = self.stepped_from.take();
             let mut before = None;
+            let mut changed = began;
             loop {
                 std::thread::sleep(Duration::from_millis(60));
                 // Each look here must be a new one. The last is kept for the next turn.
                 self.last_read.drop_it();
                 let asked = Instant::now();
-                let now = match self.read() {
-                    Ok(_) => self.newest.clone(),
-                    Err(_) => None,
-                };
+                let read = self.read();
+                let is_filled = read.as_ref().map_or(true, |c| steady::is_filled(c));
+                let now = read.ok().and_then(|_| self.newest.clone());
                 let took = asked.elapsed();
-                if is_settled(
-                    now.as_ref(),
-                    before.as_ref(),
-                    stepped_from.as_ref(),
-                    began.elapsed(),
-                    took,
-                ) {
+                if now != before {
+                    changed = Instant::now();
+                }
+                let is_new_page = matches!((&stepped_from, &now), (Some(old), Some(new))
+                    if old.0 != new.0 && is_browser_title(&new.0));
+                let is_whole = !is_new_page
+                    || steady::is_whole(is_filled, changed.elapsed(), began.elapsed(), took);
+                if is_whole
+                    && is_settled(
+                        now.as_ref(),
+                        before.as_ref(),
+                        stepped_from.as_ref(),
+                        began.elapsed(),
+                        took,
+                    )
+                {
                     return;
                 }
                 before = now;

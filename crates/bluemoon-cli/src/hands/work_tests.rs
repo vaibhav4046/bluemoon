@@ -390,3 +390,149 @@ fn the_end_of_a_long_document_is_in_the_text() {
     assert!(text.contains("not shown") && text.chars().count() < 3600);
     assert!(!tidy(&long, false).contains("line 1999"));
 }
+
+/// A page with a text in a link. The text itself does not react.
+struct Page {
+    title: &'static str,
+    controls: Vec<UiaElement>,
+    /// The control that holds the text.
+    holder: Option<UiaElement>,
+    /// What a new read shows after the first one.
+    late: Vec<UiaElement>,
+    /// The title that the page gets while the model writes.
+    late_title: Option<&'static str>,
+    did: Vec<String>,
+}
+
+impl Page {
+    fn new(controls: Vec<UiaElement>) -> Self {
+        Self {
+            title: "Results",
+            controls,
+            holder: None,
+            late: Vec::new(),
+            late_title: None,
+            did: Vec::new(),
+        }
+    }
+}
+
+impl Window for Page {
+    fn title(&self) -> String {
+        self.title.into()
+    }
+    fn read(&mut self) -> Result<Vec<UiaElement>, String> {
+        let now = self.controls.clone();
+        self.controls.append(&mut self.late);
+        if let Some(title) = self.late_title.take() {
+            // The first read still sees the old page.
+            self.did.push(format!("title {title}"));
+            return Ok(now);
+        }
+        if let Some(title) = self.did.iter().find_map(|d| d.strip_prefix("title ")) {
+            self.title = Box::leak(title.to_string().into_boxed_str());
+        }
+        Ok(now)
+    }
+    fn holder(&mut self, _: &UiaElement) -> Option<UiaElement> {
+        self.holder.clone()
+    }
+    fn set(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn type_over(&mut self, _: &UiaElement, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn press(&mut self, c: &UiaElement) -> Result<(), String> {
+        self.did.push(format!("press {} {}", c.role, c.name));
+        Ok(())
+    }
+    fn key(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn scroll(&mut self, _: bool) -> Result<(), String> {
+        self.did.push("scroll".into());
+        Ok(())
+    }
+    fn open(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn confirm(&mut self, what: &str) -> bool {
+        self.did.push(format!("asked: {what}"));
+        false
+    }
+    fn settle(&mut self) {}
+}
+
+fn results() -> Vec<UiaElement> {
+    vec![
+        control(1, "Text", "A quiet film"),
+        control(2, "Button", "Help"),
+        control(3, "Button", "Menu"),
+    ]
+}
+
+#[test]
+fn a_press_on_a_text_goes_to_the_link_that_holds_it() {
+    let mut page = Page::new(results());
+    page.holder = Some(control(1, "Hyperlink", "A quiet film, 3 hours"));
+    let replies = ["press #1", "press #1", "again #1", "done \"ok\""];
+    let (_, prompts) = go(&mut page, "play the film", &replies);
+    let press = "press Hyperlink A quiet film, 3 hours";
+    assert_eq!(page.did[0], press);
+    // A link that opened nothing did not "work", and that is no success.
+    assert!(prompts[2].contains("opened no page yet"), "{}", prompts[2]);
+    // With no link around it, the text gets the press as before.
+    let mut page = Page::new(results());
+    go(&mut page, "play the film", &["press #1", "done \"ok\""]);
+    assert_eq!(page.did, ["press Text A quiet film"]);
+}
+
+#[test]
+fn the_question_before_a_risky_press_knows_both_names() {
+    for (text, link) in [("Next", "Buy now"), ("Buy now", "Item 3")] {
+        let mut list = results();
+        list[0].name = text.into();
+        let mut page = Page::new(list);
+        page.holder = Some(control(1, "Button", link));
+        let (outcome, _) = go(&mut page, "go on", &["press #1"]);
+        assert!(matches!(outcome, Outcome::Stopped(_)), "{outcome:?}");
+        assert_eq!(page.did.len(), 1, "{:?}", page.did);
+        assert!(page.did[0].contains("Press \"Buy now\""), "{:?}", page.did);
+    }
+}
+
+#[test]
+fn a_named_control_that_came_late_is_found_in_the_same_turn() {
+    let mut page = Page::new(results());
+    page.late = vec![control(4, "Button", "Order: newest")];
+    let replies = ["press button \"Order: newest\"", "done \"ok\""];
+    go(&mut page, "show the newest", &replies);
+    assert_eq!(page.did, ["press Button Order: newest"]);
+}
+
+#[test]
+fn a_proof_that_came_while_the_model_wrote_is_taken() {
+    let mut page = Page::new(results());
+    let replies = ["press #2", "done \"It is open\" if \"quiet film\""];
+    page.late_title = Some("A quiet film");
+    let (outcome, prompts) = go(&mut page, "open the quiet film help", &replies);
+    assert_eq!(outcome, Outcome::Done("It is open".into()));
+    assert_eq!(prompts.len(), 2);
+}
+
+#[test]
+fn a_scroll_that_moves_nothing_is_told_and_a_full_list_too() {
+    let mut page = Page::new(results());
+    let (_, prompts) = go(&mut page, "sort it", &["scroll up", "done \"ok\""]);
+    assert!(
+        prompts[1].contains("the top of the window"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("more controls than this list"));
+    let many = (1..=MAX_CONTROLS as u32).map(|n| control(n, "Button", "x"));
+    let mut page = Page::new(many.collect());
+    let (_, prompts) = go(&mut page, "sort it", &["done \"ok\""]);
+    assert!(prompts[0].contains("more controls than this list"));
+}

@@ -75,6 +75,14 @@ pub fn is_actionable(role: &str) -> bool {
     )
 }
 
+/// A control that reacts to a press on the text in it.
+pub fn holds_text(role: &str) -> bool {
+    matches!(
+        role,
+        "Hyperlink" | "Button" | "SplitButton" | "MenuItem" | "TabItem"
+    )
+}
+
 /// Number already-pruned elements in order: `#1..#N`, never copying a
 /// password value.
 pub fn number(raws: Vec<RawElement>) -> Vec<UiaElement> {
@@ -250,8 +258,8 @@ impl Wanted {
         Self { words, always }
     }
 
-    /// How many words of the task are in this text. "comment" is in "comments".
-    fn hits(&self, text: &str) -> usize {
+    /// Which words of the task are in this text. "comment" is in "comments".
+    fn hits(&self, text: &str) -> Vec<bool> {
         const STEM: usize = 4;
         let there = words_of(text);
         let is_like = |a: &str, b: &str| {
@@ -261,28 +269,39 @@ impl Wanted {
         };
         self.words
             .iter()
-            .filter(|w| there.iter().any(|t| is_like(w, t)))
-            .count()
+            .map(|w| there.iter().any(|t| is_like(w, t)))
+            .collect()
     }
 
     /// The fields and the controls with task words, the best first, each with
-    /// the place of its label.
+    /// the place of its label. A word that many controls have says little about
+    /// one of them: a list of results has the words of the search in each row,
+    /// and only one control has "sort".
     fn best(&self, all: &[&RawElement]) -> Vec<(usize, Option<usize>)> {
-        let mut found: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        let hits: Vec<Vec<bool>> = all.iter().map(|e| self.hits(&e.name)).collect();
+        let how_many = |word: usize| hits.iter().filter(|h| h[word]).count().max(1);
+        let weights: Vec<f64> = (0..self.words.len())
+            .map(|word| 1.0 / how_many(word) as f64)
+            .collect();
+        let weigh = |at: usize| -> f64 {
+            let own = hits[at].iter().zip(&weights);
+            own.filter(|(hit, _)| **hit).map(|(_, weight)| weight).sum()
+        };
+        let mut found: Vec<(f64, usize, Option<usize>)> = Vec::new();
         for (at, e) in all.iter().enumerate() {
             if ["Text", "Document"].contains(&e.role.as_str()) {
                 continue;
             }
             let is_field = ["Edit", "ComboBox", "SearchBox"].contains(&e.role.as_str());
-            let hits = self.hits(&e.name) + usize::from(is_field);
-            if hits == 0 {
+            let weight = weigh(at) + f64::from(u8::from(is_field));
+            if weight == 0.0 {
                 continue;
             }
             let label = label_of(at, all, |e| (&e.role, &e.name, e.rect));
-            let near = label.map_or(0, |l| self.hits(&all[l].name));
-            found.push((hits + near, at, label));
+            let near = label.map_or(0.0, weigh);
+            found.push((weight + near, at, label));
         }
-        found.sort_by_key(|(hits, at, _)| (std::cmp::Reverse(*hits), *at));
+        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         found
             .into_iter()
             .map(|(_, at, label)| (at, label))
@@ -596,6 +615,21 @@ mod tests {
         let kept = cut_for("the history", page);
         let others = kept.iter().filter(|n| n.starts_with("Item")).count();
         assert_eq!(others, MAX_ELEMENTS / 2);
+    }
+
+    #[test]
+    fn a_rare_word_of_the_task_wins_over_a_word_of_each_row() {
+        let mut page = long_page();
+        page.extend((0..200).map(|i| {
+            let name = format!("Garden chair {i} at a low price");
+            raw("Hyperlink", &name, 0, 13_000 + i)
+        }));
+        page.push(raw("Button", "Sort by: Featured", 0, 14_000));
+        page.push(raw("ComboBox", "Department", 0, 14_040));
+        let task = "search for a garden chair and sort them by price low to high";
+        let kept = cut_for(task, page);
+        assert_eq!(kept.len(), MAX_ELEMENTS);
+        assert_eq!(kept[148..], ["Sort by: Featured", "Department"]);
     }
 
     #[test]
