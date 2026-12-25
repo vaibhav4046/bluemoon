@@ -11,6 +11,8 @@ import ctypes.wintypes
 import json
 import os
 import re
+import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +23,8 @@ from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 PROFILE = BOX / 'web-profile'
 LIMIT = 120
+# Only a program that this run starts may use the bridge.
+TOKEN = secrets.token_hex(16)
 HERE = Path(__file__).parent
 # The other agent: its own program and speech model, the same model to think with.
 FREEFALL = Path(os.environ.get('FREEFALL_DIR', r'D:\project\freefall'))
@@ -140,9 +144,12 @@ def command(agent, wav, say, voice):
         # The sentence goes in as text: a perfect transcript with no delay. Its recommended
         # speech model cannot be installed now, so its hearing is not judged here.
         # No questions, as for Blue Moon.
+        # Freefall works on the whole desktop, so it keeps its questions. FREEFALL_NO_CONFIRM=1
+        # turns them off, as for Blue Moon: then run it on a PC that holds nothing of value.
+        no_questions = ['--no-confirm'] if os.environ.get('FREEFALL_NO_CONFIRM') == '1' else []
         return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg),
                 '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--text', say,
-                '--live', '--yes-live', '--no-confirm', '--max-turns', '30',
+                '--live', '--yes-live', *no_questions, '--max-turns', '30',
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
     cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
@@ -156,9 +163,8 @@ def attempt(name, start, say, patterns, voice, agent):
     wav = BOX / f'{agent}-{name}-{int(time.time())}.wav'
     log = wav.with_suffix('.log')
     line = command(agent, wav, say, voice)
-    # The bridge on this PC ignores the key. The program only needs one to be set.
     # An address that Blue Moon opens must land in the test profile, not in the profile of the person.
-    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY='local', PYTHONIOENCODING='utf-8',
+    env = dict(os.environ, OPENAI_COMPATIBLE_API_KEY=TOKEN, PYTHONIOENCODING='utf-8',
                BLUEMOON_BROWSER_ARGS=f'--user-data-dir={PROFILE}')
     close_leftovers()
     browser = subprocess.Popen([CHROME, f'--user-data-dir={PROFILE}', '--no-first-run', '--hide-crash-restore-bubble',
@@ -206,6 +212,9 @@ def main(wanted):
             print('The PC stayed in use. Nothing ran.')
             return 2
         time.sleep(5)
+    # A new profile for each run: no cookie and no sign-in stays from the last one.
+    close_leftovers()
+    shutil.rmtree(PROFILE, ignore_errors=True)
     rows, out = [], BOX / f'web-{agent}-{int(time.time())}.json'
     # A repeated id runs the task again.
     chosen = [t for one in wanted for t in TASKS if t[0] == one] if wanted else TASKS
@@ -225,8 +234,13 @@ def with_bridge(wanted):
     """Freefall needs the model server while it runs, and no longer."""
     if wanted[:1] != ['freefall']:
         return main(wanted)
-    bridge = subprocess.Popen([sys.executable, str(HERE / 'bridge.py')], stdin=subprocess.DEVNULL)
+    bridge = subprocess.Popen([sys.executable, str(HERE / 'bridge.py')], stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, BRIDGE_TOKEN=TOKEN))
     try:
+        time.sleep(2)
+        if bridge.poll() is not None:
+            print('The bridge did not start. Is its port in use?')
+            return 2
         return main(wanted)
     finally:
         bridge.kill()

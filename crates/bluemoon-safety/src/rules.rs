@@ -177,6 +177,7 @@ static GLOBAL_ONLY_COMBOS: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
 static SHELL_APPS: &[&str] = &[
     "cmd",
     "command prompt",
+    "anaconda prompt",
     "powershell",
     "pwsh",
     "windowsterminal",

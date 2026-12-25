@@ -4,9 +4,10 @@
 
 It lets another agent use the same model as Blue Moon (claude-code:haiku), with
 the same CLI flags and one warm process, so a comparison is fair. It listens on
-127.0.0.1 only, and it serves only chat completions.
+127.0.0.1 only, serves only chat completions, and needs the key in BRIDGE_TOKEN.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.path.endswith('/chat/completions'):
             return self.send_error(404)
+        # A local program or a web page must not spend the account of the person.
+        if self.headers.get('authorization') != f"Bearer {os.environ['BRIDGE_TOKEN']}":
+            return self.send_error(403)
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
         self.send_response(200)
         self.send_header('content-type', 'text/event-stream')
@@ -94,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
+    if not os.environ.get('BRIDGE_TOKEN'):
+        sys.exit('Set BRIDGE_TOKEN first.')
     with LOCK:
         SPARE.append(start())
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8799

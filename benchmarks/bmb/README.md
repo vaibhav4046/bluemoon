@@ -84,6 +84,7 @@ This short list does not compare Blue Moon with other agents in general.
 To run the same tasks with [Freefall](https://github.com/walidboulanouar/freefall), install it and
 use `web.py freefall`. `bridge.py` gives it the same model that Blue Moon uses. Freefall gets each
 sentence as text, so these runs do not compare hearing. `FREEFALL_DIR` names its folder.
+Freefall keeps its questions unless `FREEFALL_NO_CONFIRM=1`.
 
 ## Hearing
 

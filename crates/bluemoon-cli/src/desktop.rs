@@ -1074,10 +1074,16 @@ impl DesktopControl for LocalDesktop {
                         }
                         #[cfg(windows)]
                         if let Some(ov) = &overlay {
-                            if !stop.load(Ordering::SeqCst) {
+                            // The answer stays in view: nothing says it aloud.
+                            if !stop.load(Ordering::SeqCst) && summary.is_empty() {
                                 ov.set_pill(
                                     bluemoon_overlay::CompanionState::Listening,
                                     "Hands-free listening",
+                                );
+                            } else if !stop.load(Ordering::SeqCst) {
+                                ov.set_pill(
+                                    bluemoon_overlay::CompanionState::Done,
+                                    summary.clone(),
                                 );
                             }
                         }
@@ -1182,9 +1188,6 @@ impl DesktopControl for LocalDesktop {
             }
             if let Ok(mic) = bluemoon_voice::MicCapture::start() {
                 brain = brain.with_mic(mic);
-            }
-            if let Some(player) = bluemoon_voice::AudioPlayer::start() {
-                brain = brain.with_audio_out(Arc::new(player));
             }
             let _ = rt.block_on(brain.run_live(backend.as_mut()));
             running.store(false, Ordering::SeqCst);

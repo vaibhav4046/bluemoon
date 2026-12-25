@@ -866,11 +866,6 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
     if let Some(p) = pointer {
         brain = brain.with_pointer(p);
     }
-    if args.live {
-        if let Some(player) = bluemoon_voice::AudioPlayer::start() {
-            brain = brain.with_audio_out(Arc::new(player));
-        }
-    }
     #[cfg(windows)]
     if let Some(ov) = overlay_handle {
         brain = brain.with_overlay(ov);

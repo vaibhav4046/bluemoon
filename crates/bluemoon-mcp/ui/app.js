@@ -324,7 +324,7 @@ function paintLiveToggle(on) {
   const liveModel = state.status?.live;
   $("#live-sub").textContent = state.live
     ? (liveModel ? `Live active: ${liveModel} (speak or type to steer)` : "Hands-free listening active")
-    : (liveModel ? `Ready: ${liveModel}` : "Always-listening voice + screen + spoken replies");
+    : (liveModel ? `Ready: ${liveModel}` : "Always-listening voice and screen");
 }
 
 function paintDictation(mode) {

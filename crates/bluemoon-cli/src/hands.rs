@@ -237,6 +237,10 @@ pub trait Window {
     fn in_password_field(&mut self) -> bool {
         false
     }
+    /// The agent copied or cut in this task, so the clipboard is its own.
+    fn has_copied(&self) -> bool {
+        false
+    }
     fn key(&mut self, chord: &str) -> Result<(), String>;
     fn scroll(&mut self, down: bool) -> Result<(), String>;
     fn open(&mut self, name: &str) -> Result<(), String>;
@@ -496,18 +500,39 @@ fn is_own_result(
         || is_browser && since_open.is_some_and(|d| d < OPEN_RESULT)
 }
 
-/// Paste can put text that nobody read into an address bar or a shell.
-fn paste_needs_a_yes(focused: Option<(String, String)>, title: &str) -> bool {
+/// Paste asks unless the agent copied the text itself in this task: what the
+/// person copied can be a password or a command. It also asks where pasted
+/// text can run or leave.
+fn paste_needs_a_yes(
+    is_own_copy: bool,
+    is_secret: bool,
+    focused: Option<(String, String)>,
+    title: &str,
+) -> bool {
     use bluemoon_safety::target::{is_address_bar, write_reason};
     let Some((_, name)) = focused else {
         return true;
     };
     let typing = bluemoon_core::dsl::Command::Type { text: "x".into() };
     let title = title.to_lowercase();
-    is_address_bar(&name)
+    !is_own_copy
+        || is_secret
+        || is_address_bar(&name)
         || write_reason(&name).is_some()
+        || name.to_lowercase().contains("terminal")
         || !bluemoon_safety::rules::assess_tier1(&typing, Some(&title), bluemoon_core::Mode::Drive)
             .is_empty()
+}
+
+/// A step after which the same text can be wanted again. A cursor move, a save
+/// and a scroll are not one.
+fn ends_typed_run(action: &Act) -> bool {
+    match action {
+        Act::Key(chord) => ["enter", "return", "delete", "backspace", "ctrl+z", "ctrl+y"]
+            .contains(&chord.replace("control", "ctrl").replace(' ', "").as_str()),
+        Act::Open(_) | Act::Press(_) | Act::Again(_) | Act::Dbl(_) => true,
+        _ => false,
+    }
 }
 
 /// The text that a step typed, the control that had the focus, and the window.
@@ -533,12 +558,24 @@ fn is_typed_again(
 }
 
 /// True when a window that came late carries the name of what the agent
-/// opened: a file that was double-clicked, or an application.
+/// opened: a whole word of its title, or the start of its program name.
 fn is_what_it_opened(name: &str, since: Duration, title: &str, exe: &str) -> bool {
     let name = name.trim().to_lowercase();
-    since < LAUNCH_RESULT
-        && name.chars().count() >= 3
-        && (title.to_lowercase().contains(&name) || exe.to_lowercase().contains(&name))
+    if since >= LAUNCH_RESULT || name.chars().count() < 3 {
+        return false;
+    }
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (wanted, in_title) = (words(&name), words(title));
+    let program = exe.to_lowercase();
+    !wanted.is_empty()
+        && (wanted.iter().all(|w| in_title.contains(w))
+            || program.trim_end_matches(".exe").starts_with(&name))
 }
 
 /// True when the chord needs a yes. Enter and Space alone depend on what they
@@ -553,7 +590,8 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
     let lone_space = lone(&["space"]);
     if !lone_enter && !lone_space {
         if chord.replace("control", "ctrl").replace(' ', "") == "ctrl+v" {
-            return paste_needs_a_yes(window.focused(), &window.title());
+            let (own, secret) = (window.has_copied(), window.in_password_field());
+            return paste_needs_a_yes(own, secret, window.focused(), &window.title());
         }
         return !is_harmless_key(chord);
     }
@@ -706,6 +744,10 @@ fn is_program(name: &str) -> bool {
 fn is_plain_name(name: &str) -> bool {
     let low = name.trim().to_lowercase();
     let is_web = low.starts_with("https://") || low.starts_with("http://");
+    // A space or a tab in an address can add a switch to the browser command.
+    if is_web && low.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     !low.contains('\\')
         && (is_web || (!low.contains(':') && !low.starts_with('/')))
         && !is_program(&low)
@@ -1446,6 +1488,8 @@ pub async fn run(
                     if let Act::Type(text) = action {
                         let title = same_window(&window.title());
                         typed = Some((text.clone(), window.focused(), title));
+                    } else if ends_typed_run(action) {
+                        typed = None;
                     }
                     failed = None;
                     format!("{action:?}{named}: {said}")
@@ -1531,6 +1575,10 @@ mod real {
     const CONFIRM_TIME: Duration = Duration::from_secs(30);
 
     /// The window in front, through UI Automation and real input.
+    fn windows_now() -> std::collections::HashSet<isize> {
+        winlist::list_windows().iter().map(|w| w.hwnd).collect()
+    }
+
     pub struct RealWindow {
         /// Ask before a risky step. The user can turn this off.
         pub asks: bool,
@@ -1546,6 +1594,11 @@ mod real {
         opened: Option<Instant>,
         /// The file or application that the agent opened last, and when.
         launched: Option<(String, Instant)>,
+        /// The windows that were there when the agent opened something. Only a
+        /// window that is not one of them can be its late result.
+        before: std::collections::HashSet<isize>,
+        /// The agent copied or cut in this task.
+        copied: bool,
     }
 
     fn line(text: &str) -> Result<(), String> {
@@ -1565,6 +1618,8 @@ mod real {
                 acted: None,
                 opened: None,
                 launched: None,
+                before: Default::default(),
+                copied: false,
                 asks: true,
             })
         }
@@ -1583,13 +1638,17 @@ mod real {
             }
             let now = window.hwnd;
             if now != self.home {
+                // Late, only a window that the step made. One that was already
+                // there belongs to the person.
+                let is_new = !self.before.contains(&now);
                 let is_result = is_own_result(
                     self.acted.map(|at| at.elapsed()),
-                    self.opened.map(|at| at.elapsed()),
+                    self.opened.filter(|_| is_new).map(|at| at.elapsed()),
                     crate::executor::is_browser(&window.exe),
-                ) || self.launched.as_ref().is_some_and(|(name, at)| {
-                    is_what_it_opened(name, at.elapsed(), &window.title, &window.exe)
-                });
+                ) || is_new
+                    && self.launched.as_ref().is_some_and(|(name, at)| {
+                        is_what_it_opened(name, at.elapsed(), &window.title, &window.exe)
+                    });
                 if !is_result {
                     // Which window, and how late: without this nobody can tell
                     // a popup from a page that opened after OWN_RESULT.
@@ -1715,6 +1774,8 @@ mod real {
         fn double(&mut self, control: &UiaElement) -> Result<(), String> {
             self.front()?;
             self.note();
+            self.before = windows_now();
+            self.opened = None;
             self.launched = Some((control.name.clone(), Instant::now()));
             let at = control.rect.center();
             line(&format!("double {:.0} {:.0}", at.x, at.y))
@@ -1743,7 +1804,14 @@ mod real {
             self.front()?;
             self.note();
             let keys: Vec<String> = chord.split('+').map(|k| k.trim().to_string()).collect();
-            crate::session::send(&bluemoon_core::dsl::Command::Press { keys })
+            crate::session::send(&bluemoon_core::dsl::Command::Press { keys })?;
+            let plain = chord.replace("control", "ctrl").replace(' ', "");
+            self.copied |= ["ctrl+c", "ctrl+x", "ctrl+insert"].contains(&plain.as_str());
+            Ok(())
+        }
+
+        fn has_copied(&self) -> bool {
+            self.copied
         }
 
         fn scroll(&mut self, down: bool) -> Result<(), String> {
@@ -1756,15 +1824,26 @@ mod real {
 
         fn open(&mut self, name: &str) -> Result<(), String> {
             self.note();
-            let is_address = name.starts_with("http");
-            self.opened = is_address.then(Instant::now);
-            self.launched = (!is_address).then(|| (name.to_string(), Instant::now()));
+            // A second open of a slow program keeps the first list of windows:
+            // its window can be there already.
+            let is_waiting = self
+                .launched
+                .as_ref()
+                .is_some_and(|(last, at)| last == name && at.elapsed() < LAUNCH_RESULT);
+            if !is_waiting {
+                self.before = windows_now();
+            }
+            let is_address = crate::executor::resolve_open_target(name).starts_with("http");
             let mut executor = crate::executor::Executor::new(bluemoon_core::Mode::Drive);
             let command = bluemoon_core::dsl::Command::Open {
                 target: name.into(),
             };
             match executor.execute(&command) {
-                crate::executor::ExecOutcome::Ran { .. } => Ok(()),
+                crate::executor::ExecOutcome::Ran { .. } => {
+                    self.opened = is_address.then(Instant::now);
+                    self.launched = Some((name.to_string(), Instant::now()));
+                    Ok(())
+                }
                 other => Err(other.summary()),
             }
         }
@@ -2713,6 +2792,41 @@ mod review_tests {
     use super::*;
 
     #[test]
+    fn a_stranger_that_shares_letters_is_not_what_was_opened() {
+        let soon = Duration::from_secs(8);
+        assert!(is_what_it_opened(
+            "Word",
+            soon,
+            "Document1 - Word",
+            "winword.exe"
+        ));
+        assert!(!is_what_it_opened(
+            "Word",
+            soon,
+            "Change password",
+            "1password.exe"
+        ));
+        assert!(!is_what_it_opened("exe", soon, "Inbox", "notepad.exe"));
+    }
+
+    #[test]
+    fn enter_ends_a_typed_run_and_a_save_does_not() {
+        for again in ["enter", "delete", "control+z"] {
+            assert!(ends_typed_run(&Act::Key(again.into())), "{again}");
+        }
+        for same in ["ctrl+s", "ctrl+end", "down"] {
+            assert!(!ends_typed_run(&Act::Key(same.into())), "{same}");
+        }
+        assert!(!ends_typed_run(&Act::Scroll(true)));
+    }
+
+    #[test]
+    fn an_address_with_a_tab_is_not_a_plain_name() {
+        assert!(!is_plain_name("https://www.google.com/\t--new-window"));
+        assert!(is_plain_name("https://www.google.com/search?q=a"));
+    }
+
+    #[test]
     fn a_program_that_opens_late_is_known_by_the_name_that_was_opened() {
         let soon = Duration::from_secs(8);
         assert!(is_what_it_opened(
@@ -2753,17 +2867,30 @@ mod review_tests {
             ("ListItem", "report", "bmb - File Explorer"),
             ("Document", "Text editor", "notes.txt - Notepad"),
         ] {
-            assert!(!paste_needs_a_yes(focus(role, name), title), "{name}");
+            assert!(
+                !paste_needs_a_yes(true, false, focus(role, name), title),
+                "{name}"
+            );
         }
         for (role, name, title) in [
             ("Edit", "Address and search bar", "New tab - Google Chrome"),
             ("Edit", "Address Bar", "bmb - File Explorer"),
             ("Edit", "Password", "Sign in - Google Chrome"),
             ("Text", "Terminal", "Command Prompt"),
+            ("Edit", "Terminal 1, bash", "app - Visual Studio Code"),
         ] {
-            assert!(paste_needs_a_yes(focus(role, name), title), "{name}");
+            assert!(
+                paste_needs_a_yes(true, false, focus(role, name), title),
+                "{name}"
+            );
         }
-        assert!(paste_needs_a_yes(None, "notes.txt - Notepad"));
+        assert!(paste_needs_a_yes(true, false, None, "notes.txt - Notepad"));
+        let doc = focus("Document", "Text editor");
+        assert!(
+            paste_needs_a_yes(false, false, doc.clone(), "notes.txt - Notepad"),
+            "the person copied it"
+        );
+        assert!(paste_needs_a_yes(true, true, doc, "notes.txt - Notepad"));
     }
 
     #[test]

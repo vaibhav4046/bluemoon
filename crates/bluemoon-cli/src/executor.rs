@@ -641,6 +641,14 @@ fn browser_in_front() -> Option<String> {
         .flatten()
 }
 
+/// Only a plain web address goes to the browser as an argument. A space or a
+/// tab would add a switch of its own to the command line.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_plain_address(launch: &str) -> bool {
+    launch.starts_with("https://")
+        && !launch.contains(|c: char| c == '"' || c.is_whitespace() || c.is_control())
+}
+
 /// True for the program of a web browser.
 pub fn is_browser(exe: &str) -> bool {
     const BROWSERS: &[&str] = &[
@@ -706,9 +714,7 @@ fn open_target(target: &str) -> ExecOutcome {
             |a| format!("shell:AppsFolder\\{}", a.id),
         );
         let before_hwnd = bluemoon_core::winlist::foreground().map(|w| w.hwnd);
-        // Only a plain web address goes to the browser as an argument.
-        let is_web = launch.starts_with("https://") && !launch.contains(['"', ' ']);
-        let browser = is_web.then(browser_in_front).flatten();
+        let browser = is_plain_address(&launch).then(browser_in_front).flatten();
         let started = match &browser {
             Some(browser) => {
                 // A browser that runs with its own profile folder gets the address
@@ -998,5 +1004,24 @@ mod tests {
         assert_eq!(resolve_open_target("calculator").as_ref(), "calc");
         assert_eq!(resolve_open_target("settings").as_ref(), "ms-settings:");
         assert_eq!(resolve_open_target("custom.exe").as_ref(), "custom.exe");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::is_plain_address;
+
+    #[test]
+    fn a_switch_cannot_ride_on_an_address() {
+        assert!(is_plain_address("https://example.com/a?b=c"));
+        for bad in [
+            "https://example.com/\t--new-window",
+            "https://example.com/ --x",
+            "https://example.com/\n--x",
+            "https://example.com/\"--x",
+            "file:///c:/x",
+        ] {
+            assert!(!is_plain_address(bad), "{bad:?}");
+        }
     }
 }
