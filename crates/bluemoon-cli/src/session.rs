@@ -541,9 +541,15 @@ impl Session {
     }
 
     /// The offered task, when these words accept it. Other words cancel it.
-    pub fn accepted_task(&mut self, words: &str) -> Option<String> {
-        let (task, asked) = self.offered_task.take()?;
-        (is_yes(words) && asked.elapsed() < Duration::from_secs(15)).then_some(task)
+    /// "continue" also goes to a task that waits at a check of the user.
+    pub fn accepted_task(&mut self, words: &str, desktop: &dyn DesktopControl) -> Option<String> {
+        let offered = self
+            .offered_task
+            .take()
+            .filter(|(_, asked)| is_yes(words) && asked.elapsed() < Duration::from_secs(15))
+            .map(|(task, _)| task);
+        offered
+            .or_else(|| (words == "continue" && desktop.has_waiting()).then(|| words.to_string()))
     }
 
     /// Do the steps of a routine in a row. A step that fails ends the row.
@@ -803,6 +809,20 @@ mod tests {
 
     use super::*;
     use crate::flow::{speech, PARTIAL_EVERY_S};
+
+    #[test]
+    fn continue_goes_on_with_a_task_that_waits() {
+        let desktop = crate::guard::FakeDesktop::new("done");
+        let mut session = Session::new(Arc::default(), None);
+        assert_eq!(session.accepted_task("continue", &desktop), None);
+        desktop.waits.store(true, Ordering::SeqCst);
+        let task = session.accepted_task("continue", &desktop);
+        assert_eq!(task.as_deref(), Some("continue"));
+        session
+            .apply(Action::Command("continue".into()), &desktop, false)
+            .unwrap();
+        assert_eq!(*desktop.asked.lock(), ["continue"]);
+    }
 
     #[test]
     fn a_stopped_step_ends_the_routine() {

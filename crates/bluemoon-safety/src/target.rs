@@ -324,6 +324,57 @@ pub fn write_reason(name: &str) -> Option<&'static str> {
     always_asks(name)
 }
 
+/// Names of controls that a person works to pass a check for robots.
+const CHECKS: &[&str] = &[
+    "i'm not a robot",
+    "i am not a robot",
+    "i'm human",
+    "i am human",
+    "verify you are human",
+    "verify you're human",
+    "verify that you are human",
+    "verify i am human",
+    "press & hold",
+];
+/// Titles of pages that are only a check.
+const CHECK_PAGES: &[&str] = &[
+    "just a moment",
+    "attention required! | cloudflare",
+    "verify you are human",
+    "are you a robot",
+    "robot check",
+    "human verification",
+];
+
+/// Does the window ask for proof that a person is there? Only a control that a
+/// person works, or the title of the page, counts: an article that writes about
+/// such a check is no check.
+pub fn is_human_check<'a>(
+    title: &str,
+    mut controls: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+) -> bool {
+    let plain = |text: &str| {
+        let text = text.to_lowercase().replace('\u{2019}', "'");
+        let end = |c: char| c.is_whitespace() || ".\u{2026}?!".contains(c);
+        text.trim_matches(end).to_string()
+    };
+    // "Just a moment... - Google Chrome", or "... and 2 more pages - ..." in Edge.
+    let mut page = title.split(" - ").next().unwrap_or_default();
+    if let Some(at) = page.rfind(" and ") {
+        if page[at..].contains(" more page") {
+            page = &page[..at];
+        }
+    }
+    CHECK_PAGES.contains(&plain(page).as_str())
+        || controls.any(|(role, name, value)| {
+            let name = plain(name);
+            // A box with a tick is a check that the person did already.
+            ["CheckBox", "Button", "RadioButton"].contains(&role)
+                && value != Some("on")
+                && (CHECKS.contains(&name.as_str()) || name.starts_with("hcaptcha checkbox"))
+        })
+}
+
 /// Does Enter send something in this window? True when a button there sends.
 pub fn enter_can_send<'a>(controls: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     static SENDS: LazyLock<Regex> = LazyLock::new(|| {
@@ -549,6 +600,69 @@ mod tests {
                 address_reason(address, "summarize this page").is_some(),
                 "{address}"
             );
+        }
+    }
+
+    #[test]
+    fn a_check_for_robots_is_seen_in_a_control_or_a_title() {
+        for (title, role, name) in [
+            ("Sign up", "CheckBox", "I'm not a robot"),
+            ("Sign up", "CheckBox", "I\u{2019}m not a robot"),
+            ("Shop", "CheckBox", "Verify you are human"),
+            ("Shop", "Button", "Press & Hold"),
+            (
+                "Form",
+                "CheckBox",
+                "hCaptcha checkbox with text 'I am human'. Select to start the challenge",
+            ),
+            ("Just a moment... - Google Chrome", "Button", "Back"),
+            (
+                "Just a moment... and 2 more pages - Personal - Microsoft\u{200b} Edge",
+                "Button",
+                "Back",
+            ),
+            ("Robot Check", "Button", "Back"),
+            (
+                "Attention Required! | Cloudflare - Mozilla Firefox",
+                "Button",
+                "Back",
+            ),
+        ] {
+            let found = is_human_check(title, [(role, name, None)].into_iter());
+            assert!(found, "{title} {role} {name}");
+        }
+        for (title, role, name, value) in [
+            (
+                "CAPTCHA - Wikipedia - Google Chrome",
+                "Text",
+                "I'm not a robot",
+                None,
+            ),
+            (
+                "News - Google Chrome",
+                "Hyperlink",
+                "I am not a robot",
+                None,
+            ),
+            (
+                "Just a moment of your time - Outlook",
+                "Button",
+                "Send",
+                None,
+            ),
+            (
+                "Are you a robot? How sites know - Google Chrome",
+                "Button",
+                "Back",
+                None,
+            ),
+            ("Jobs", "CheckBox", "I am human resources staff", None),
+            ("Chat", "Button", "Press and hold to record", None),
+            // The person did the check already.
+            ("Sign up", "CheckBox", "I'm not a robot", Some("on")),
+        ] {
+            let found = is_human_check(title, [(role, name, value)].into_iter());
+            assert!(!found, "{title} {role} {name}");
         }
     }
 

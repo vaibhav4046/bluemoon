@@ -682,6 +682,11 @@ impl Brain {
             }
 
             let elements = self.frames.elements();
+            if self.sees_human_check(&elements) {
+                let why = crate::hands::HUMAN_CHECK;
+                self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, why);
+                return RunResult::new(RunStatus::Stopped, why, turns);
+            }
             let observe_ms = t_obs.elapsed().as_secs_f64() * 1000.0;
             // Executor keeps physical desktop coordinates for `#N` presses; prompt gets
             // frame-space coordinates matching the downscaled screenshot 1-to-1.
@@ -1009,6 +1014,14 @@ impl Brain {
         }
     }
 
+    /// A check for robots is for the person: the agent touches nothing.
+    fn sees_human_check(&self, elements: &[UiaElement]) -> bool {
+        let seen = elements
+            .iter()
+            .map(|e| (e.role.as_str(), e.name.as_str(), e.value.as_deref()));
+        bluemoon_safety::target::is_human_check(&self.frames.title(), seen)
+    }
+
     /// Why this command needs a yes, from the name of the control that it
     /// lands on. Preview and Guide mode change nothing, so they do not ask.
     fn target_risk(&self, cmd: &Command) -> Option<String> {
@@ -1171,6 +1184,13 @@ impl Brain {
                             })
                             .unwrap_or_default();
                         let mut results = Vec::with_capacity(lines.len());
+                        let mut lines = lines;
+                        if self.sees_human_check(&self.executor.elements) {
+                            let why = crate::hands::HUMAN_CHECK;
+                            self.set_overlay_state(bluemoon_overlay::CompanionState::Paused, why);
+                            results.push(why.to_string());
+                            lines.clear();
+                        }
                         for line in lines {
                             let resolved_line = match resolve_live_refs(
                                 &line,
@@ -2139,6 +2159,31 @@ mod tests {
         assert!(ended
             .recv_timeout(std::time::Duration::from_millis(500))
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_robot_check_stops_the_picture_agent() {
+        struct Check;
+        impl FrameSource for Check {
+            fn frame(&mut self) -> Option<FrameSnapshot> {
+                None
+            }
+            fn elements(&mut self) -> Vec<UiaElement> {
+                Vec::new()
+            }
+            fn hwnd(&self) -> Option<isize> {
+                None
+            }
+            fn title(&self) -> String {
+                "Just a moment... - Google Chrome".into()
+            }
+        }
+        let provider = MockProvider::new("mock:x", MockProvider::text_pieces("click 1 2\n"));
+        let mut b = brain_with(provider, Mode::DryRun, Box::new(DenyAll));
+        b.frames = Box::new(Check);
+        let r = b.run("tidy these files").await;
+        assert_eq!(r.status, RunStatus::Stopped);
+        assert_eq!(r.summary, crate::hands::HUMAN_CHECK);
     }
 
     #[tokio::test]

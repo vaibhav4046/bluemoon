@@ -255,6 +255,25 @@ impl Act {
 pub(crate) const STOPPED: &str = "stopped by the user";
 pub const HIDDEN: &str = "you hid this application from Blue Moon";
 pub const WINDOW_CHANGED: &str = "another window came to the front";
+/// A check for robots is for the person. This is what Blue Moon says.
+pub const HUMAN_CHECK: &str = "Do the robot check, then say continue.";
+
+/// Read the window. A check for robots is for the person, so the work ends.
+fn read_window(window: &mut dyn Window) -> Result<Vec<UiaElement>, String> {
+    let controls = window.read()?;
+    let seen = controls
+        .iter()
+        .map(|c| (c.role.as_str(), c.name.as_str(), c.value.as_deref()));
+    if bluemoon_safety::target::is_human_check(&window.title(), seen) {
+        return Err(HUMAN_CHECK.into());
+    }
+    Ok(controls)
+}
+
+/// True for an error after which no other line may run.
+fn ends_work(error: &str) -> bool {
+    [WINDOW_CHANGED, HIDDEN, HUMAN_CHECK].contains(&error)
+}
 
 /// The window that the agent works in. The real one uses UI Automation.
 pub trait Window {
@@ -1092,7 +1111,7 @@ impl Changes {
                 break;
             }
             window.pause();
-            let now = window.read()?;
+            let now = read_window(window)?;
             for ((action, control), result) in work.iter().zip(&mut results) {
                 if result.is_some() {
                     continue;
@@ -1519,7 +1538,7 @@ fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaEleme
             break;
         }
         let began = std::time::Instant::now();
-        let seen = window.read();
+        let seen = read_window(window);
         if began.elapsed() > SLOW_READ {
             eprintln!(
                 "        the screen read took {} s",
@@ -1539,7 +1558,7 @@ fn first_read(window: &mut dyn Window, only_opened: bool) -> Result<Vec<UiaEleme
                 // A picture or an empty page has no controls. Then these count.
                 last = Ok(controls);
             }
-            Err(e) if e == WINDOW_CHANGED || e == HIDDEN => return Err(e),
+            Err(e) if ends_work(&e) => return Err(e),
             Err(e) if last.is_err() => last = Err(e),
             Err(_) => {}
             Ok(_) => {}
@@ -1834,9 +1853,7 @@ async fn work(
                         }
                         // The proof is right, but a part of the task can be open.
                         Ok(true) => break,
-                        Err(e) if e == WINDOW_CHANGED || e == HIDDEN => {
-                            return give_up(&so_far, &e)
-                        }
+                        Err(e) if ends_work(&e) => return give_up(&so_far, &e),
                         _ => {}
                     }
                     so_far.history.push(format!(
@@ -1933,7 +1950,7 @@ async fn work(
                         Ok(false) => break,
                         Err(outcome) => return outcome,
                     }
-                    found = window.read().and_then(|list| {
+                    found = read_window(window).and_then(|list| {
                         now = list;
                         chain::only_one(&now, name, window.is_cut())
                     });
@@ -1942,7 +1959,7 @@ async fn work(
                 let found = found.and_then(|c| c.ok_or_else(|| "no such control".to_string()));
                 match found {
                     Ok(control) => Some(control),
-                    Err(e) if e == WINDOW_CHANGED || e == HIDDEN => return give_up(&so_far, &e),
+                    Err(e) if ends_work(&e) => return give_up(&so_far, &e),
                     Err(e) => {
                         eprintln!("        {action:?} {name:?}: {e}");
                         so_far
@@ -1955,11 +1972,11 @@ async fn work(
                 let old = controls.iter().find(|c| c.id == number);
                 if left.take().is_some() {
                     window.pause();
-                    now = window.read().unwrap_or_default();
+                    now = read_window(window).unwrap_or_default();
                     // Not there yet: the window is still busy, so wait for it.
                     if old.is_some_and(|c| again(c, &now).is_none()) {
                         window.settle();
-                        now = window.read().unwrap_or_default();
+                        now = read_window(window).unwrap_or_default();
                     }
                 }
                 // An earlier line can move or replace the controls.
@@ -1975,8 +1992,12 @@ async fn work(
                 }
                 found
             } else {
-                if left.is_some() {
+                if let Some(step) = &left {
                     window.settle();
+                    // A page that just opened can be a check: no key goes there.
+                    if step.is_page && matches!(read_window(window), Err(e) if e == HUMAN_CHECK) {
+                        return give_up(&so_far, HUMAN_CHECK);
+                    }
                 }
                 None
             };
@@ -2080,9 +2101,7 @@ async fn work(
                     });
                     so_far.history.push(format!("{action:?}{named}: {said}"));
                 }
-                Err(e) if e == WINDOW_CHANGED || e == STOPPED || e == HIDDEN => {
-                    return give_up(&so_far, &e)
-                }
+                Err(e) if ends_work(&e) || e == STOPPED => return give_up(&so_far, &e),
                 Err(e) => {
                     // A part of the items can be in the new folder.
                     so_far.is_changed |= matches!(action, Act::File(FileAct::Move(..)));
@@ -2125,6 +2144,9 @@ fn give_up(so_far: &SoFar, why: &str) -> Outcome {
     }
     if why == HIDDEN {
         return Outcome::Stopped(format!("I stopped: {HIDDEN}."));
+    }
+    if why == HUMAN_CHECK {
+        return Outcome::Stopped(why.into());
     }
     if why == WINDOW_CHANGED {
         return Outcome::Stopped("Another window came to the front, so I stopped.".into());
@@ -3316,6 +3338,16 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Stopped("Stopped.".into()));
         assert!(ended.recv_timeout(Duration::from_millis(500)).is_ok());
+    }
+
+    #[test]
+    fn a_robot_check_is_left_to_the_person() {
+        let mut page = Form::new();
+        page.controls[3] = control(4, "CheckBox", "I'm not a robot", Some("off"));
+        let (outcome, prompts) = go(&mut page, &["press #4"]);
+        assert_eq!(outcome, Outcome::Stopped(HUMAN_CHECK.into()));
+        assert!(prompts.is_empty(), "{prompts:?}");
+        assert!(page.pressed.is_empty());
     }
 
     #[test]

@@ -168,6 +168,7 @@ pub(crate) fn stalled_model() -> (
 #[cfg(test)]
 pub(crate) struct FakeDesktop {
     pub asked: Mutex<Vec<String>>,
+    pub waits: AtomicBool,
     status: &'static str,
 }
 
@@ -176,6 +177,7 @@ impl FakeDesktop {
     pub fn new(status: &'static str) -> Self {
         Self {
             asked: Mutex::default(),
+            waits: AtomicBool::new(false),
             status,
         }
     }
@@ -204,6 +206,9 @@ impl bluemoon_mcp::DesktopControl for FakeDesktop {
             summary: String::new(),
         };
         Ok((1..=count).map(task).collect())
+    }
+    fn has_waiting(&self) -> bool {
+        self.waits.load(Ordering::SeqCst)
     }
     fn act(&self, _: &[String]) -> Result<Vec<String>, String> {
         Ok(Vec::new())

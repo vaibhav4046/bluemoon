@@ -899,7 +899,7 @@ pub fn listen(
             // "yes" to a task that Blue Moon offered.
             let accepted = for_us
                 .as_ref()
-                .and_then(|_| session.accepted_task(&sentence));
+                .and_then(|_| session.accepted_task(&sentence, desktop.as_ref()));
             let mut decided = accepted.is_some();
             if let Some(task) = accepted {
                 action = Action::Command(task);

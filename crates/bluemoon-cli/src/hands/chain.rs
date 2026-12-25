@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bluemoon_uia::UiaElement;
 
-use super::{first_read, has_page, is_browser_title, new_lines, page_of, Act, Window};
+use super::{first_read, has_page, is_browser_title, new_lines, page_of, read_window, Act, Window};
 
 /// Reads of a new window until the named control is there.
 const NAME_LOOKS: usize = 6;
@@ -213,7 +213,7 @@ pub(super) fn find_after(
         }
         if look + 1 < NAME_LOOKS {
             window.wait_for_page();
-            controls = window.read()?;
+            controls = read_window(window)?;
         }
     }
     Err(why.into())
@@ -251,7 +251,7 @@ pub(super) fn wait_for_proof(
 ) -> Result<bool, String> {
     for look in 0..PROOF_LOOKS {
         // Reading also checks that the window is still the one of the task.
-        let controls = window.read()?;
+        let controls = read_window(window)?;
         if is_shown(proof, &window.title(), &controls, opened) {
             return Ok(true);
         }
