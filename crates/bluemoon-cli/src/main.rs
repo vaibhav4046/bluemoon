@@ -869,6 +869,10 @@ async fn run(args: RunArgs, config_path: Option<std::path::PathBuf>) -> i32 {
             eprintln!("live send error: {e}");
             return 1;
         }
+        // A spoken "stop" ends the session, also in the middle of a tool call.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        brain = brain.with_stop(stop.clone());
+        let _ear = bluemoon_cli::ear::OwnEar::start(cfg.clone(), stop);
         brain.run_live(live.as_mut()).await
     } else {
         brain.run(&args.task).await

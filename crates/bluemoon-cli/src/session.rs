@@ -541,20 +541,27 @@ impl Session {
     }
 
     /// The offered task, when these words accept it. Other words cancel it.
-    pub fn accepted_task(&mut self, words: &str) -> Option<String> {
+    /// A "yes" that began before the offer is about something else.
+    pub fn accepted_task(&mut self, words: &str, began: Instant) -> Option<String> {
         let (task, asked) = self.offered_task.take()?;
-        (is_yes(words) && asked.elapsed() < Duration::from_secs(15)).then_some(task)
+        let is_about_it = began >= asked && asked.elapsed() < Duration::from_secs(15);
+        (is_yes(words) && is_about_it).then_some(task)
     }
 
-    /// Do the steps of a routine in a row. A step that fails ends the row.
+    /// Do the steps of a routine in a row. A step that fails ends the row, and
+    /// so does a stop: `is_stopped` is true when one was said meanwhile.
     pub fn routine(
         &mut self,
         steps: &[String],
         desktop: &dyn DesktopControl,
+        is_stopped: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         /// A long agent step gets this time.
         const LONGEST: Duration = Duration::from_secs(120);
         for (n, step) in steps.iter().enumerate() {
+            if is_stopped() {
+                break;
+            }
             self.say(&format!("{} of {}: {step}", n + 1, steps.len()));
             let newest = desktop.tasks()?.iter().map(|t| t.id).max();
             // The user saved this step, so it needs no "confirm". The
@@ -567,7 +574,8 @@ impl Session {
             }
             // The next step waits for an agent task. Its words must not change it.
             let began = Instant::now();
-            while began.elapsed() < LONGEST
+            while !is_stopped()
+                && began.elapsed() < LONGEST
                 && desktop.tasks()?.iter().any(|t| t.status == "running")
             {
                 std::thread::sleep(Duration::from_millis(200));
@@ -790,7 +798,13 @@ impl Session {
                 }
                 Ok(())
             }
-            Action::Stop => desktop.stop(),
+            Action::Stop => {
+                #[cfg(windows)]
+                {
+                    self.captions = None;
+                }
+                desktop.stop()
+            }
             Action::Sleep | Action::Wake | Action::Control(_) | Action::Ignore => Ok(()),
         }
     }
@@ -826,8 +840,36 @@ mod tests {
         let steps = ["tidy these messy things", "polish those rough drafts"]
             .map(|task| format!("Blue Moon, {task}"));
         let mut session = Session::new(Arc::default(), None);
-        session.routine(&steps, &desktop).unwrap();
+        session.routine(&steps, &desktop, &|| false).unwrap();
         assert_eq!(desktop.asked.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_heard_stop_ends_the_routine_in_the_middle_of_a_step() {
+        // The step runs for ever, as a long agent task does.
+        let desktop = crate::guard::FakeDesktop::new("running");
+        let steps = ["tidy these messy things", "polish those rough drafts"]
+            .map(|task| format!("Blue Moon, {task}"));
+        let mut session = Session::new(Arc::default(), None);
+        let began = Instant::now();
+        let is_stopped = || began.elapsed() > Duration::from_millis(300);
+        session.routine(&steps, &desktop, &is_stopped).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert_eq!(desktop.asked.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_yes_from_before_the_offer_does_not_start_the_task() {
+        let mut session = Session::new(Arc::default(), None);
+        let early = Instant::now();
+        session.offer_task("tidy the desk");
+        assert_eq!(
+            session.accepted_task("yes", early - Duration::from_millis(1)),
+            None
+        );
+        session.offer_task("tidy the desk");
+        let task = session.accepted_task("yes", Instant::now());
+        assert_eq!(task.as_deref(), Some("tidy the desk"));
     }
 
     #[test]

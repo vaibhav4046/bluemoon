@@ -12,6 +12,7 @@ pub mod compose;
 pub mod consent;
 pub mod desktop;
 pub mod doctor;
+pub mod ear;
 pub mod edit;
 pub mod executor;
 pub mod files;

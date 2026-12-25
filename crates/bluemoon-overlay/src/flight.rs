@@ -195,63 +195,6 @@ impl ClickRipple {
     }
 }
 
-/// Type-on speech bubble shown beside the Drop (`say "..."`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpeechBubble {
-    pub text: String,
-    pub start_ms: u64,
-}
-
-impl SpeechBubble {
-    pub const FADE_MS: u64 = 400;
-
-    pub fn new(text: impl Into<String>, start_ms: u64) -> Self {
-        Self {
-            text: text.into(),
-            start_ms,
-        }
-    }
-
-    fn type_duration_ms(&self) -> u64 {
-        let chars = self.text.chars().count() as u64;
-        (chars * 22).min(900)
-    }
-
-    fn hold_end_ms(&self) -> u64 {
-        let words = self.text.split_whitespace().count() as u64;
-        self.start_ms + self.type_duration_ms() + 3000 + words * 40
-    }
-
-    pub fn visible_chars(&self, now_ms: u64) -> usize {
-        let total = self.text.chars().count();
-        if total == 0 {
-            return 0;
-        }
-        let type_ms = self.type_duration_ms().max(1);
-        let per_char = (type_ms as f32 / total as f32).max(1.0);
-        let elapsed = now_ms.saturating_sub(self.start_ms) as f32;
-        ((elapsed / per_char) as usize).min(total)
-    }
-
-    pub fn visible_text(&self, now_ms: u64) -> String {
-        let n = self.visible_chars(now_ms);
-        self.text.chars().take(n).collect()
-    }
-
-    pub fn opacity(&self, now_ms: u64) -> f32 {
-        let fade_start = self.hold_end_ms();
-        if now_ms < fade_start {
-            return 1.0;
-        }
-        let past = now_ms - fade_start;
-        (1.0 - past as f32 / Self::FADE_MS as f32).max(0.0)
-    }
-
-    pub fn expired(&self, now_ms: u64) -> bool {
-        now_ms > self.hold_end_ms().saturating_add(Self::FADE_MS)
-    }
-}
-
 /// Sampled polygon vertices for Freefall's Drop silhouette centered at `(cx, cy)`
 /// with circular body `radius` and tip pointing toward `-135 deg + tilt_deg`.
 pub fn drop_outline(cx: f32, cy: f32, radius: f32, tilt_deg: f32) -> Vec<(f32, f32)> {
@@ -320,17 +263,6 @@ mod tests {
         assert!(b.1 < a.1);
         assert!(r.finished(100 + ClickRipple::DURATION_MS));
         assert_eq!(r.state(100 + ClickRipple::DURATION_MS), None);
-    }
-
-    #[test]
-    fn speech_bubble_types_on_holds_and_expires() {
-        let b = SpeechBubble::new("Opening Notepad now", 1000);
-        assert!(b.visible_chars(1000) <= 1);
-        assert_eq!(b.visible_text(2000), "Opening Notepad now");
-        assert_eq!(b.opacity(2000), 1.0);
-        assert!(!b.expired(2000));
-        assert!(b.expired(10_000));
-        assert_eq!(b.opacity(10_000), 0.0);
     }
 
     #[test]
