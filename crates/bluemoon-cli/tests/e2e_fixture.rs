@@ -601,5 +601,17 @@ fn window_control_arranges_the_fixture() {
         "left tile hugs the work-area edge: {after:?} vs {before:?}"
     );
 
+    let corner = |name| {
+        bluemoon_core::winlist::arrange(fixture.hwnd, name).expect("arrange corner");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        bluemoon_core::winlist::find_window("Blue Moon e2e fixture")
+            .expect("still listed")
+            .rect
+    };
+    let (first, last) = (corner("top-left"), corner("bottom-right"));
+    assert!(last.x > first.x && last.y > first.y, "{first:?} {last:?}");
+    // With one screen this says so. It never loses the window.
+    let _ = bluemoon_core::winlist::arrange(fixture.hwnd, "next-screen");
+
     bluemoon_core::winlist::arrange(fixture.hwnd, "restore").expect("restore");
 }

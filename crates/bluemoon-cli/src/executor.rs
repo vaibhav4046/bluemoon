@@ -605,6 +605,14 @@ fn looks_like_domain(s: &str) -> bool {
 /// Act on a top-level window: switch to it, arrange it, or ask it to close.
 #[cfg(windows)]
 fn window_action(action: &str, app: &str) -> ExecOutcome {
+    if action == "corners" {
+        return match bluemoon_core::winlist::arrange_corners() {
+            Ok(count) => ExecOutcome::Ran {
+                detail: format!("window corners: {count} windows"),
+            },
+            Err(reason) => ExecOutcome::Failed { reason },
+        };
+    }
     let Some(w) = bluemoon_core::winlist::find_window(app) else {
         return ExecOutcome::Failed {
             reason: if app.is_empty() {
