@@ -773,7 +773,10 @@ pub fn listen(
                     Action::Command(task) => {
                         !is_direct_rule(task)
                             && !crate::compose::is_job(task)
-                            && !(has_name && is_many_steps(task))
+                            // A heard address can be wrong, and that call corrects it.
+                            && !(has_name
+                                && is_many_steps(task)
+                                && !crate::stream::names_an_address(task))
                     }
                     _ => false,
                 };

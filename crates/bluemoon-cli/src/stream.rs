@@ -128,8 +128,21 @@ fn plain_end(part: &str) -> String {
     part.trim_end_matches([',', '.', ';', ' ']).to_string()
 }
 
+/// True when the words hold a web address such as "github.com". The recognizer
+/// often hears an address wrong.
+pub fn names_an_address(words: &str) -> bool {
+    words.split_whitespace().any(|word| {
+        word.trim_end_matches(['.', ',', '?', '!'])
+            .rsplit_once('.')
+            .is_some_and(|(name, end)| {
+                !name.is_empty() && end.len() >= 2 && end.chars().all(|c| c.is_ascii_alphabetic())
+            })
+    })
+}
+
 /// True when a part can run before the sentence ends: it is easy to undo, and
-/// it never sends, confirms or closes.
+/// it never sends, confirms or closes. An address waits for the whole
+/// sentence, which helps to correct it.
 pub fn may_run_early(part: &str) -> bool {
     let said = key(part);
     let sends = said.starts_with("press")
@@ -141,6 +154,7 @@ pub fn may_run_early(part: &str) -> bool {
         .iter()
         .any(|w| said.split(' ').any(|s| s == *w));
     !sends
+        && !names_an_address(part)
         && close_target(&said).is_none()
         && matches!(route_in(part, true, true), Action::Command(_))
 }
@@ -396,5 +410,17 @@ mod tests {
         );
         assert_eq!(opens("Go to YouTube"), Some("youtube".into()));
         assert_eq!(opens("mute"), None);
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::may_run_early;
+
+    #[test]
+    fn a_heard_address_waits_for_the_whole_sentence() {
+        assert!(!may_run_early("go to arcive.org"));
+        assert!(!may_run_early("open gethub.com."));
+        assert!(may_run_early("open Chrome"));
     }
 }
