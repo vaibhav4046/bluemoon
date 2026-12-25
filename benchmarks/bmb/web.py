@@ -80,9 +80,10 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();}'
 $a=[System.Windows.Automation.AutomationElement]
 $root=$a::FromHandle([W]::GetForegroundWindow())
-$edit=New-Object System.Windows.Automation.PropertyCondition($a::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
-foreach($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$edit)){
- if($e.Current.Name -match 'Address'){$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value;break}}
+# The first match only: a search of every box on a large page can take over 30 s.
+$bar=New-Object System.Windows.Automation.PropertyCondition($a::NameProperty,'Address and search bar')
+$e=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$bar)
+if($e){$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value}
 '''
 
 

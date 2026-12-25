@@ -578,6 +578,27 @@ fn is_what_it_opened(name: &str, since: Duration, title: &str, exe: &str) -> boo
             || program.trim_end_matches(".exe").starts_with(&name))
 }
 
+/// Why a first "done" is not taken yet.
+fn why_doubt(
+    failed: Option<&str>,
+    only_opened: bool,
+    unshown: bool,
+    no_work: bool,
+) -> Option<String> {
+    let doubt = if let Some(step) = failed {
+        return Some(format!("this did not work: {step}. Try another way"));
+    } else if only_opened {
+        "you only opened a page. If the task needs more on it, do that"
+    } else if unshown {
+        "a box did not show the text that you typed. Check that the window shows the result"
+    } else if no_work {
+        "no step was done yet"
+    } else {
+        return None;
+    };
+    Some(doubt.to_string())
+}
+
 /// True when the chord needs a yes. Enter and Space alone depend on what they
 /// go to.
 fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
@@ -1258,6 +1279,8 @@ pub async fn run(
     let mut failed: Option<String> = None;
     let mut is_warned = false;
     let mut only_opened = false;
+    // Typed text that no box shows: the next step can have used an empty box.
+    let mut unshown = false;
     let mut is_told_to_read = false;
     let mut typed: Option<Typed> = None;
     // The search field that got text in the last step.
@@ -1336,15 +1359,9 @@ pub async fn run(
             match first {
                 // "done" together with work is a promise. Look first.
                 Act::Done(said) if !works => {
-                    let doubt = match &failed {
-                        Some(step) => format!("this did not work: {step}. Try another way"),
-                        None if only_opened => {
-                            "you only opened a page. If the task needs more on it, do that".into()
-                        }
-                        None => "no step was done yet".to_string(),
-                    };
                     let no_work = worked.is_empty() && !is_question(&task);
-                    if !is_warned && (failed.is_some() || no_work || only_opened) {
+                    let doubt = why_doubt(failed.as_deref(), only_opened, unshown, no_work);
+                    if let Some(doubt) = doubt.filter(|_| !is_warned) {
                         is_warned = true;
                         // The same window is no reason to give up here.
                         before.clear();
@@ -1499,6 +1516,7 @@ pub async fn run(
                     let what = control.as_ref().map_or("a key", |c| c.name.as_str());
                     worked.push(what.to_string());
                     only_opened = matches!(action, Act::Open(_));
+                    unshown |= said.contains("does not show it");
                     if let Act::Type(text) = action {
                         let title = same_window(&window.title());
                         typed = Some((text.clone(), window.focused(), title));
@@ -2812,6 +2830,16 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn done_after_a_box_that_shows_nothing_is_doubted() {
+        let doubt = why_doubt(None, false, true, false).unwrap();
+        assert!(doubt.contains("did not show"), "{doubt}");
+        assert_eq!(why_doubt(None, false, false, false), None);
+        assert!(why_doubt(Some("Submit"), true, true, true)
+            .unwrap()
+            .contains("Submit"));
+    }
 
     #[test]
     fn a_stranger_that_shares_letters_is_not_what_was_opened() {
