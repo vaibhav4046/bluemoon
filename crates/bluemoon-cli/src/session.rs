@@ -68,6 +68,8 @@ pub struct Session {
     wrote: Option<(Instant, isize)>,
     /// The window of the text that "scratch that" erases.
     typed_in: Option<isize>,
+    /// The drive or folder that the person went to, for the next sentence.
+    place: Option<(String, Instant)>,
     /// The last calculation, for "type the answer".
     pub answer: Option<String>,
     #[cfg(windows)]
@@ -109,6 +111,8 @@ fn talks_back(words: &str) -> bool {
     }
 }
 
+/// "Go to D drive" counts for the next orders for this long.
+const PLACE_LASTS: Duration = Duration::from_secs(90);
 /// How long a new window gets to show its name.
 const OPEN_WAIT: Duration = Duration::from_secs(8);
 /// A page with no text field that says so gets this time, then the words.
@@ -348,6 +352,97 @@ impl Session {
         Some(done)
     }
 
+    /// Open a place, or find, open or play a file of this PC. `None` when it is
+    /// not here and can be elsewhere, such as a song on a website.
+    fn local(&mut self, wish: crate::local::Local) -> Option<Result<(), String>> {
+        use crate::files::find::{self, Wanted};
+        use crate::local::{folder_of, Local, Verb};
+        let (verb, what, place, is_folder, is_sure) = match wish {
+            Local::Place(place) => {
+                self.place = Some((place.clone(), Instant::now()));
+                return Some(crate::executor::show(&place).map(|()| {
+                    self.say(&format!("{} is open", crate::local::name_of(&place)));
+                }));
+            }
+            Local::File {
+                verb,
+                what,
+                place,
+                is_folder,
+                is_sure,
+            } => (verb, what, place, is_folder, is_sure),
+        };
+        // "Go to D drive" and then "play Inception": the same place.
+        let recent = self
+            .place
+            .take()
+            .filter(|(_, at)| at.elapsed() < PLACE_LASTS)
+            .map(|(place, _)| place);
+        let is_sure = is_sure || recent.is_some();
+        let place = place.or(recent);
+        let mut wanted = Wanted::new(&what);
+        if verb == Verb::Play {
+            wanted = wanted.to_play();
+        }
+        if is_folder {
+            wanted = wanted.folder();
+        }
+        if is_sure {
+            self.say(&format!("Looking for {what}"));
+        }
+        let inside = place.as_deref().and_then(folder_of);
+        let found = match (&inside, is_sure) {
+            (Some(folder), _) => {
+                find::look(&wanted, std::slice::from_ref(folder), find::DRIVE_TIME)
+            }
+            (None, true) => find::look(&wanted, &find::everywhere(), find::DRIVE_TIME),
+            // A song: only a short look, because it is often on a website.
+            (None, false) => find::look(&wanted, &find::places(), Duration::from_millis(600)),
+        };
+        let Some(best) = found.first() else {
+            let where_ = place.map_or("this PC".to_string(), |p| crate::local::name_of(&p));
+            return is_sure.then(|| Err(format!("I found no \"{what}\" on {where_}.")));
+        };
+        self.place = inside.and(place).map(|p| (p, Instant::now()));
+        let name = best
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let others = found.iter().filter(|f| f.score == best.score).count() - 1;
+        let more = match others {
+            0 => String::new(),
+            n => format!(". {n} more fit"),
+        };
+        let done = match verb {
+            Verb::Find if !is_folder => {
+                find::reveal(&best.path).map(|()| format!("Here is {name}{more}"))
+            }
+            _ => {
+                let runs = !is_folder && crate::hands::is_program_file(&name);
+                if runs && !self.agrees(&format!("Run {name}? It is a program.")) {
+                    return Some(Err("You did not agree, so I stopped.".into()));
+                }
+                let verb = if verb == Verb::Play {
+                    "Playing"
+                } else {
+                    "Opened"
+                };
+                crate::executor::show(&best.path.display().to_string())
+                    .map(|()| format!("{verb} {name}{more}"))
+            }
+        };
+        Some(done.map(|said| self.say(&said)))
+    }
+
+    /// Ask one question in the island. No island means no.
+    fn agrees(&self, question: &str) -> bool {
+        const TIME: Duration = Duration::from_secs(30);
+        self.overlay.as_ref().is_some_and(|island| {
+            crate::guard::while_asking(|| island.ask(question, TIME)) == Some(true)
+        })
+    }
+
     /// Scroll in the window in front, or click at the pointer. No model.
     #[cfg(windows)]
     fn point(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
@@ -358,6 +453,7 @@ impl Session {
         // "press it" means a click where the pointer is.
         let is_press =
             words.starts_with("press") || ["click it", "click that"].contains(&words.as_str());
+        let is_press = is_press || crate::phrases::is_click_here(&words);
         let words = if is_press { "click".to_string() } else { words };
         let window = bluemoon_core::winlist::foreground()?;
         let pointer = if words.contains("click") {
@@ -705,6 +801,11 @@ impl Session {
                 #[cfg(windows)]
                 if let Some(result) = self.point(&task, desktop) {
                     return result;
+                }
+                if let Some(local) = crate::local::parse(&task) {
+                    if let Some(result) = self.local(local) {
+                        return result;
+                    }
                 }
                 if let Some(names) = open_many(&task) {
                     let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();

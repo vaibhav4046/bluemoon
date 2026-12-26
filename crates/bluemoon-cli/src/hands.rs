@@ -1399,7 +1399,7 @@ fn act(
             Ok(said)
         }
         Act::Find(words) => {
-            let places = files::find::places();
+            let places = files::find::everywhere();
             let found = files::find::find(words, &places);
             known.found = found.iter().map(|f| f.path.clone()).collect();
             if found.is_empty() {

@@ -130,7 +130,8 @@ pub fn is_talk_about_search(text: &str) -> bool {
 /// True when command mode can run this without a model. Other speech is
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
-    crate::voice_ui::parse(words).is_some()
+    crate::local::parse(words).is_some()
+        || crate::voice_ui::parse(words).is_some()
         || crate::compose::parse(words).is_some()
         || crate::edit::keys(words).is_some()
         || close_target(words).is_some()
@@ -304,6 +305,29 @@ pub fn file_ask(task: &str) -> Option<FileAsk> {
 
 /// Scrolls and clicks that need a place on the screen, but no model.
 pub fn at_pointer(words: &str) -> bool {
+    is_click_here(words) || at_pointer_plainly(words)
+}
+
+/// "Where my cursor is, just click on that". Real words of the first user: once
+/// they became "show numbers".
+pub fn is_click_here(words: &str) -> bool {
+    const POINTER: &[&str] = &["cursor", "mouse", "pointer"];
+    const CLICK: &[&str] = &["click", "press", "tap"];
+    const REST: &[&str] = &[
+        "where", "my", "the", "is", "are", "it", "there", "here", "just", "on", "that", "this",
+        "at", "place", "now", "please", "and", "right", "to", "a", "do", "left", "position", "i",
+        "am", "pointing", "have", "s",
+    ];
+    let all: Vec<&str> = words.split(' ').collect();
+    let has = |list: &[&str]| all.iter().any(|w| list.contains(w));
+    has(POINTER)
+        && has(CLICK)
+        && all
+            .iter()
+            .all(|w| POINTER.contains(w) || CLICK.contains(w) || REST.contains(w))
+}
+
+fn at_pointer_plainly(words: &str) -> bool {
     [
         "scroll",
         "again",

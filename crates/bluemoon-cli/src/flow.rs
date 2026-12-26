@@ -311,6 +311,7 @@ fn is_direct_rule(task: &str) -> bool {
         || is_guide(&k)
         || file_ask(task).is_some()
         || at_pointer(&k)
+        || crate::local::parse(task).is_some()
         || open_many(&k).is_some()
         || crate::compose::parse(task).is_some()
         || crate::voice_ui::parse(task).is_some()
@@ -1376,6 +1377,72 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command that the rules make of a sentence, with no model.
+    fn decided(said: &str) -> Option<String> {
+        let words = crate::phrases::after_wake(said).unwrap_or_else(|| said.to_string());
+        let better = repair(&words).unwrap_or(words);
+        match route_in(&better, true, true) {
+            Action::Command(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_real_words_of_people_about_their_pc_never_open_a_website() {
+        use crate::local::{parse, Local};
+        if !crate::local::drives().contains(&'D') {
+            return;
+        }
+        for said in [
+            "Hey Blue Moon go to D Drive",
+            "Blue Moon, locate D drive",
+            "Blue Moon, open the D drive",
+            "Hey Blue Moon, can you go to my D drive please",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            assert_eq!(
+                parse(&task),
+                Some(Local::Place("D:\\".into())),
+                "{said}: {task}"
+            );
+            assert!(is_direct_rule(&task), "{said} needs no model");
+        }
+        for said in [
+            "Blue Moon, locate D drive and navigate the file holiday and play it",
+            "Blue Moon, go to D drive, find Inception and play it",
+            "Blue Moon, play the movie Inception from D drive",
+            "Blue Moon, open the folder called taxes on the D drive",
+            "Blue Moon, find the file passport",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            let is_file = matches!(parse(&task), Some(Local::File { is_sure: true, .. }));
+            assert!(is_file, "{said}: {task}");
+            assert!(is_direct_rule(&task), "{said} needs no model");
+            assert!(
+                !crate::stream::may_run_early(&task),
+                "{said} is not complete"
+            );
+            let parts = crate::stream::split(&task);
+            assert!(parts.done.is_empty(), "{said}: {:?}", parts.done);
+        }
+    }
+
+    #[test]
+    fn click_where_the_cursor_is_means_a_click() {
+        for said in [
+            "Hey Blue Moon, uh where my cursor is just click on that.",
+            "Where my cursor is, just click on that.",
+            "Blue Moon, click where my mouse is",
+            "Blue Moon, click at the pointer",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            assert!(crate::phrases::is_click_here(&key(&task)), "{said}: {task}");
+        }
+        for other in ["click the mouse settings button", "where is my cursor"] {
+            assert!(!crate::phrases::is_click_here(other), "{other}");
+        }
+    }
 
     #[test]
     fn the_ear_gets_short_sentences_and_nothing_after_stop_listening() {

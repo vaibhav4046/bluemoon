@@ -4,14 +4,33 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{ending, name_of, PICTURES, VIDEOS};
 
 const MOST: usize = 8;
 const TIME: Duration = Duration::from_secs(3);
+/// A full drive needs longer.
+pub(crate) const DRIVE_TIME: Duration = Duration::from_secs(8);
+/// Threads that read folders. A disk answers many small questions at once.
+const READERS: usize = 8;
 /// Folders of tools. A person does not look for these files.
-const SKIPPED: &[&str] = &["node_modules", "target", "venv", "__pycache__", "appdata"];
+const SKIPPED: &[&str] = &[
+    "node_modules",
+    "target",
+    "venv",
+    "site-packages",
+    "__pycache__",
+    "appdata",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "$recycle.bin",
+    "system volume information",
+];
+const SONGS: &[&str] = &["mp3", "m4a", "wav", "flac", "aac", "ogg", "wma", "opus"];
 /// Words that say what kind of file it is.
 const KINDS: &[(&[&str], &[&str])] = &[
     (&["pdf", "pdfs"], &["pdf"]),
@@ -20,10 +39,7 @@ const KINDS: &[(&[&str], &[&str])] = &[
         PICTURES,
     ),
     (&["video", "videos", "film", "movie"], VIDEOS),
-    (
-        &["song", "songs", "music", "recording", "audio"],
-        &["mp3", "m4a", "wav", "flac", "aac", "ogg"],
-    ),
+    (&["song", "songs", "music", "recording", "audio"], SONGS),
     (
         &["document", "documents"],
         &["docx", "doc", "odt", "rtf", "pdf", "txt", "md"],
@@ -45,7 +61,23 @@ const SMALL: &[&str] = &[
 pub(crate) struct Found {
     pub path: PathBuf,
     changed: SystemTime,
-    score: u32,
+    pub score: u32,
+}
+
+/// Does this word say only what kind of file it is?
+pub(crate) fn is_kind(word: &str) -> bool {
+    KINDS.iter().any(|(names, _)| names.contains(&word))
+}
+
+/// The folders of the person, and the drives beside the one of Windows.
+pub(crate) fn everywhere() -> Vec<PathBuf> {
+    let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let others = crate::local::drives()
+        .iter()
+        .map(|d| format!("{d}:\\"))
+        .filter(|root| !root.starts_with(&windows))
+        .map(PathBuf::from);
+    places().into_iter().chain(others).collect()
 }
 
 /// The folders of the person that are on this PC.
@@ -72,93 +104,202 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// How well a file fits. `None` when a word that names it is nowhere.
-fn score(path: &Path, wanted: &[String], kinds: &[&str]) -> Option<u32> {
-    let name = name_of(path);
-    if !kinds.is_empty() && !kinds.contains(&ending(&name).as_str()) {
-        return None;
+/// Is one word of a name the spoken word, or does it sound like it? A name is
+/// often heard with another spelling: "orchid" and "ORCID".
+fn fit(has: &[String], want: &str) -> u32 {
+    if has.iter().any(|w| w == want) {
+        return 4;
     }
-    let in_name = words(&name);
-    let in_folder = words(&path.parent().map(name_of).unwrap_or_default());
     // "invoices" finds "invoice", and "tax" finds "taxes".
-    let fits = |has: &[String], want: &str| {
-        let stem = want
-            .strip_suffix('s')
-            .filter(|s| s.len() > 2)
-            .unwrap_or(want);
-        has.iter().any(|w| w.starts_with(stem))
+    let stem = want
+        .strip_suffix('s')
+        .filter(|s| s.len() > 2)
+        .unwrap_or(want);
+    if has.iter().any(|w| w.starts_with(stem)) {
+        return 3;
+    }
+    let near = |w: &String| {
+        want.len() >= 5
+            && w.len() >= 4
+            && crate::words::distance(w, want) <= want.len() / 5
+            && w.starts_with(&want[..want.chars().next().map_or(0, char::len_utf8)])
     };
+    u32::from(has.iter().any(near)) * 2
+}
+
+/// How well an item fits. `None` when a word that names it is nowhere.
+fn score(path: &Path, wanted: &[String]) -> Option<u32> {
+    let in_name = words(&name_of(path));
+    let in_folder = words(&path.parent().map(name_of).unwrap_or_default());
     let mut sum = 0;
     for want in wanted {
-        sum += if in_name.contains(want) {
-            4
-        } else if fits(&in_name, want) {
-            3
-        } else if fits(&in_folder, want) {
-            1
+        let here = fit(&in_name, want);
+        sum += if here > 0 {
+            here
         } else {
-            return None;
+            1.min(fit(&in_folder, want))
         };
+        if here == 0 && fit(&in_folder, want) == 0 {
+            return None;
+        }
     }
-    Some(sum)
+    // "inception.mp4" is nearer to "inception" than "inception behind the scenes".
+    let is_whole = in_name.len() <= wanted.len() + 1;
+    Some(sum * 2 + u32::from(is_whole))
+}
+
+/// What to look for.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Wanted {
+    words: Vec<String>,
+    kinds: Vec<&'static str>,
+    is_folder: bool,
+}
+
+impl Wanted {
+    pub fn new(said: &str) -> Self {
+        let all = words(said);
+        let kinds = KINDS
+            .iter()
+            .filter(|(names, _)| all.iter().any(|w| names.contains(&w.as_str())))
+            .flat_map(|(_, ends)| ends.iter().copied())
+            .collect();
+        let words = all
+            .into_iter()
+            .filter(|w| !SMALL.contains(&w.as_str()) && !is_kind(w))
+            .collect();
+        Self {
+            words,
+            kinds,
+            is_folder: false,
+        }
+    }
+
+    pub fn folder(mut self) -> Self {
+        self.is_folder = true;
+        self
+    }
+
+    /// Only what a player can play.
+    pub fn to_play(mut self) -> Self {
+        if self.kinds.is_empty() {
+            self.kinds = VIDEOS.iter().chain(SONGS).copied().collect();
+        }
+        self
+    }
+
+    fn is_empty(&self) -> bool {
+        self.words.is_empty() && (self.kinds.is_empty() || self.is_folder)
+    }
 }
 
 /// The files that fit best. With the same fit, the newest is first.
 pub(crate) fn find(said: &str, places: &[PathBuf]) -> Vec<Found> {
-    let all = words(said);
-    let is_kind = |w: &String| KINDS.iter().any(|(names, _)| names.contains(&w.as_str()));
-    let kinds: Vec<&str> = KINDS
-        .iter()
-        .filter(|(names, _)| all.iter().any(|w| names.contains(&w.as_str())))
-        .flat_map(|(_, ends)| ends.iter().copied())
-        .collect();
-    let wanted: Vec<String> = all
-        .iter()
-        .filter(|w| !SMALL.contains(&w.as_str()) && !is_kind(w))
-        .cloned()
-        .collect();
-    if wanted.is_empty() && kinds.is_empty() {
+    look(&Wanted::new(said), places, TIME)
+}
+
+/// Folders that wait to be read, and how many readers work.
+#[derive(Default)]
+struct Queue {
+    folders: VecDeque<PathBuf>,
+    at_work: usize,
+}
+
+/// Look in all folders below `places`, the nearest ones first.
+pub(crate) fn look(wanted: &Wanted, places: &[PathBuf], time: Duration) -> Vec<Found> {
+    if wanted.is_empty() {
         return Vec::new();
     }
-    let until = Instant::now() + TIME;
-    let mut folders: VecDeque<PathBuf> = places.iter().cloned().collect();
-    let mut found: Vec<Found> = Vec::new();
-    while let Some(folder) = folders.pop_front().filter(|_| Instant::now() < until) {
-        let Ok(list) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for item in list.flatten() {
-            let Ok(kind) = item.file_type() else {
-                continue;
-            };
-            // A link can lead in a circle, or out of the folders of the person.
-            if kind.is_symlink() || super::is_hidden(&item) {
-                continue;
-            }
-            let path = item.path();
-            if kind.is_dir() {
-                let name = name_of(&path).to_lowercase();
-                if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
-                    folders.push_back(path);
+    let until = Instant::now() + time;
+    let queue = Mutex::new(Queue {
+        folders: places.iter().cloned().collect(),
+        at_work: 0,
+    });
+    let more = Condvar::new();
+    let all: Mutex<Vec<Found>> = Mutex::default();
+    std::thread::scope(|scope| {
+        for _ in 0..READERS {
+            scope.spawn(|| {
+                let mut mine = Vec::new();
+                while let Some(folder) = next(&queue, &more, until) {
+                    let inside = read(&folder, wanted, &mut mine);
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.folders.extend(inside);
+                    q.at_work -= 1;
+                    drop(q);
+                    more.notify_all();
                 }
-                continue;
-            }
-            let Some(score) = score(&path, &wanted, &kinds) else {
-                continue;
-            };
-            let changed = item.metadata().and_then(|m| m.modified());
-            found.push(Found {
-                path,
-                changed: changed.unwrap_or(SystemTime::UNIX_EPOCH),
-                score,
+                all.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .append(&mut mine);
             });
         }
-    }
+    });
+    let mut found = all.into_inner().unwrap_or_else(|e| e.into_inner());
     // One folder can be a place and inside another place.
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found.dedup_by(|a, b| a.path == b.path);
     found.sort_by_key(|f| std::cmp::Reverse((f.score, f.changed)));
     found.into_iter().take(MOST).collect()
+}
+
+/// The next folder, or `None` when all is read or the time is over.
+fn next(queue: &Mutex<Queue>, more: &Condvar, until: Instant) -> Option<PathBuf> {
+    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let left = until.checked_duration_since(Instant::now())?;
+        if let Some(folder) = q.folders.pop_front() {
+            q.at_work += 1;
+            return Some(folder);
+        }
+        if q.at_work == 0 {
+            return None;
+        }
+        q = more
+            .wait_timeout(q, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+/// Read one folder: note what fits, and give the folders inside it.
+fn read(folder: &Path, wanted: &Wanted, found: &mut Vec<Found>) -> Vec<PathBuf> {
+    let mut inside = Vec::new();
+    let Ok(list) = std::fs::read_dir(folder) else {
+        return inside;
+    };
+    for item in list.flatten() {
+        let Ok(kind) = item.file_type() else {
+            continue;
+        };
+        // A link can lead in a circle, or out of the folders of the person.
+        if kind.is_symlink() || super::is_hidden(&item) {
+            continue;
+        }
+        let path = item.path();
+        if kind.is_dir() {
+            let name = name_of(&path).to_lowercase();
+            if name.starts_with('.') || SKIPPED.contains(&name.as_str()) {
+                continue;
+            }
+            inside.push(path.clone());
+        }
+        let is_kind =
+            wanted.kinds.is_empty() || wanted.kinds.contains(&ending(&name_of(&path)).as_str());
+        if kind.is_dir() != wanted.is_folder || (!wanted.is_folder && !is_kind) {
+            continue;
+        }
+        let Some(score) = score(&path, &wanted.words) else {
+            continue;
+        };
+        let changed = item.metadata().and_then(|m| m.modified());
+        found.push(Found {
+            path,
+            changed: changed.unwrap_or(SystemTime::UNIX_EPOCH),
+            score,
+        });
+    }
+    inside
 }
 
 /// The list for the model: a number, the name, the folder and the age. It has
@@ -253,6 +394,32 @@ mod tests {
         assert_eq!(names("photo", &places), ["holiday.jpg"]);
         assert!(names("passport", &places).is_empty());
         assert!(names("the last file", &places).is_empty());
+    }
+
+    #[test]
+    fn a_misheard_name_a_folder_and_a_film_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "Movies/Inception.mkv",
+            "Movies/Inception behind the scenes.mkv",
+            "Movies/Inception.txt",
+            "Orchid/list.txt",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let places = [dir.path().to_path_buf()];
+        let first = |w: Wanted| {
+            let found = look(&w, &places, DRIVE_TIME);
+            found.first().map(|f| name_of(&f.path))
+        };
+        for said in ["inception", "movies inception", "inseption"] {
+            let best = first(Wanted::new(said).to_play());
+            assert_eq!(best.as_deref(), Some("Inception.mkv"), "{said}");
+        }
+        assert_eq!(first(Wanted::new("orcid").folder()), Some("Orchid".into()));
+        assert_eq!(first(Wanted::new("matrix").to_play()), None);
     }
 
     #[test]

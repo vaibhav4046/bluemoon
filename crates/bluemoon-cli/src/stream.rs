@@ -69,6 +69,9 @@ fn without_fillers(said: &str) -> &str {
 /// "open the budget chat": no application has that name, so it is a thing in
 /// the window. The agent finds it.
 pub fn is_on_the_page(part: &str) -> bool {
+    if crate::local::parse(part).is_some() {
+        return false;
+    }
     let said = key(&crate::edit::plain(part));
     if !without_fillers(&said).starts_with("open the ") {
         return false;
@@ -91,6 +94,14 @@ pub fn is_command(part: &str) -> bool {
 /// So "split Chrome and Notepad" stays one part.
 pub fn split(text: &str) -> Parts {
     let mut parts = Parts::default();
+    // "Go to D drive and play Inception" is one order about one file.
+    if matches!(
+        crate::local::parse(text),
+        Some(crate::local::Local::File { .. })
+    ) {
+        parts.last = plain_end(text);
+        return parts;
+    }
     let mut part: Vec<&str> = Vec::new();
     for word in text.split_whitespace() {
         let said = part.join(" ");
@@ -153,7 +164,13 @@ pub fn may_run_early(part: &str) -> bool {
         ]
         .iter()
         .any(|w| said.split(' ').any(|s| s == *w));
+    // The name of a file is not complete before the sentence ends.
+    let names_a_file = matches!(
+        crate::local::parse(part),
+        Some(crate::local::Local::File { .. })
+    );
     !sends
+        && !names_a_file
         && !names_an_address(part)
         && close_target(&said).is_none()
         && matches!(route_in(part, true, true), Action::Command(_))

@@ -642,6 +642,19 @@ fn shell_open(target: &str) -> Result<(), String> {
     shell_open_with(target, None)
 }
 
+/// Open a folder or a file of this PC with the program that Windows has for it.
+pub(crate) fn show(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        shell_open(path).map_err(|e| format!("Windows cannot open it: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("this works only on Windows".into())
+    }
+}
+
 /// The browser in front, so a site opens where the user is, and not in the
 /// standard browser.
 #[cfg(windows)]
