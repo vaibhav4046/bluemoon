@@ -95,6 +95,8 @@ push_to_talk = "rightctrl"
 language = ""
 vad_threshold = 0.012
 prewarm_on_vad = true
+# Ask GitHub for the newest version number at each start, and show it once.
+tell_updates = true
 
 [broker]
 enabled = false

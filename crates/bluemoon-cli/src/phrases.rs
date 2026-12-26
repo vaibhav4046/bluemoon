@@ -508,6 +508,28 @@ pub fn words_for_us(text: &str, control: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The README promises these with no model.
+    #[test]
+    fn each_order_for_this_pc_in_the_readme_is_known() {
+        const README: &str = include_str!("../../../README.md");
+        let table = README.split("### Your PC, with no model").nth(1).unwrap();
+        let rows = table.lines().skip_while(|l| !l.starts_with("|---"));
+        let mut known = 0;
+        for row in rows.skip(1).take_while(|l| l.starts_with('|')) {
+            let said = row.split('|').nth(1).unwrap();
+            for sentence in said.split('"').skip(1).step_by(2) {
+                // A PC of a build server has no drive D.
+                if sentence.contains("D drive") && !crate::local::drives().contains(&'D') {
+                    continue;
+                }
+                let words = key(&crate::edit::plain(sentence));
+                assert!(is_instant(&words), "{sentence}");
+                known += 1;
+            }
+        }
+        assert!(known > 15, "{known}");
+    }
+
     #[test]
     fn the_usual_ways_to_say_stop_are_a_stop() {
         for said in [

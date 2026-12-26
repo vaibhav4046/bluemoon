@@ -644,13 +644,13 @@ fn timers(whole: &str) -> Option<Job> {
     let is_ours = has("timer")
         || has("alarm")
         || whole.starts_with("remind me")
-        || whole.starts_with("wake me up");
+        || whole.starts_with("wake me ");
     // "Stop the 10 minute timer" is no new timer.
     let is_other = [
         "stop", "cancel", "delete", "remove", "end", "how", "show", "when", "what",
     ]
     .iter()
-    .any(|w| has(w));
+    .any(|w| words.iter().take(2).any(|has| has == w));
     if !is_ours || is_other {
         return None;
     }
@@ -861,6 +861,7 @@ mod tests {
             "it is too dark",
             "restart the video",
             "stop the 10 minute timer",
+            "please cancel the timer for 10 minutes",
             "delete the alarm at 7",
             "save this for later in my notes",
             "turn it off",
