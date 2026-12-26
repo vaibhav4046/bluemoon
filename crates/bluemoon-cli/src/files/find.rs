@@ -181,7 +181,7 @@ impl Wanted {
     }
 
     /// Only what a player can play.
-    pub fn to_play(mut self) -> Self {
+    pub fn playable(mut self) -> Self {
         if self.kinds.is_empty() {
             self.kinds = VIDEOS.iter().chain(SONGS).copied().collect();
         }
@@ -415,11 +415,11 @@ mod tests {
             found.first().map(|f| name_of(&f.path))
         };
         for said in ["inception", "movies inception", "inseption"] {
-            let best = first(Wanted::new(said).to_play());
+            let best = first(Wanted::new(said).playable());
             assert_eq!(best.as_deref(), Some("Inception.mkv"), "{said}");
         }
         assert_eq!(first(Wanted::new("orcid").folder()), Some("Orchid".into()));
-        assert_eq!(first(Wanted::new("matrix").to_play()), None);
+        assert_eq!(first(Wanted::new("matrix").playable()), None);
     }
 
     #[test]

@@ -125,7 +125,11 @@ pub fn repair(part: &str) -> Option<String> {
         return None;
     }
     // "Go to D drive" once became "open drive", and that is Google Drive.
-    if crate::local::parse(part).is_some() || crate::phrases::is_click_here(&said) {
+    // "Uninstall Zoom" once became "reset zoom".
+    if crate::local::parse(part).is_some()
+        || crate::everyday::parse(part).is_some()
+        || crate::phrases::is_click_here(&said)
+    {
         return None;
     }
     // "select ball" can also be a click on "ball", but "select all" is meant.

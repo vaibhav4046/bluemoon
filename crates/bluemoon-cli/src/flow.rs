@@ -307,11 +307,13 @@ fn is_direct_rule(task: &str) -> bool {
         || crate::edit::tabs(task).is_some()
         || crate::autostart::parse(&k).is_some()
         || crate::update::is_asked(&k)
+        || crate::update::is_install_asked(&k)
         || crate::captions::parse(&k).is_some()
         || is_guide(&k)
         || file_ask(task).is_some()
         || at_pointer(&k)
         || crate::local::parse(task).is_some()
+        || crate::everyday::parse(task).is_some()
         || open_many(&k).is_some()
         || crate::compose::parse(task).is_some()
         || crate::voice_ui::parse(task).is_some()
@@ -546,6 +548,14 @@ pub fn listen(
     // The first "open ..." must not wait for the Start menu list.
     crate::apps::warm();
     ready(Ok(()));
+    if cfg.voice.tell_updates && opts.recording.is_none() && !opts.dry_run {
+        let overlay = overlay.clone();
+        std::thread::spawn(move || {
+            if let (Some(news), Some(ov)) = (crate::update::news(), overlay) {
+                ov.set_pill(CompanionState::Done, news.as_str());
+            }
+        });
+    }
     let rate = mic.rate();
     let show = move |ov: &Option<Arc<Overlay>>, state, text: &str| {
         if let Some(ov) = ov {
@@ -1385,6 +1395,44 @@ mod tests {
         match route_in(&better, true, true) {
             Action::Command(task) => Some(task),
             _ => None,
+        }
+    }
+
+    /// What the rules decide for each line of a file, for a look by a person:
+    /// `BM_SAID=file cargo test -- --ignored --nocapture decision_table`.
+    #[test]
+    #[ignore]
+    fn decision_table() {
+        let Ok(file) = std::env::var("BM_SAID") else {
+            return;
+        };
+        for said in std::fs::read_to_string(file).unwrap().lines() {
+            let task = decided(said);
+            let how = match &task {
+                None => "MODEL".to_string(),
+                Some(t) => match crate::local::parse(t) {
+                    Some(l) => format!("{l:?}"),
+                    None if !is_direct_rule(t) => "MODEL/AGENT".into(),
+                    None => {
+                        let ctx = bluemoon_core::instant::InstantCtx {
+                            frame: Some((1920, 1080)),
+                            pointer: Some((500.0, 500.0)),
+                            platform: "windows",
+                        };
+                        let mut state = bluemoon_core::instant::InstantState::default();
+                        let k = key(t);
+                        let lines = bluemoon_core::instant::match_instant(&k, &ctx, &mut state, 0);
+                        format!(
+                            "RULE {:?} close={:?} keys={:?} ui={:?}",
+                            lines,
+                            close_target(&k),
+                            crate::edit::keys(t),
+                            crate::voice_ui::parse(t)
+                        )
+                    }
+                },
+            };
+            println!("{said}\t{}\t{how}", task.unwrap_or_default());
         }
     }
 

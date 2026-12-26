@@ -111,6 +111,25 @@ fn talks_back(words: &str) -> bool {
     }
 }
 
+/// "7:05 AM".
+fn clock_words(hour: u32, minute: u32) -> String {
+    let half = if hour < 12 { "AM" } else { "PM" };
+    let hour = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{hour}:{minute:02} {half}")
+}
+
+/// The time from now to the next hour and minute.
+fn until(hour: u32, minute: u32, now: (u32, u32, u32)) -> Duration {
+    const DAY: u32 = 86_400;
+    let at = hour * 3600 + minute * 60;
+    let now = now.0 * 3600 + now.1 * 60 + now.2;
+    let left = (at + DAY - now) % DAY;
+    Duration::from_secs(u64::from(if left == 0 { DAY } else { left }))
+}
+
 /// "Go to D drive" counts for the next orders for this long.
 const PLACE_LASTS: Duration = Duration::from_secs(90);
 /// How long a new window gets to show its name.
@@ -307,6 +326,19 @@ impl Session {
                 });
             }));
         }
+        if crate::update::is_install_asked(&words) {
+            return Some(crate::update::check().and_then(|text| {
+                if !text.contains("is out") {
+                    self.say(&text);
+                    return Ok(());
+                }
+                if !self.agrees("Update Blue Moon now? It starts again after that.") {
+                    return Err("I did not update.".into());
+                }
+                self.say("Updating. I will be back in a minute.");
+                crate::update::install()
+            }));
+        }
         if crate::update::is_asked(&words) {
             return Some(crate::update::check().map(|text| {
                 self.say(&text);
@@ -352,6 +384,221 @@ impl Session {
         Some(done)
     }
 
+    /// Do one everyday order.
+    #[cfg(windows)]
+    fn everyday(
+        &mut self,
+        job: crate::everyday::Job,
+        desktop: &dyn DesktopControl,
+    ) -> Result<(), String> {
+        use crate::everyday::Job;
+        use crate::system::{self, Radio};
+        use bluemoon_core::hardware;
+        let ask = |me: &Self, question: &str| {
+            me.agrees(question)
+                .then_some(())
+                .ok_or_else(|| "I did not do it.".to_string())
+        };
+        let on = |is_on| if is_on { "on" } else { "off" };
+        let said = match job {
+            Job::Keys(chords) => {
+                for chord in &chords {
+                    send(&press(chord))?;
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                return Ok(());
+            }
+            Job::Open(page) => return crate::executor::show(page),
+            Job::Volume(n) => {
+                if !bluemoon_voice::mic_volume::set_speaker(n as f32 / 100.0) {
+                    return Err("Windows did not change the volume.".into());
+                }
+                format!("Volume {n} percent")
+            }
+            Job::Louder(steps) => {
+                let chord = if steps > 0 { "volumeup" } else { "volumedown" };
+                for _ in 0..steps.unsigned_abs() {
+                    send(&press(chord))?;
+                }
+                return Ok(());
+            }
+            Job::Brightness(n) => {
+                format!("Brightness {} percent", system::brightness(Some(n), 0)?)
+            }
+            Job::Brighter(by) => format!("Brightness {} percent", system::brightness(None, by)?),
+            Job::Bluetooth(is_on) => {
+                system::radio(Radio::Bluetooth, is_on)?;
+                format!("Bluetooth is {}", on(is_on))
+            }
+            Job::Wifi(is_on) => {
+                system::radio(Radio::Wifi, is_on)?;
+                format!("Wi-Fi is {}", on(is_on))
+            }
+            Job::DarkMode(is_on) => {
+                system::dark_mode(is_on)?;
+                format!("Dark mode is {}", on(is_on))
+            }
+            Job::FullScreen => {
+                let front = bluemoon_core::winlist::foreground();
+                let title = front.as_ref().map_or("", |w| &w.title).to_lowercase();
+                let is_browser = front
+                    .as_ref()
+                    .is_some_and(|w| crate::executor::is_browser(&w.exe));
+                // In a video of YouTube the letter F fills the screen with the video.
+                let chord = match is_browser {
+                    true if title.contains("youtube") => "f",
+                    true => "f11",
+                    false => return do_lines(desktop, &["window maximize".to_string()]),
+                };
+                return send(&press(chord));
+            }
+            Job::Seek(seconds) => {
+                let title = bluemoon_core::winlist::foreground()
+                    .map(|w| w.title.to_lowercase())
+                    .unwrap_or_default();
+                // YouTube: J and L are ten seconds. Other players: an arrow is
+                // five or ten.
+                let is_youtube = title.contains("youtube");
+                let step = if is_youtube { 10 } else { 5 };
+                let chord = match (is_youtube, seconds > 0) {
+                    (true, true) => "l",
+                    (true, false) => "j",
+                    (false, true) => "right",
+                    (false, false) => "left",
+                };
+                for _ in 0..(seconds.unsigned_abs().div_ceil(step)).clamp(1, 60) {
+                    send(&press(chord))?;
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                return Ok(());
+            }
+            Job::FindText(words) => {
+                send(&press("control+f"))?;
+                std::thread::sleep(Duration::from_millis(250));
+                send(&Command::Type { text: words })?;
+                return send(&press("enter"));
+            }
+            Job::Lock => return system::lock(),
+            Job::Sleep => {
+                ask(self, "Put the PC to sleep?")?;
+                return system::sleep();
+            }
+            Job::ShutDown => {
+                ask(self, "Shut down the PC?")?;
+                return system::power_off(false);
+            }
+            Job::Restart => {
+                ask(self, "Restart the PC?")?;
+                return system::power_off(true);
+            }
+            Job::EmptyBin => {
+                ask(self, "Delete all in the Recycle Bin? It cannot come back.")?;
+                system::empty_bin()?;
+                "The Recycle Bin is empty".into()
+            }
+            Job::CloseAllTabs => {
+                ask(self, "Close all tabs of this window?")?;
+                return send(&press("control+shift+w"));
+            }
+            Job::Time => {
+                let (hour, minute, _) = hardware::local_time();
+                format!("It is {}", clock_words(hour, minute))
+            }
+            Job::Date => {
+                const DAYS: [&str; 7] = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                const MONTHS: [&str; 12] = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                let day = hardware::local_day();
+                let month = MONTHS.get((day / 100 % 100) as usize - 1).unwrap_or(&"");
+                let name = DAYS.get(hardware::local_weekday()).unwrap_or(&"");
+                format!("{name}, {} {month} {}", day % 100, day / 10_000)
+            }
+            Job::Battery => {
+                let now = hardware::HardwareProfile::detect();
+                match (now.battery_percent, now.on_battery) {
+                    (Some(p), true) => format!("Battery {p} percent"),
+                    (Some(p), false) => format!("Battery {p} percent, and it charges"),
+                    (None, _) => "This PC has no battery".into(),
+                }
+            }
+            Job::Space(letter) => {
+                let letters = letter.map_or_else(|| crate::local::drives().to_vec(), |l| vec![l]);
+                let gb = |bytes: u64| bytes / 1_000_000_000;
+                let rows: Vec<String> = letters
+                    .iter()
+                    .filter_map(|l| {
+                        let (free, all) = system::space(*l)?;
+                        Some(format!("Drive {l}: {} GB free of {}", gb(free), gb(all)))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return Err("I cannot read this drive.".into());
+                }
+                rows.join(". ")
+            }
+            Job::Timer(time, note) => {
+                self.remind(time, note);
+                let all = time.as_secs();
+                match (all / 60, all % 60) {
+                    (0, s) => format!("Timer: {s} seconds"),
+                    (m, 0) => format!("Timer: {m} minutes"),
+                    (m, s) => format!("Timer: {m} minutes {s} seconds"),
+                }
+            }
+            Job::Alarm(hour, minute, note) => {
+                self.remind(until(hour, minute, hardware::local_time()), note);
+                format!(
+                    "Alarm at {}. Keep Blue Moon open",
+                    clock_words(hour, minute)
+                )
+            }
+        };
+        self.say(&said);
+        Ok(())
+    }
+
+    /// Ring and show the words after a time. It lives as long as this program.
+    #[cfg(windows)]
+    fn remind(&self, time: Duration, note: String) {
+        let overlay = self.overlay.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            let text = if note.is_empty() {
+                "Time is up".to_string()
+            } else {
+                format!("Reminder: {note}")
+            };
+            // The island gets small again, so it shows the words some times.
+            for _ in 0..3 {
+                if let Some(ov) = &overlay {
+                    ov.set_pill(CompanionState::Done, text.as_str());
+                }
+                crate::system::ring();
+                std::thread::sleep(Duration::from_secs(8));
+            }
+        });
+    }
+
     /// Open a place, or find, open or play a file of this PC. `None` when it is
     /// not here and can be elsewhere, such as a song on a website.
     fn local(&mut self, wish: crate::local::Local) -> Option<Result<(), String>> {
@@ -382,7 +629,7 @@ impl Session {
         let place = place.or(recent);
         let mut wanted = Wanted::new(&what);
         if verb == Verb::Play {
-            wanted = wanted.to_play();
+            wanted = wanted.playable();
         }
         if is_folder {
             wanted = wanted.folder();
@@ -801,6 +1048,9 @@ impl Session {
                 #[cfg(windows)]
                 if let Some(result) = self.point(&task, desktop) {
                     return result;
+                }
+                if let Some(job) = crate::everyday::parse(&task) {
+                    return self.everyday(job, desktop);
                 }
                 if let Some(local) = crate::local::parse(&task) {
                     if let Some(result) = self.local(local) {

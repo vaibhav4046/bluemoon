@@ -349,6 +349,10 @@ impl Default for CaptureConfig {
 /// Voice input tuning.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoiceConfig {
+    /// Look one time at each start if a newer version is out, and say so. The
+    /// check only reads the public release page.
+    #[serde(default = "yes")]
+    pub tell_updates: bool,
     /// `push-to-talk` or `vad`.
     #[serde(default = "default_voice_input")]
     pub input: String,
@@ -390,6 +394,7 @@ fn default_vad_threshold() -> f64 {
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
+            tell_updates: true,
             input: default_voice_input(),
             push_to_talk: default_ptt(),
             microphone: String::new(),

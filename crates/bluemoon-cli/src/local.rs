@@ -303,10 +303,7 @@ pub fn parse_with(said: &str, drives: &[char]) -> Option<Local> {
                 continue;
             }
             let tail: Vec<&str> = words[at + 1..].to_vec();
-            let found = match place_at(&tail, true, drives) {
-                Some((place, left)) => Some((place, left.to_vec())),
-                None => None,
-            };
+            let found = place_at(&tail, true, drives).map(|(p, left)| (p, left.to_vec()));
             if let Some((found, left)) = found {
                 words.truncate(at);
                 words.extend(left);
@@ -318,10 +315,14 @@ pub fn parse_with(said: &str, drives: &[char]) -> Option<Local> {
     let has = |list: &[&str]| all.iter().any(|w| list.contains(w));
     let verb = if has(&["play", "watch", "listen"]) {
         Verb::Play
-    } else if has(&["open", "run", "start", "launch"]) && !(place.is_some() && all[0] == "open") {
-        Verb::Open
-    } else if first == "open" {
-        Verb::Open
+    } else if has(&["open", "run", "start"]) {
+        // "Open D drive and find the budget": only the place was to open.
+        let only_place = first == "open" && place.is_some() && rest.first() != Some(&"open");
+        if only_place && has(&["find", "locate", "search", "look"]) {
+            Verb::Find
+        } else {
+            Verb::Open
+        }
     } else {
         Verb::Find
     };

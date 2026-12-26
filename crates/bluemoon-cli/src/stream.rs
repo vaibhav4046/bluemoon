@@ -69,7 +69,7 @@ fn without_fillers(said: &str) -> &str {
 /// "open the budget chat": no application has that name, so it is a thing in
 /// the window. The agent finds it.
 pub fn is_on_the_page(part: &str) -> bool {
-    if crate::local::parse(part).is_some() {
+    if crate::local::parse(part).is_some() || crate::everyday::parse(part).is_some() {
         return false;
     }
     let said = key(&crate::edit::plain(part));
@@ -169,7 +169,9 @@ pub fn may_run_early(part: &str) -> bool {
         crate::local::parse(part),
         Some(crate::local::Local::File { .. })
     );
+    let can_change = crate::everyday::parse(part).is_some_and(|job| !job.is_complete());
     !sends
+        && !can_change
         && !names_a_file
         && !names_an_address(part)
         && close_target(&said).is_none()

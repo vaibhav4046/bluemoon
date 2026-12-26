@@ -131,6 +131,7 @@ pub fn is_talk_about_search(text: &str) -> bool {
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
     crate::local::parse(words).is_some()
+        || crate::everyday::parse(words).is_some()
         || crate::voice_ui::parse(words).is_some()
         || crate::compose::parse(words).is_some()
         || crate::edit::keys(words).is_some()
@@ -138,6 +139,7 @@ fn is_instant(words: &str) -> bool {
         || crate::captions::parse(words).is_some()
         || crate::autostart::parse(words).is_some()
         || crate::update::is_asked(words)
+        || crate::update::is_install_asked(words)
         || file_ask(words).is_some()
         || is_guide(words)
         || is_shortcut(words)

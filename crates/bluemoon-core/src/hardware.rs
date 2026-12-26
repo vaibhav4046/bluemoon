@@ -19,6 +19,31 @@ pub fn local_day() -> u32 {
     0
 }
 
+/// The local time: hour, minute and second.
+pub fn local_time() -> (u32, u32, u32) {
+    #[cfg(windows)]
+    {
+        // SAFETY: the call takes nothing and only fills its result.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        (t.wHour.into(), t.wMinute.into(), t.wSecond.into())
+    }
+    #[cfg(not(windows))]
+    (0, 0, 0)
+}
+
+/// The day of the week, 0 is Sunday.
+pub fn local_weekday() -> usize {
+    #[cfg(windows)]
+    {
+        // SAFETY: as above.
+        unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+            .wDayOfWeek
+            .into()
+    }
+    #[cfg(not(windows))]
+    0
+}
+
 /// Coarse capability tier derived from live memory, core count, and power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
