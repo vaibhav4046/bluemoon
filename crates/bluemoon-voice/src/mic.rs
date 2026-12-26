@@ -35,6 +35,10 @@ pub fn output_name() -> Option<String> {
     cpal::default_host().default_output_device()?.name().ok()
 }
 
+/// Pieces of 30 ms that can wait: 30 s. A full queue throws sound away, and a busy
+/// PC can stop the reader for some seconds.
+const WAITING_CHUNKS: usize = 1000;
+
 /// A running microphone capture.
 pub struct MicCapture {
     stop: Arc<AtomicBool>,
@@ -87,7 +91,7 @@ impl MicCapture {
     }
 
     fn open(loopback: bool, name: Option<String>) -> Result<Self, String> {
-        let (tx, rx) = bounded::<Vec<i16>>(64);
+        let (tx, rx) = bounded::<Vec<i16>>(WAITING_CHUNKS);
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         let stop_thread = stop.clone();

@@ -163,34 +163,54 @@ pub fn prewarm(cfg: &BlueMoonConfig) {
 /// Watches what the PC plays. It follows a change of the output device.
 pub(crate) struct OutputWatch {
     capture: Option<MicCapture>,
-    device: Option<String>,
-    checked: Instant,
+    /// A new capture, when Windows plays through another device now.
+    changed: std::sync::mpsc::Receiver<Option<MicCapture>>,
+    /// The helper thread ends when this is gone.
+    _alive: Arc<()>,
+}
+
+fn watch_output() -> Option<MicCapture> {
+    match MicCapture::start_loopback() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            // Unknown is treated as playing: the right Ctrl key still works.
+            eprintln!("cannot watch the PC's sound ({e}). Hold right Ctrl for commands.");
+            None
+        }
+    }
 }
 
 impl OutputWatch {
     pub(crate) fn start() -> Self {
-        let capture = match MicCapture::start_loopback() {
-            Ok(c) => Some(c),
-            Err(e) => {
-                // Unknown is treated as playing: the right Ctrl key still works.
-                eprintln!("cannot watch the PC's sound ({e}). Hold right Ctrl for commands.");
-                None
+        let (tx, changed) = std::sync::mpsc::channel();
+        let alive = Arc::new(());
+        let is_used = Arc::downgrade(&alive);
+        // On a busy PC, Windows needs seconds for the name of the device. The
+        // thread that listens would lose words in that time, so another one asks.
+        std::thread::spawn(move || {
+            let mut device = bluemoon_voice::mic::output_name();
+            while is_used.upgrade().is_some() {
+                std::thread::sleep(Duration::from_secs(3));
+                let now = bluemoon_voice::mic::output_name();
+                if now != device {
+                    device = now;
+                    if tx.send(watch_output()).is_err() {
+                        return;
+                    }
+                }
             }
-        };
+        });
         Self {
-            capture,
-            device: bluemoon_voice::mic::output_name(),
-            checked: Instant::now(),
+            capture: watch_output(),
+            changed,
+            _alive: alive,
         }
     }
 
     /// True when sound plays now, or when that cannot be known.
     pub(crate) fn playing(&mut self) -> bool {
-        if self.checked.elapsed() > Duration::from_secs(3) {
-            self.checked = Instant::now();
-            if bluemoon_voice::mic::output_name() != self.device {
-                *self = Self::start();
-            }
+        if let Some(capture) = self.changed.try_iter().last() {
+            self.capture = capture;
         }
         let Some(capture) = &self.capture else {
             return true;
@@ -1394,6 +1414,26 @@ mod tests {
             Action::Command(task) => Some(task),
             _ => None,
         }
+    }
+
+    /// The thread that listens asks this for each piece of sound (30 ms).
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn the_watcher_of_the_output_never_holds_the_ear() {
+        let began = Instant::now();
+        let _ = bluemoon_voice::mic::output_name();
+        println!("the name of the device: {} ms", began.elapsed().as_millis());
+        let mut watch = OutputWatch::start();
+        let mut longest = Duration::ZERO;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(12) {
+            let asked = Instant::now();
+            watch.playing();
+            longest = longest.max(asked.elapsed());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        println!("the longest wait: {} ms", longest.as_millis());
+        assert!(longest < Duration::from_millis(250));
     }
 
     /// What the rules decide for each line of a file, for a look by a person:
