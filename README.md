@@ -424,7 +424,7 @@ For other applications, use the page **Connect your AI**.
 | Other AI agents can use it (MCP) | Not stated | Yes | Yes |
 | Learns your words and habits | Not stated | Notes for each application | Words, habits, facts and notes |
 
-The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
+The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure Skydive. On one PC, Blue Moon was faster than Freefall, and Freefall finished more of the website tasks: see [the measurement](docs/BENCHMARKS.md).
 
 ## Limits
 

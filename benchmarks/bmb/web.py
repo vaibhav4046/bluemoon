@@ -20,7 +20,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
+from bmb import BOX, CONFIG, EXE, VOICES, add_silence, is_free, speak
 
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 PROFILE = BOX / 'web-profile'
@@ -230,7 +230,7 @@ def main(wanted):
     if wanted[:1] == ['freefall']:
         agent, wanted = 'freefall', wanted[1:]
     end = time.time() + 900
-    while idle() < 45:
+    while not is_free():
         if time.time() > end:
             print('The PC stayed in use. Nothing ran.')
             return 2

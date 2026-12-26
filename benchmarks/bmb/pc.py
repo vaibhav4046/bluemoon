@@ -17,7 +17,7 @@ import time
 import wave
 
 import web
-from bmb import BOX, VOICES, idle
+from bmb import BOX, VOICES, is_free
 from web import TOKEN, command
 
 LIMIT = 60
@@ -160,7 +160,7 @@ def main(wanted):
     if wanted[:1] == ['freefall']:
         agent, wanted = 'freefall', wanted[1:]
     end = time.time() + 900
-    while idle() < 45:
+    while not is_free():
         if time.time() > end:
             print('The PC stayed in use. Nothing ran.')
             return 2
