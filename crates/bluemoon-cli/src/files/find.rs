@@ -13,6 +13,10 @@ const MOST: usize = 8;
 const TIME: Duration = Duration::from_secs(3);
 /// A full drive needs longer.
 pub(crate) const DRIVE_TIME: Duration = Duration::from_secs(8);
+/// After a name that fits word for word, the search looks only this long for more.
+const AFTER_A_HIT: Duration = Duration::from_millis(500);
+/// The score of a word that is in the name, letter for letter.
+const BEST_FIT: u32 = 4;
 /// Threads that read folders. A disk answers many small questions at once.
 const READERS: usize = 8;
 /// Folders of tools. A person does not look for these files.
@@ -108,7 +112,7 @@ fn words(text: &str) -> Vec<String> {
 /// often heard with another spelling: "orchid" and "ORCID".
 fn fit(has: &[String], want: &str) -> u32 {
     if has.iter().any(|w| w == want) {
-        return 4;
+        return BEST_FIT;
     }
     // "invoices" finds "invoice", and "tax" finds "taxes".
     let stem = want
@@ -154,6 +158,8 @@ pub(crate) struct Wanted {
     words: Vec<String>,
     kinds: Vec<&'static str>,
     is_folder: bool,
+    /// "The newest invoice" needs all of them.
+    by_age: bool,
 }
 
 impl Wanted {
@@ -164,6 +170,9 @@ impl Wanted {
             .filter(|(names, _)| all.iter().any(|w| names.contains(&w.as_str())))
             .flat_map(|(_, ends)| ends.iter().copied())
             .collect();
+        let by_age = all
+            .iter()
+            .any(|w| ["last", "latest", "newest", "recent", "old", "new"].contains(&w.as_str()));
         let words = all
             .into_iter()
             .filter(|w| !SMALL.contains(&w.as_str()) && !is_kind(w))
@@ -172,6 +181,15 @@ impl Wanted {
             words,
             kinds,
             is_folder: false,
+            by_age,
+        }
+    }
+
+    /// The score of a name that has each word, and no more.
+    fn whole(&self) -> u32 {
+        match self.words.len() as u32 {
+            0 => u32::MAX,
+            n => n * BEST_FIT * 2 + 1,
         }
     }
 
@@ -195,7 +213,7 @@ impl Wanted {
 
 /// The files that fit best. With the same fit, the newest is first.
 pub(crate) fn find(said: &str, places: &[PathBuf]) -> Vec<Found> {
-    look(&Wanted::new(said), places, TIME)
+    look(&Wanted::new(said), places, TIME).0
 }
 
 /// Folders that wait to be read, and how many readers work.
@@ -203,17 +221,23 @@ pub(crate) fn find(said: &str, places: &[PathBuf]) -> Vec<Found> {
 struct Queue {
     folders: VecDeque<PathBuf>,
     at_work: usize,
+    /// The search ends at this time.
+    until: Option<Instant>,
+    is_cut: bool,
 }
 
-/// Look in all folders below `places`, the nearest ones first.
-pub(crate) fn look(wanted: &Wanted, places: &[PathBuf], time: Duration) -> Vec<Found> {
+/// Look in all folders below `places`, the nearest ones first. True: the time was
+/// over before all folders were read.
+pub(crate) fn look(wanted: &Wanted, places: &[PathBuf], time: Duration) -> (Vec<Found>, bool) {
     if wanted.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
-    let until = Instant::now() + time;
+    let whole = wanted.whole();
     let queue = Mutex::new(Queue {
         folders: places.iter().cloned().collect(),
         at_work: 0,
+        until: Some(Instant::now() + time),
+        is_cut: false,
     });
     let more = Condvar::new();
     let all: Mutex<Vec<Found>> = Mutex::default();
@@ -221,11 +245,17 @@ pub(crate) fn look(wanted: &Wanted, places: &[PathBuf], time: Duration) -> Vec<F
         for _ in 0..READERS {
             scope.spawn(|| {
                 let mut mine = Vec::new();
-                while let Some(folder) = next(&queue, &more, until) {
+                while let Some(folder) = next(&queue, &more) {
+                    let known = mine.len();
                     let inside = read(&folder, wanted, &mut mine);
+                    let is_hit = mine[known..].iter().any(|f| f.score >= whole);
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     q.folders.extend(inside);
                     q.at_work -= 1;
+                    if is_hit && !wanted.by_age {
+                        let soon = Instant::now() + AFTER_A_HIT;
+                        q.until = q.until.map(|u| u.min(soon));
+                    }
                     drop(q);
                     more.notify_all();
                 }
@@ -235,19 +265,26 @@ pub(crate) fn look(wanted: &Wanted, places: &[PathBuf], time: Duration) -> Vec<F
             });
         }
     });
+    let is_cut = queue.into_inner().unwrap_or_else(|e| e.into_inner()).is_cut;
     let mut found = all.into_inner().unwrap_or_else(|e| e.into_inner());
     // One folder can be a place and inside another place.
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found.dedup_by(|a, b| a.path == b.path);
     found.sort_by_key(|f| std::cmp::Reverse((f.score, f.changed)));
-    found.into_iter().take(MOST).collect()
+    (found.into_iter().take(MOST).collect(), is_cut)
 }
 
 /// The next folder, or `None` when all is read or the time is over.
-fn next(queue: &Mutex<Queue>, more: &Condvar, until: Instant) -> Option<PathBuf> {
+fn next(queue: &Mutex<Queue>, more: &Condvar) -> Option<PathBuf> {
     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        let left = until.checked_duration_since(Instant::now())?;
+        let left = q
+            .until
+            .and_then(|u| u.checked_duration_since(Instant::now()));
+        let Some(left) = left else {
+            q.is_cut = true;
+            return None;
+        };
         if let Some(folder) = q.folders.pop_front() {
             q.at_work += 1;
             return Some(folder);
@@ -385,6 +422,24 @@ mod tests {
     }
 
     #[test]
+    fn a_search_that_was_cut_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("deep")).unwrap();
+        std::fs::write(dir.path().join("deep").join("sunrise.bat"), "").unwrap();
+        let places = [dir.path().to_path_buf()];
+        let wanted = Wanted::new("sunrise");
+        let (found, is_cut) = look(&wanted, &places, Duration::from_secs(5));
+        assert_eq!((found.len(), is_cut), (1, false));
+        assert!(
+            found[0].score >= wanted.whole(),
+            "an exact name ends the search"
+        );
+        assert!(!wanted.by_age && Wanted::new("newest invoice").by_age);
+        let (none, is_cut) = look(&wanted, &places, Duration::ZERO);
+        assert!(none.is_empty() && is_cut);
+    }
+
+    #[test]
     fn a_file_is_found_by_words_kind_and_folder() {
         let (_dir, places) = some_files();
         let both = ["invoice_april.docx", "Invoice March.pdf"];
@@ -411,7 +466,7 @@ mod tests {
         }
         let places = [dir.path().to_path_buf()];
         let first = |w: Wanted| {
-            let found = look(&w, &places, DRIVE_TIME);
+            let (found, _) = look(&w, &places, DRIVE_TIME);
             found.first().map(|f| name_of(&f.path))
         };
         for said in ["inception", "movies inception", "inseption"] {

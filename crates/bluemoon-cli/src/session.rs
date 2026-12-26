@@ -665,7 +665,7 @@ impl Session {
             self.say(&format!("Looking for {what}"));
         }
         let inside = place.as_deref().and_then(folder_of);
-        let found = match (&inside, is_sure) {
+        let (found, is_cut) = match (&inside, is_sure) {
             (Some(folder), _) => {
                 find::look(&wanted, std::slice::from_ref(folder), find::DRIVE_TIME)
             }
@@ -675,7 +675,13 @@ impl Session {
         };
         let Some(best) = found.first() else {
             let where_ = place.map_or("this PC".to_string(), |p| crate::local::name_of(&p));
-            return is_sure.then(|| Err(format!("I found no \"{what}\" on {where_}.")));
+            // Never say that a file is not there when a part was not read.
+            let said = if is_cut {
+                format!("I did not find \"{what}\" in time. {where_} is very busy. Say its folder.")
+            } else {
+                format!("I found no \"{what}\" on {where_}.")
+            };
+            return is_sure.then_some(Err(said));
         };
         self.place = inside.and(place).map(|p| (p, Instant::now()));
         let name = best

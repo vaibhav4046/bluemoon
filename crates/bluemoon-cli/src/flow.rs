@@ -643,7 +643,7 @@ pub fn listen(
         let mut memory = crate::memory::Memory::load();
         // The text of the last look, and how much audio it had.
         let mut ahead: Option<(u64, usize, String)> = None;
-        let mut spoke_at = Instant::now();
+
         let mut recent_turns: std::collections::VecDeque<String> =
             std::collections::VecDeque::with_capacity(4);
         // The sentence in which the window was already read.
@@ -655,15 +655,13 @@ pub fn listen(
             sign.set_awake(session.awake);
             later.pop_front().or_else(|| rx.recv().ok())
         } {
-            let (utterance, voiced_end, over_audio, id) = match heard {
+            let (utterance, voiced_end, over_audio, id, spoke_at) = match heard {
                 Heard::Partial(u, played, id) => {
                     prewarm(&settings);
-                    (u, None, played, id)
+                    // The person still speaks: count from these words.
+                    (u, None, played, id, Instant::now())
                 }
-                Heard::Final(u, played, voiced, id, at) => {
-                    spoke_at = at;
-                    (u, Some(voiced), played, id)
-                }
+                Heard::Final(u, played, voiced, id, at) => (u, Some(voiced), played, id, at),
             };
             // A "stop" that the ear hears ends this sentence too.
             let stops = sign.now();
