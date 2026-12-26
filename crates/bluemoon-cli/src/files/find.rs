@@ -30,7 +30,7 @@ const SKIPPED: &[&str] = &[
     "$recycle.bin",
     "system volume information",
 ];
-const SONGS: &[&str] = &["mp3", "m4a", "wav", "flac", "aac", "ogg", "wma", "opus"];
+pub(crate) const SONGS: &[&str] = &["mp3", "m4a", "wav", "flac", "aac", "ogg", "wma", "opus"];
 /// Words that say what kind of file it is.
 const KINDS: &[(&[&str], &[&str])] = &[
     (&["pdf", "pdfs"], &["pdf"]),

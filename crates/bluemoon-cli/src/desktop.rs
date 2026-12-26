@@ -28,6 +28,8 @@ pub struct LocalDesktop {
     uia: Mutex<Option<Arc<bluemoon_uia::UiaEngine>>>,
     tasks: Arc<Mutex<HashMap<u64, TaskState>>>,
     stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
+    /// Counts the stops that a person asked for. A take-over is not one.
+    halts: Arc<std::sync::atomic::AtomicU64>,
     private_app: Mutex<Option<String>>,
     steer_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     live_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
@@ -57,6 +59,7 @@ impl LocalDesktop {
             uia: Mutex::new(None),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             stops: Mutex::new(HashMap::new()),
+            halts: Arc::default(),
             private_app: Mutex::new(None),
             steer_tx: Arc::new(Mutex::new(None)),
             live_stop: Mutex::new(None),
@@ -608,6 +611,8 @@ impl DesktopControl for LocalDesktop {
             bluemoon_llm::resolve_with_fallbacks(&spec, &cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.lock().insert(id, stop.clone());
+        #[cfg(windows)]
+        let (halts, halts_before) = (self.halts.clone(), self.halts.load(Ordering::SeqCst));
         self.tasks.lock().insert(
             id,
             TaskState {
@@ -700,9 +705,12 @@ impl DesktopControl for LocalDesktop {
                         else {
                             break end;
                         };
-                        // A stop during the question sets the flag again.
+                        // The take-over set the flag. A stop that the person asked
+                        // for, before or during the question, counts apart.
                         stop.store(false, Ordering::SeqCst);
-                        if !crate::guard::wants_to_go_on(ov) || stop.load(Ordering::SeqCst) {
+                        let is_halted = || halts.load(Ordering::SeqCst) != halts_before;
+                        if is_halted() || !crate::guard::wants_to_go_on(ov) || is_halted() {
+                            stop.store(true, Ordering::SeqCst);
                             break end;
                         }
                         guard = Some(watch());
@@ -913,6 +921,7 @@ impl DesktopControl for LocalDesktop {
     }
 
     fn stop(&self) -> Result<(), String> {
+        self.halts.fetch_add(1, Ordering::SeqCst);
         for flag in self.stops.lock().values() {
             flag.store(true, Ordering::SeqCst);
         }

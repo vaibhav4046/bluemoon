@@ -1,5 +1,7 @@
-//! "Check for updates". Only when the user asks: there is no background check
-//! and no telemetry. Nothing is downloaded or run.
+//! New versions. One look at the public release page at each start (the setting
+//! `voice.tell_updates` turns it off), and when the person asks. Nothing about the
+//! person or the PC is sent. The installer runs only after a yes, and it checks the
+//! SHA-256 of the release.
 
 use std::time::Duration;
 

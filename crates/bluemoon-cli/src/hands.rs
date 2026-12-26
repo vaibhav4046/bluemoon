@@ -976,6 +976,15 @@ pub(crate) fn is_program(name: &str) -> bool {
         ".msixbundle",
         ".appx",
         ".appxbundle",
+        ".chm",
+        ".appref-ms",
+        ".application",
+        ".diagcab",
+        ".psc1",
+        ".settingcontent-ms",
+        ".xll",
+        ".library-ms",
+        ".search-ms",
         ".jar",
         ".reg",
     ];
@@ -1794,6 +1803,8 @@ pub struct Kept {
     folder: Option<PathBuf>,
     /// The step that runs now. After a stop nobody knows if it worked.
     begun: Option<String>,
+    /// The last text that was typed, and where.
+    typed: Option<Typed>,
 }
 
 impl Kept {
@@ -1859,6 +1870,7 @@ async fn work(
         known,
         folder,
         begun,
+        typed,
     } = kept;
     let task = words.get_or_insert_with(|| task.to_string());
     let mut before = String::new();
@@ -1869,7 +1881,6 @@ async fn work(
     let mut is_warned = false;
     let mut is_told_to_read = false;
     let mut had_false_proof = false;
-    let mut typed: Option<Typed> = None;
     // The controls before the last scroll, and where it went.
     let mut scrolled: Option<(bool, Vec<UiaElement>)> = None;
     // The checks for robots that the person did in this task.
@@ -2313,9 +2324,9 @@ async fn work(
                     so_far.only_opened = matches!(action, Act::Open(_));
                     if let Act::Type(text) = &action {
                         let title = same_window(&window.title());
-                        typed = Some((text.clone(), window.focused(), title));
+                        *typed = Some((text.clone(), window.focused(), title));
                     } else if ends_typed_run(&action) {
-                        typed = None;
+                        *typed = None;
                     }
                     so_far.failed = None;
                     left = Some(Left {

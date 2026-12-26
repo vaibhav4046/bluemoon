@@ -99,6 +99,7 @@ const NOT_LOCAL: &[&str] = &[
     "menu", "tab", "button", "explorer", "manager", "website", "site", "google", "online",
     "youtube", "spotify", "netflix", "browser", "chrome", "internet", "web", "github", "page",
     "link", "result", "results", "playlist", "channel", "cloud", "onedrive", "dropbox", "app",
+    "virus", "viruses", "malware", "updates", "problems", "errors",
 ];
 /// Words that only hold the sentence together.
 const GLUE: &[&str] = &[
@@ -294,6 +295,10 @@ pub fn parse_with(said: &str, drives: &[char]) -> Option<Local> {
         .all(|w| ["please", "now", "for", "me", "and", "then"].contains(w));
     if let (Some(place), true) = (&place, is_place_only) {
         return Some(Local::Place(place.clone()));
+    }
+    // "Check D drive" is an order here, "check the file in my computer" is work.
+    if !STARTS.contains(&first) && place.is_none() {
+        return None;
     }
     // "... from D drive" in the middle or at the end.
     let mut words: Vec<&str> = rest.to_vec();
@@ -563,6 +568,8 @@ mod tests {
             "find the file report and send it to Sam",
             "I will drive to the bank",
             "open the settings",
+            "check my computer for viruses",
+            "check the file in my computer",
         ] {
             assert_eq!(parse_with(said, CD), None, "{said}");
         }

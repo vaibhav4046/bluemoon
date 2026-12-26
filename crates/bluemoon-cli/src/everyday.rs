@@ -47,17 +47,22 @@ pub enum Job {
 impl Job {
     /// True when more words cannot change it. "Volume to 5" can become "50".
     pub fn is_complete(&self) -> bool {
-        !matches!(
-            self,
-            Self::Volume(_)
-                | Self::Brightness(_)
-                | Self::Seek(_)
-                | Self::FindText(_)
-                | Self::Sleep
-                | Self::Space(_)
-                | Self::Timer(..)
-                | Self::Alarm(..)
-        )
+        match self {
+            // "Save this, as report" and "print this, but only page two".
+            Self::Keys(chords) => !chords.iter().any(|c| {
+                [
+                    "control+s",
+                    "control+p",
+                    "control+x",
+                    "control+v",
+                    "control+a",
+                ]
+                .contains(&c.as_str())
+            }),
+            Self::Louder(_) | Self::Brighter(_) | Self::Open(_) | Self::FullScreen => true,
+            Self::Time | Self::Date | Self::Battery | Self::DarkMode(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -186,6 +191,18 @@ fn light(said: &Said) -> Option<Job> {
     let by = amount(said) * 4;
     if said.is(&[LIGHT, UP], &more) || said.is(&[SCREEN, &["brighter"]], &more) {
         return Some(Job::Brighter(by));
+    }
+    if said.is(
+        &[&["too", "very"], &["bright"]],
+        &[SCREEN, &["this", "is", "way"]].concat(),
+    ) {
+        return Some(Job::Brighter(-20));
+    }
+    if said.is(
+        &[&["too", "very"], &["dark", "dim"], SCREEN],
+        &["this", "is", "way"],
+    ) {
+        return Some(Job::Brighter(20));
     }
     let dark = ["dimmer", "darker", "dim"];
     if said.is(&[LIGHT, DOWN], &more) || said.is(&[SCREEN, &dark], &more) {
@@ -398,6 +415,12 @@ fn media(said: &Said) -> Option<Job> {
         &["some", "playing"],
     ) {
         return keys(&["playpause"]);
+    }
+    if said.is(
+        &[&["start", "begin"], &["presentation", "slideshow"]],
+        &["slide", "show"],
+    ) {
+        return keys(&["f5"]);
     }
     if said.is(&[&["next", "skip"], SONG], &more) {
         return keys(&["nexttrack"]);
@@ -622,7 +645,13 @@ fn timers(whole: &str) -> Option<Job> {
         || has("alarm")
         || whole.starts_with("remind me")
         || whole.starts_with("wake me up");
-    if !is_ours {
+    // "Stop the 10 minute timer" is no new timer.
+    let is_other = [
+        "stop", "cancel", "delete", "remove", "end", "how", "show", "when", "what",
+    ]
+    .iter()
+    .any(|w| has(w));
+    if !is_ours || is_other {
         return None;
     }
     // What to say at the end: "... to call Mom".
@@ -720,6 +749,8 @@ mod tests {
             ("brightness up", Brighter(20)),
             ("set the brightness to 50 percent", Brightness(50)),
             ("make the screen brighter", Brighter(20)),
+            ("this is too bright", Brighter(-20)),
+            ("the screen is too dark", Brighter(20)),
             ("dim the screen a little", Brighter(-8)),
             ("turn on bluetooth", Bluetooth(true)),
             ("turn off Wi-Fi", Wifi(false)),
@@ -827,7 +858,11 @@ mod tests {
             "the battery of my car is dead",
             "print the report and give it to Sam",
             "open Word",
+            "it is too dark",
             "restart the video",
+            "stop the 10 minute timer",
+            "delete the alarm at 7",
+            "save this for later in my notes",
             "turn it off",
         ] {
             assert_eq!(job(said), None, "{said}");

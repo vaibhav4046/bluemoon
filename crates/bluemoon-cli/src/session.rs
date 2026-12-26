@@ -327,16 +327,17 @@ impl Session {
             }));
         }
         if crate::update::is_install_asked(&words) {
-            return Some(crate::update::check().and_then(|text| {
-                if !text.contains("is out") {
-                    self.say(&text);
-                    return Ok(());
-                }
-                if !self.agrees("Update Blue Moon now? It starts again after that.") {
-                    return Err("I did not update.".into());
-                }
-                self.say("Updating. I will be back in a minute.");
-                crate::update::install()
+            let text = match crate::update::check() {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+            if !text.contains("is out") {
+                self.say(&text);
+                return Some(Ok(()));
+            }
+            let question = "Update Blue Moon now? It starts again after that. Say yes or no.";
+            return Some(self.after_yes(question, || {
+                crate::update::install().map(|()| "Updating. I will be back soon".into())
             }));
         }
         if crate::update::is_asked(&words) {
@@ -394,11 +395,6 @@ impl Session {
         use crate::everyday::Job;
         use crate::system::{self, Radio};
         use bluemoon_core::hardware;
-        let ask = |me: &Self, question: &str| {
-            me.agrees(question)
-                .then_some(())
-                .ok_or_else(|| "I did not do it.".to_string())
-        };
         let on = |is_on| if is_on { "on" } else { "off" };
         let said = match job {
             Job::Keys(chords) => {
@@ -473,6 +469,24 @@ impl Session {
                 return Ok(());
             }
             Job::FindText(words) => {
+                // In a terminal the words and Enter would be a command, and in a
+                // mail program Ctrl+F is "forward".
+                const DOCUMENTS: &[&str] = &[
+                    "notepad.exe",
+                    "winword.exe",
+                    "excel.exe",
+                    "acrobat.exe",
+                    "acrord32.exe",
+                    "code.exe",
+                    "notepad++.exe",
+                    "soffice.bin",
+                ];
+                let can_find = bluemoon_core::winlist::foreground().is_some_and(|w| {
+                    crate::executor::is_browser(&w.exe) || DOCUMENTS.contains(&w.exe.as_str())
+                });
+                if !can_find {
+                    return Err("I can look for words only in a browser or a document.".into());
+                }
                 send(&press("control+f"))?;
                 std::thread::sleep(Duration::from_millis(250));
                 send(&Command::Type { text: words })?;
@@ -480,25 +494,38 @@ impl Session {
             }
             Job::Lock => return system::lock(),
             Job::Sleep => {
-                ask(self, "Put the PC to sleep?")?;
-                return system::sleep();
+                return self.after_yes("Put the PC to sleep? Say yes or no.", || {
+                    system::sleep().map(|()| "Sleeping".into())
+                });
             }
             Job::ShutDown => {
-                ask(self, "Shut down the PC?")?;
-                return system::power_off(false);
+                return self.after_yes("Shut down the PC? Say yes or no.", || {
+                    system::power_off(false).map(|()| "Shutting down".into())
+                });
             }
             Job::Restart => {
-                ask(self, "Restart the PC?")?;
-                return system::power_off(true);
+                return self.after_yes("Restart the PC? Say yes or no.", || {
+                    system::power_off(true).map(|()| "Restarting".into())
+                });
             }
             Job::EmptyBin => {
-                ask(self, "Delete all in the Recycle Bin? It cannot come back.")?;
-                system::empty_bin()?;
-                "The Recycle Bin is empty".into()
+                let question = "Delete all in the Recycle Bin? It cannot come back. Say yes or no.";
+                return self.after_yes(question, || {
+                    system::empty_bin().map(|()| "The Recycle Bin is empty".into())
+                });
             }
             Job::CloseAllTabs => {
-                ask(self, "Close all tabs of this window?")?;
-                return send(&press("control+shift+w"));
+                let window = front_window();
+                return self.after_yes(
+                    "Close all tabs of this window? Say yes or no.",
+                    move || {
+                        // The person can have another window in front now.
+                        if window.is_none() || window != front_window() {
+                            return Err("Another window came to the front, so I stopped.".into());
+                        }
+                        send(&press("control+shift+w")).map(|()| "All tabs are closed".into())
+                    },
+                );
             }
             Job::Time => {
                 let (hour, minute, _) = hardware::local_time();
@@ -666,28 +693,53 @@ impl Session {
                 find::reveal(&best.path).map(|()| format!("Here is {name}{more}"))
             }
             _ => {
-                let runs = !is_folder && crate::hands::is_program_file(&name);
-                if runs && !self.agrees(&format!("Run {name}? It is a program.")) {
-                    return Some(Err("You did not agree, so I stopped.".into()));
-                }
                 let verb = if verb == Verb::Play {
                     "Playing"
                 } else {
                     "Opened"
                 };
-                crate::executor::show(&best.path.display().to_string())
-                    .map(|()| format!("{verb} {name}{more}"))
+                let said = format!("{verb} {name}{more}");
+                let mut path = best.path.display().to_string();
+                if is_folder {
+                    // Without this, "taxes" can also mean "taxes.exe" beside it.
+                    path.push('\\');
+                }
+                if !is_folder && !crate::files::is_document(&name) {
+                    let question = format!("Open {name}? It can run a program. Say yes or no.");
+                    return Some(self.after_yes(&question, move || {
+                        crate::executor::show(&path).map(|()| said)
+                    }));
+                }
+                crate::executor::show(&path).map(|()| said)
             }
         };
         Some(done.map(|said| self.say(&said)))
     }
 
-    /// Ask one question in the island. No island means no.
-    fn agrees(&self, question: &str) -> bool {
+    /// Ask one question in the island, and do the work after a "yes". It has its
+    /// own thread: the voice loop must stay free, because it hears the answer.
+    fn after_yes(
+        &self,
+        question: &str,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Result<(), String> {
         const TIME: Duration = Duration::from_secs(30);
-        self.overlay.as_ref().is_some_and(|island| {
-            crate::guard::while_asking(|| island.ask(question, TIME)) == Some(true)
-        })
+        let island = self
+            .overlay
+            .clone()
+            .ok_or("Nobody can answer the question for this, so I did not do it.")?;
+        let question = question.to_string();
+        std::thread::spawn(move || {
+            let is_agreed =
+                crate::guard::while_asking(|| island.ask(&question, TIME)) == Some(true);
+            let (state, said) = match is_agreed.then(work) {
+                Some(Ok(said)) => (CompanionState::Done, said),
+                Some(Err(e)) => (CompanionState::Error, e),
+                None => (CompanionState::Paused, "I did not do it".to_string()),
+            };
+            island.set_pill(state, said.as_str());
+        });
+        Ok(())
     }
 
     /// Scroll in the window in front, or click at the pointer. No model.
