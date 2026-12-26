@@ -85,6 +85,26 @@ fn refuses_cookies(control: &UiaElement) -> bool {
     control.role == "Button" && refuses && (is_all || name.contains("cookie"))
 }
 
+/// The button that refuses the cookies of the page in front. A real panel also has
+/// a button to accept, and a task about cookies is for the model.
+pub(super) fn cookies_to_refuse<'a>(
+    title: &str,
+    task: &str,
+    controls: &'a [UiaElement],
+) -> Option<&'a UiaElement> {
+    let accepts = |c: &UiaElement| {
+        let name = c.name.trim().to_lowercase();
+        c.role == "Button"
+            && ["accept", "allow", "agree"]
+                .iter()
+                .any(|w| name.starts_with(w))
+    };
+    let is_panel = super::is_browser_title(title)
+        && !task.to_lowercase().contains("cookie")
+        && controls.iter().any(accepts);
+    controls.iter().find(|c| is_panel && refuses_cookies(c))
+}
+
 /// What to do when the last press changed nothing and a cookie panel is there.
 pub(super) fn cookie_panel(last: Option<&String>, controls: &[UiaElement]) -> String {
     let button = controls.iter().find(|c| refuses_cookies(c));

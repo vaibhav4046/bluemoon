@@ -682,6 +682,9 @@ pub fn is_browser(exe: &str) -> bool {
         "brave.exe",
         "opera.exe",
         "vivaldi.exe",
+        "comet.exe",
+        "arc.exe",
+        "chromium.exe",
     ];
     BROWSERS.contains(&exe)
 }

@@ -590,6 +590,33 @@ fn a_press_under_a_cookie_panel_points_to_the_button_that_refuses() {
     assert!(prompts.iter().all(|p| !p.contains("cookie panel")));
 }
 
+#[test]
+fn a_cookie_panel_is_refused_at_once_with_no_model() {
+    let panel = || {
+        vec![
+            control(1, "Hyperlink", "First video"),
+            control(2, "Button", "Reject all"),
+            control(3, "Button", "Accept all"),
+        ]
+    };
+    let mut page = Page::new(panel());
+    page.title = "Videos - Google Chrome";
+    let (_, prompts) = go(&mut page, "play it", &["press 1", "done \"ok\""]);
+    assert_eq!(
+        page.did.iter().filter(|p| p.contains("Reject all")).count(),
+        1
+    );
+    assert!(prompts.len() <= 2, "{}", prompts.len());
+    // Not in a program, and not when the task is about cookies.
+    let mut program = Page::new(panel());
+    go(&mut program, "play it", &["done \"ok\""]);
+    assert!(program.did.is_empty(), "{:?}", program.did);
+    let mut page = Page::new(panel());
+    page.title = "Videos - Google Chrome";
+    go(&mut page, "accept the cookies", &["done \"ok\""]);
+    assert!(page.did.is_empty(), "{:?}", page.did);
+}
+
 /// Run a task that the person interrupts, then let it go on.
 fn go_twice(window: &mut Programs, name: &'static str, replies: &[&'static str]) -> Vec<String> {
     let stop = Arc::new(AtomicBool::new(false));

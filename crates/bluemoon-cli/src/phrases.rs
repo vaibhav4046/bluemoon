@@ -72,7 +72,16 @@ pub fn is_complete(text: &str) -> bool {
             crate::apps::is_known(name, crate::apps::installed())
         })
     };
-    crate::repair::repair(&last).is_some()
+    // More words after "go to D drive" still find the place: it is remembered.
+    let is_place = matches!(
+        crate::local::parse(&last),
+        Some(crate::local::Local::Place(_))
+    ) || matches!(
+        crate::everyday::parse(&last),
+        Some(crate::everyday::Job::Open(_))
+    );
+    is_place
+        || crate::repair::repair(&last).is_some()
         || is_yes(&key(&last))
         || (crate::stream::is_command(&last) && known_name(&last))
 }
@@ -753,6 +762,8 @@ mod tests {
             "Take my cursor to where the plus sign is",
             "Press",
             "Scroll down",
+            "open my downloads folder",
+            "open the display settings",
         ] {
             assert!(is_complete(said), "{said}");
         }

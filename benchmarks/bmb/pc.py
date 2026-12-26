@@ -69,11 +69,14 @@ def windows():
 
 
 def folder(part):
-    return lambda new: any(k == 'CabinetWClass' and part.lower() in t.lower() for _, k, t in new)
+    # A window with search results is not the folder.
+    return lambda new: any(k == 'CabinetWClass' and part.lower() in t.lower() and 'search results' not in t.lower()
+                           for _, k, t in new)
 
 
 def window(part):
-    return lambda new: any(part.lower() in t.lower() for _, _, t in new)
+    # A web search for the name is not the file.
+    return lambda new: any(part.lower() in t.lower() and ' search ' not in f' {t.lower()} ' for _, _, t in new)
 
 
 # id, what the person says, the check on the windows that are new

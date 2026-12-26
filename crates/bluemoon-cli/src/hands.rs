@@ -464,7 +464,9 @@ fn has_page(title: &str, controls: &[UiaElement]) -> bool {
 }
 
 fn is_browser_title(title: &str) -> bool {
-    const BROWSERS: &[&str] = &["edge", "chrome", "firefox", "brave", "opera", "vivaldi"];
+    const BROWSERS: &[&str] = &[
+        "edge", "chrome", "firefox", "brave", "opera", "vivaldi", "comet", "arc", "chromium",
+    ];
     // Edge puts an invisible mark in its name: "Microsoft\u{200b} Edge".
     title
         .rsplit(" - ")
@@ -1805,6 +1807,8 @@ pub struct Kept {
     begun: Option<String>,
     /// The last text that was typed, and where.
     typed: Option<Typed>,
+    /// The cookie panels that were refused.
+    refused: Vec<String>,
 }
 
 impl Kept {
@@ -1871,6 +1875,7 @@ async fn work(
         folder,
         begun,
         typed,
+        refused,
     } = kept;
     let task = words.get_or_insert_with(|| task.to_string());
     let mut before = String::new();
@@ -1906,6 +1911,18 @@ async fn work(
             );
             before.clear();
             only_repeats = false;
+        }
+        // A cookie panel covers the page. Refusing needs no model, and no question.
+        if let Some(button) = steady::cookies_to_refuse(&window.title(), task, &controls) {
+            if !refused.contains(&button.name) {
+                refused.push(button.name.clone());
+                window.show(CompanionState::Working, "Refusing cookies");
+                if window.press(button).is_ok() {
+                    eprintln!("        refused the cookies");
+                    before.clear();
+                    continue;
+                }
+            }
         }
         let read = turn.elapsed();
         if draws_itself(&controls) && !so_far.is_changed {
