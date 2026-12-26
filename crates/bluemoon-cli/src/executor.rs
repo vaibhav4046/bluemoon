@@ -605,6 +605,14 @@ fn looks_like_domain(s: &str) -> bool {
 /// Act on a top-level window: switch to it, arrange it, or ask it to close.
 #[cfg(windows)]
 fn window_action(action: &str, app: &str) -> ExecOutcome {
+    if action == "corners" {
+        return match bluemoon_core::winlist::arrange_corners() {
+            Ok(count) => ExecOutcome::Ran {
+                detail: format!("window corners: {count} windows"),
+            },
+            Err(reason) => ExecOutcome::Failed { reason },
+        };
+    }
     let Some(w) = bluemoon_core::winlist::find_window(app) else {
         return ExecOutcome::Failed {
             reason: if app.is_empty() {
@@ -634,6 +642,19 @@ fn shell_open(target: &str) -> Result<(), String> {
     shell_open_with(target, None)
 }
 
+/// Open a folder or a file of this PC with the program that Windows has for it.
+pub(crate) fn show(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        shell_open(path).map_err(|e| format!("Windows cannot open it: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("this works only on Windows".into())
+    }
+}
+
 /// The browser in front, so a site opens where the user is, and not in the
 /// standard browser.
 #[cfg(windows)]
@@ -661,6 +682,9 @@ pub fn is_browser(exe: &str) -> bool {
         "brave.exe",
         "opera.exe",
         "vivaldi.exe",
+        "comet.exe",
+        "arc.exe",
+        "chromium.exe",
     ];
     BROWSERS.contains(&exe)
 }

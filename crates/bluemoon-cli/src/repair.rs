@@ -124,6 +124,14 @@ pub fn repair(part: &str) -> Option<String> {
     if crate::edit::keys(&said).is_some() || GUESSABLE.contains(&said.as_str()) {
         return None;
     }
+    // "Go to D drive" once became "open drive", and that is Google Drive.
+    // "Uninstall Zoom" once became "reset zoom".
+    if crate::local::parse(part).is_some()
+        || crate::everyday::parse(part).is_some()
+        || crate::phrases::is_click_here(&said)
+    {
+        return None;
+    }
     // "select ball" can also be a click on "ball", but "select all" is meant.
     if said.starts_with("select ") {
         return closest(part).filter(|c| c.starts_with("select "));

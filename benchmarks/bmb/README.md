@@ -86,6 +86,18 @@ use `web.py freefall`. `bridge.py` gives it the same model that Blue Moon uses. 
 sentence as text, so these runs do not compare hearing. `FREEFALL_DIR` names its folder.
 Freefall keeps its questions unless `FREEFALL_NO_CONFIRM=1`.
 
+## Orders about this PC
+
+```powershell
+uv run --no-project python pc.py
+uv run --no-project python pc.py freefall
+```
+
+`pc.py` has 10 orders about drives, folders, files, settings and sound. It makes its own files in a
+scratch folder, and it looks at the windows of Windows for the result. Two orders open a program
+file: it must run after a spoken "yes", and it must not run after "no". Freefall gets its task as text,
+so it has no line for an answer and does not run these two.
+
 ## Hearing
 
 ```powershell

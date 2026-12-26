@@ -72,7 +72,16 @@ pub fn is_complete(text: &str) -> bool {
             crate::apps::is_known(name, crate::apps::installed())
         })
     };
-    crate::repair::repair(&last).is_some()
+    // More words after "go to D drive" still find the place: it is remembered.
+    let is_place = matches!(
+        crate::local::parse(&last),
+        Some(crate::local::Local::Place(_))
+    ) || matches!(
+        crate::everyday::parse(&last),
+        Some(crate::everyday::Job::Open(_))
+    );
+    is_place
+        || crate::repair::repair(&last).is_some()
         || is_yes(&key(&last))
         || (crate::stream::is_command(&last) && known_name(&last))
 }
@@ -130,13 +139,16 @@ pub fn is_talk_about_search(text: &str) -> bool {
 /// True when command mode can run this without a model. Other speech is
 /// ignored there, so a video in the room cannot start a task.
 fn is_instant(words: &str) -> bool {
-    crate::voice_ui::parse(words).is_some()
+    crate::local::parse(words).is_some()
+        || crate::everyday::parse(words).is_some()
+        || crate::voice_ui::parse(words).is_some()
         || crate::compose::parse(words).is_some()
         || crate::edit::keys(words).is_some()
         || close_target(words).is_some()
         || crate::captions::parse(words).is_some()
         || crate::autostart::parse(words).is_some()
         || crate::update::is_asked(words)
+        || crate::update::is_install_asked(words)
         || file_ask(words).is_some()
         || is_guide(words)
         || is_shortcut(words)
@@ -304,6 +316,29 @@ pub fn file_ask(task: &str) -> Option<FileAsk> {
 
 /// Scrolls and clicks that need a place on the screen, but no model.
 pub fn at_pointer(words: &str) -> bool {
+    is_click_here(words) || at_pointer_plainly(words)
+}
+
+/// "Where my cursor is, just click on that". Real words of the first user: once
+/// they became "show numbers".
+pub fn is_click_here(words: &str) -> bool {
+    const POINTER: &[&str] = &["cursor", "mouse", "pointer"];
+    const CLICK: &[&str] = &["click", "press", "tap"];
+    const REST: &[&str] = &[
+        "where", "my", "the", "is", "are", "it", "there", "here", "just", "on", "that", "this",
+        "at", "place", "now", "please", "and", "right", "to", "a", "do", "left", "position", "i",
+        "am", "pointing", "have", "s",
+    ];
+    let all: Vec<&str> = words.split(' ').collect();
+    let has = |list: &[&str]| all.iter().any(|w| list.contains(w));
+    has(POINTER)
+        && has(CLICK)
+        && all
+            .iter()
+            .all(|w| POINTER.contains(w) || CLICK.contains(w) || REST.contains(w))
+}
+
+fn at_pointer_plainly(words: &str) -> bool {
     [
         "scroll",
         "again",
@@ -481,6 +516,28 @@ pub fn words_for_us(text: &str, control: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The README promises these with no model.
+    #[test]
+    fn each_order_for_this_pc_in_the_readme_is_known() {
+        const README: &str = include_str!("../../../README.md");
+        let table = README.split("### Your PC, with no model").nth(1).unwrap();
+        let rows = table.lines().skip_while(|l| !l.starts_with("|---"));
+        let mut known = 0;
+        for row in rows.skip(1).take_while(|l| l.starts_with('|')) {
+            let said = row.split('|').nth(1).unwrap();
+            for sentence in said.split('"').skip(1).step_by(2) {
+                // A PC of a build server has no drive D.
+                if sentence.contains("D drive") && !crate::local::drives().contains(&'D') {
+                    continue;
+                }
+                let words = key(&crate::edit::plain(sentence));
+                assert!(is_instant(&words), "{sentence}");
+                known += 1;
+            }
+        }
+        assert!(known > 15, "{known}");
+    }
 
     #[test]
     fn the_usual_ways_to_say_stop_are_a_stop() {
@@ -705,6 +762,8 @@ mod tests {
             "Take my cursor to where the plus sign is",
             "Press",
             "Scroll down",
+            "open my downloads folder",
+            "open the display settings",
         ] {
             assert!(is_complete(said), "{said}");
         }

@@ -26,7 +26,7 @@ const ASKS: &[&str] = &[
     "workout",
 ];
 
-fn small_number(word: &str) -> Option<f64> {
+pub(crate) fn small_number(word: &str) -> Option<f64> {
     const WORDS: &[&str] = &[
         "zero",
         "one",

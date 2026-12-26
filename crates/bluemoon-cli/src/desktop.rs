@@ -28,6 +28,8 @@ pub struct LocalDesktop {
     uia: Mutex<Option<Arc<bluemoon_uia::UiaEngine>>>,
     tasks: Arc<Mutex<HashMap<u64, TaskState>>>,
     stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
+    /// Counts the stops that a person asked for. A take-over is not one.
+    halts: Arc<std::sync::atomic::AtomicU64>,
     private_app: Mutex<Option<String>>,
     steer_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<String>>>>,
     live_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
@@ -57,6 +59,7 @@ impl LocalDesktop {
             uia: Mutex::new(None),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             stops: Mutex::new(HashMap::new()),
+            halts: Arc::default(),
             private_app: Mutex::new(None),
             steer_tx: Arc::new(Mutex::new(None)),
             live_stop: Mutex::new(None),
@@ -156,9 +159,19 @@ fn may_look(
     };
     // Without the island there is nobody to ask: the command line and MCP
     // clients start a task themselves and name the model.
+    let over = crate::usage::over_limit(cfg.model.daily_token_limit);
     let Some(overlay) = overlay else {
+        if over.is_some() {
+            return Err("The limit of tokens for today is reached.".into());
+        }
         return window_is_open();
     };
+    if let Some(question) = over {
+        let wait = std::time::Duration::from_secs(45);
+        if crate::guard::while_asking(|| overlay.ask(&question, wait)) != Some(true) {
+            return Err("The limit of tokens for today is reached, so I stopped.".into());
+        }
+    }
     let is_agreed = crate::consent::is_given(cfg, |who| {
         let question = format!("Share this screen with {who}? Text, sometimes a picture.");
         // The hand still moves after the answer. That is no takeover.
@@ -598,6 +611,8 @@ impl DesktopControl for LocalDesktop {
             bluemoon_llm::resolve_with_fallbacks(&spec, &cfg).map_err(|e| e.to_string())?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stops.lock().insert(id, stop.clone());
+        #[cfg(windows)]
+        let (halts, halts_before) = (self.halts.clone(), self.halts.load(Ordering::SeqCst));
         self.tasks.lock().insert(
             id,
             TaskState {
@@ -632,13 +647,13 @@ impl DesktopControl for LocalDesktop {
             }
             // Esc two times, or the user's own mouse and keyboard, stop the task.
             let acts = matches!(mode, Mode::Drive | Mode::Background);
-            let guard = acts.then(|| {
-                let tolerance = crate::guard::effective_tolerance_px(
-                    &cfg.safety.pointer_tolerance_mode,
-                    cfg.safety.pointer_tolerance_px,
-                );
-                crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance)
-            });
+            let tolerance = crate::guard::effective_tolerance_px(
+                &cfg.safety.pointer_tolerance_mode,
+                cfg.safety.pointer_tolerance_px,
+            );
+            let watch = || crate::guard::Guard::watch(stop.clone(), mode == Mode::Drive, tolerance);
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut guard = acts.then(watch);
             // The picture agent sees no path, and "save it" means this folder.
             // A download can choose its name, so it is never a part of the task.
             #[cfg(windows)]
@@ -674,7 +689,33 @@ impl DesktopControl for LocalDesktop {
                 let outcome = crate::hands::RealWindow::new(ov, hidden).map(|mut window| {
                     window.asks = asks;
                     crate::hands::Window::look_for(&mut window, &text);
-                    rt.block_on(crate::hands::run(&models, &mut window, &ask, &stop, &srx))
+                    let mut kept = crate::hands::Kept::default();
+                    loop {
+                        let end = rt.block_on(crate::hands::go_on(
+                            &models,
+                            &mut window,
+                            &ask,
+                            &mut kept,
+                            &stop,
+                            &srx,
+                        ));
+                        let why = guard.as_ref().and_then(crate::guard::Guard::why);
+                        let island = overlay.as_deref();
+                        let Some(ov) = island.filter(|_| why == Some(crate::guard::TOOK_OVER))
+                        else {
+                            break end;
+                        };
+                        // The take-over set the flag. A stop that the person asked
+                        // for, before or during the question, counts apart.
+                        stop.store(false, Ordering::SeqCst);
+                        let is_halted = || halts.load(Ordering::SeqCst) != halts_before;
+                        if is_halted() || !crate::guard::wants_to_go_on(ov) || is_halted() {
+                            stop.store(true, Ordering::SeqCst);
+                            break end;
+                        }
+                        guard = Some(watch());
+                        kept.go_on();
+                    }
                 });
                 let (status, message) = match outcome {
                     Ok(crate::hands::Outcome::Done(said)) => ("done", said),
@@ -880,6 +921,7 @@ impl DesktopControl for LocalDesktop {
     }
 
     fn stop(&self) -> Result<(), String> {
+        self.halts.fetch_add(1, Ordering::SeqCst);
         for flag in self.stops.lock().values() {
             flag.store(true, Ordering::SeqCst);
         }

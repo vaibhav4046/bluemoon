@@ -7,6 +7,43 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The local date as a number, for example 20261225.
+pub fn local_day() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: the call takes nothing and only fills its result.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        u32::from(t.wYear) * 10_000 + u32::from(t.wMonth) * 100 + u32::from(t.wDay)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// The local time: hour, minute and second.
+pub fn local_time() -> (u32, u32, u32) {
+    #[cfg(windows)]
+    {
+        // SAFETY: the call takes nothing and only fills its result.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        (t.wHour.into(), t.wMinute.into(), t.wSecond.into())
+    }
+    #[cfg(not(windows))]
+    (0, 0, 0)
+}
+
+/// The day of the week, 0 is Sunday.
+pub fn local_weekday() -> usize {
+    #[cfg(windows)]
+    {
+        // SAFETY: as above.
+        unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+            .wDayOfWeek
+            .into()
+    }
+    #[cfg(not(windows))]
+    0
+}
+
 /// Coarse capability tier derived from live memory, core count, and power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

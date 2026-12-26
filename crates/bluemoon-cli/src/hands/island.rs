@@ -63,6 +63,8 @@ pub(super) fn step_words(action: &Act, control: Option<&UiaElement>) -> String {
         Act::Scroll(false) => "Scrolling up".into(),
         Act::File(FileAct::Read(_)) => "Reading a file".into(),
         Act::File(_) => "Working with files".into(),
+        Act::Find(_) => "Looking for the file".into(),
+        Act::Reveal(_) => "Opening its folder".into(),
         _ => "Working".into(),
     }
 }
