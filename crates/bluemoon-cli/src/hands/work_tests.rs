@@ -436,6 +436,8 @@ struct Page {
     late_title: Option<(usize, &'static str)>,
     reads: usize,
     did: Vec<String>,
+    /// What a press on a list box shows.
+    menu: Vec<UiaElement>,
 }
 
 impl Page {
@@ -448,6 +450,7 @@ impl Page {
             late_title: None,
             reads: 0,
             did: Vec::new(),
+            menu: Vec::new(),
         }
     }
 }
@@ -476,6 +479,15 @@ impl Window for Page {
     }
     fn press(&mut self, c: &UiaElement) -> Result<(), String> {
         self.did.push(format!("press {} {}", c.role, c.name));
+        // A list opens, and a press on an option puts it in the box.
+        if c.role == "ComboBox" {
+            self.controls.append(&mut self.menu);
+        }
+        if c.role == "ListItem" {
+            for box_ in self.controls.iter_mut().filter(|b| b.role == "ComboBox") {
+                box_.value = Some(c.name.clone());
+            }
+        }
         Ok(())
     }
     fn key(&mut self, _: &str) -> Result<(), String> {
@@ -493,6 +505,28 @@ impl Window for Page {
         false
     }
     fn settle(&mut self) {}
+}
+
+#[test]
+fn a_list_that_takes_no_text_is_opened_and_its_option_pressed() {
+    let mut number = control(1, "ComboBox", "Number");
+    number.value = Some("Open this select menu".into());
+    let page_text = control(5, "Text", "Pick your number");
+    let mut page = Page::new(vec![number, control(2, "Button", "Send it"), page_text]);
+    page.menu = vec![
+        control(3, "ListItem", "Three"),
+        control(4, "ListItem", "Four"),
+    ];
+    let replies = ["pick #1 \"3\"", "done \"ok\""];
+    let (outcome, prompts) = go(&mut page, "choose 3 as the number", &replies);
+    assert_eq!(
+        page.did,
+        ["press ComboBox Number", "press ListItem Three"],
+        "{outcome:?} {prompts:?}"
+    );
+    assert!(same_option("3", "Three") && same_option("Large", "large"));
+    assert!(!same_option("3", "Thirteen") && !same_option("", ""));
+    assert!(!same_option("5", "-5"));
 }
 
 fn results() -> Vec<UiaElement> {

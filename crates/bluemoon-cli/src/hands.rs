@@ -84,7 +84,10 @@ Rules:\n\
 - Do not repeat a command that worked, also when the list does not show the change.\n\
 - Say done without if only when the present state proves every part. If a part is missing, do it.\n\
 - Before done, compare each number and name in the task with the present state. If one is different, correct it.\n\
-- The task comes from speech, so a name can be written wrong. When a place such as a code site has a well-known name with the same sound, use that: \"cooper netties on GitHub\" is Kubernetes.\n\
+- The task comes from speech, so a name can be written wrong. When a place such as a code or package site has a well-known name with the same sound, use that: \"cooper netties on GitHub\" is Kubernetes, \"numb pie\" is numpy. A usual word as a project name is often such a mistake.\n\
+- Never guess the address of a project or a package that you do not know: search on the site, then press the well-known result.\n\
+- For the newest or the latest items of a subject, open the list of new items that the site has for it, not a search.\n\
+- A field that the task names by two words can be one word on the screen: \"the user name field\" is \"Username\", not \"Name\".\n\
 - When the user names a site, open that site. Never open an advertisement or a sponsored result.\n\
 - Do not send, buy or delete unless the task says so. To write a message is not to send it: press Send or Post only when the task says to send or post.\n\
 - The user thinks aloud. When they correct themself or change their mind, use only the last version, and leave out what they took back.\n\
@@ -423,6 +426,55 @@ fn shows(control: Option<&UiaElement>, text: &str) -> bool {
     control.and_then(|c| c.value.as_deref()).is_some_and(|v| {
         letters(v) == letters(text) && v.is_empty() == text.is_empty() && signs(v) == signs(text)
     })
+}
+
+/// One option, written in two ways: "3" and "Three".
+fn same_option(wanted: &str, name: &str) -> bool {
+    const NUMBERS: &[&str] = &[
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    let word = |text: &str| {
+        let plain = letters(text);
+        match plain.parse::<usize>() {
+            Ok(n) => NUMBERS.get(n).map_or(plain, |w| (*w).to_string()),
+            Err(_) => plain,
+        }
+    };
+    !wanted.trim().is_empty() && word(wanted) == word(name) && signs(wanted) == signs(name)
+}
+
+/// Open the list of a box and press the one option with this name. True when
+/// the box shows it after that. The list stays open when this fails.
+fn press_option(
+    window: &mut dyn Window,
+    combo: &UiaElement,
+    wanted: &str,
+    stop: &AtomicBool,
+) -> Result<bool, String> {
+    if window.press(combo).is_err() {
+        return Ok(false);
+    }
+    window.pause();
+    let now = read_window(window, stop)?;
+    let mut items = now.iter().filter(|c| {
+        ["ListItem", "DataItem", "MenuItem"].contains(&c.role.as_str())
+            && same_option(wanted, &c.name)
+    });
+    let (Some(item), None) = (items.next(), items.next()) else {
+        return Ok(false);
+    };
+    // An option with a risky name is left to the step that asks.
+    if bluemoon_safety::target::press_reason(&item.role, &item.name).is_some() {
+        return Ok(false);
+    }
+    let name = item.name.clone();
+    if window.press(item).is_err() {
+        return Ok(false);
+    }
+    window.settle();
+    let after = read_window(window, stop)?;
+    Ok(shows(again(combo, &after), &name))
 }
 
 /// The letters and digits only.
@@ -1172,12 +1224,22 @@ impl Changes {
                     continue;
                 }
                 let seen = again(control, &now);
-                *result = match seen.and_then(|c| is_taken(action, c, &now)) {
+                let taken = seen.and_then(|c| is_taken(action, c, &now));
+                // A list that takes no text is opened, and its option pressed.
+                if by_keys && taken == Some(false) && control.role == "ComboBox" {
+                    if let Act::Set(_, text) | Act::Pick(_, text) = action {
+                        if press_option(window, control, text, stop)? {
+                            *result = Some(Ok("checked, it shows this now".into()));
+                            continue;
+                        }
+                    }
+                }
+                *result = match taken {
                     Some(true) => Some(Ok("checked, it shows this now".into())),
                     Some(false) if by_keys => {
                         let shown = seen.and_then(|c| c.value.clone()).unwrap_or_default();
                         let hint = if control.role == "ComboBox" {
-                            ". The option was not taken: press the box, then press the option"
+                            ". The option was not taken: the list is open, press the option"
                         } else {
                             ""
                         };
