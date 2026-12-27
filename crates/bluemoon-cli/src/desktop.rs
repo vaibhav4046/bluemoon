@@ -254,6 +254,14 @@ impl LocalDesktop {
 }
 
 impl LocalDesktop {
+    /// The controls of the window in front. Empty when Windows gives none.
+    #[cfg(windows)]
+    fn front_controls(&self) -> Vec<bluemoon_uia::UiaElement> {
+        bluemoon_core::winlist::foreground()
+            .and_then(|front| self.uia()?.tree(front.hwnd, 150).ok())
+            .unwrap_or_default()
+    }
+
     /// Each command goes through the safety gate, then runs.
     fn run_commands(
         &self,
@@ -536,6 +544,8 @@ impl DesktopControl for LocalDesktop {
                     };
                     let t_fast = std::time::Instant::now();
                     let mut out = Vec::new();
+                    // A client reads the status: a refused step is not "done".
+                    let mut is_refused = false;
                     for (line, cmd) in lines.iter().zip(parsed) {
                         let mut verdict = gate
                             .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
@@ -547,6 +557,17 @@ impl DesktopControl for LocalDesktop {
                             && self.cfg.safety.confirm_risky
                             && self.overlay.lock().is_none()
                         {
+                            // Enter is judged by the buttons of the window, and
+                            // this quick path has no list of them yet.
+                            let can_enter = matches!(
+                                cmd,
+                                bluemoon_core::dsl::Command::Press { .. }
+                                    | bluemoon_core::dsl::Command::Hold { .. }
+                                    | bluemoon_core::dsl::Command::Type { .. }
+                            );
+                            if can_enter && ex.elements.is_empty() {
+                                ex.elements = self.front_controls();
+                            }
                             if let Some(reason) = crate::risk::of(&cmd, mode, &ex.elements, None) {
                                 verdict = Verdict::Confirm { reason };
                             }
@@ -567,9 +588,11 @@ impl DesktopControl for LocalDesktop {
                                 out.push(sum);
                             }
                             Verdict::Confirm { reason } => {
+                                is_refused = true;
                                 out.push(format!("needs confirmation ({reason})"))
                             }
                             Verdict::Block { reason } => {
+                                is_refused = true;
                                 let _ = self.events.send(serde_json::json!({
                                     "kind": "safety",
                                     "data": { "kind": "block", "text": format!("{line} ({reason})") }
@@ -589,7 +612,7 @@ impl DesktopControl for LocalDesktop {
                         id,
                         TaskState {
                             id,
-                            status: "done".into(),
+                            status: if is_refused { "stopped" } else { "done" }.into(),
                             summary: summary_text,
                         },
                     );

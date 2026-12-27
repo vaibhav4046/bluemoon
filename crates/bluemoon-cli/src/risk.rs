@@ -8,8 +8,8 @@ use bluemoon_core::dsl::Command;
 use bluemoon_core::types::Point;
 use bluemoon_core::Mode;
 use bluemoon_safety::target::{
-    address_reason, enter_can_send, is_address_bar, is_search_phrase, key_reason, press_reason,
-    write_reason,
+    address_reason, enter_can_send, is_address_bar, is_message_field, is_search_phrase, key_reason,
+    press_reason, write_reason,
 };
 use bluemoon_uia::engine::Named;
 use bluemoon_uia::{UiaElement, UiaEngine};
@@ -100,10 +100,11 @@ fn write_in_focus(screen: &dyn Screen) -> Option<String> {
 }
 
 fn enter(known: &[UiaElement], screen: &dyn Screen) -> Option<String> {
-    let on_focus = screen
-        .focused()
-        .first()
-        .and_then(|c| key_reason(&c.role, &c.name).map(|why| say(&c.name, why)));
+    let on_focus = screen.focused().first().and_then(|c| {
+        key_reason(&c.role, &c.name)
+            .or_else(|| is_message_field(&c.role, &c.name).then_some("Enter sends this message"))
+            .map(|why| say(&c.name, why))
+    });
     let controls = known.iter().map(|e| (e.role.as_str(), e.name.as_str()));
     on_focus
         .or_else(|| enter_can_send(controls).then(|| "Enter can send what is written".to_string()))

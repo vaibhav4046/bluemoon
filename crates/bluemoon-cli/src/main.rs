@@ -1688,7 +1688,16 @@ fn bench(args: BenchArgs) -> i32 {
 
 /// Serve MCP: stdio, or HTTP on loopback with a bearer token.
 async fn mcp(args: McpArgs, config_path: Option<std::path::PathBuf>) -> i32 {
-    let cfg = load_config(config_path.as_deref());
+    let mut cfg = load_config(config_path.as_deref());
+    // A host with its own model server says where it is.
+    if let Ok(url) = std::env::var("BLUEMOON_HOST_MODEL_URL") {
+        let choice = std::env::var("BLUEMOON_HOST_MODEL").unwrap_or_default();
+        if cfg.use_host_model(&url, &choice) {
+            eprintln!("planning with the model of the host at {url}");
+        }
+    }
+    // Windows is slow to list the applications. Ask now, not at the first task.
+    bluemoon_cli::apps::warm();
     let desktop = Arc::new(bluemoon_cli::desktop::LocalDesktop::new(cfg));
     let server = bluemoon_mcp::Mcp::new(desktop);
     match args.http {

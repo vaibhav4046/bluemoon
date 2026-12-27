@@ -400,6 +400,15 @@ pub fn is_human_check<'a>(
         })
 }
 
+/// Enter in a message or comment field sends what is written.
+pub fn is_message_field(role: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    role == "Edit"
+        && ["message", "comment", "reply", "chat"]
+            .iter()
+            .any(|w| name.contains(w))
+}
+
 /// Does Enter send something in this window? True when a button there sends.
 pub fn enter_can_send<'a>(controls: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     static SENDS: LazyLock<Regex> = LazyLock::new(|| {

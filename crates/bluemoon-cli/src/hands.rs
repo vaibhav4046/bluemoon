@@ -89,7 +89,10 @@ Rules:\n\
 - Do not send, buy or delete unless the task says so. To write a message is not to send it: press Send or Post only when the task says to send or post.\n\
 - The user thinks aloud. When they correct themself or change their mind, use only the last version, and leave out what they took back.\n\
 - done with no step before it is only an answer to a question. For work, give the step.\n\
-- For a question about what this window shows, answer with done from the list. Scroll or open something only when the list does not have the answer.\n\
+- For a question about what this window shows, answer with done from the list: the names of the controls are text of the window too. Do not press or scroll for an answer that a name already gives.\n\
+- Scroll only to read more of a page or a list. To set or change a thing, open the menu, the settings or the search that holds it.\n\
+- type writes where the focus is. For a field with a number, use set.\n\
+- Every line of the reply is a command: never a sentence or a question to the user. When a value is missing, do the part that you can.\n\
 - A mail that you write also gets a short subject.\n\
 - \\n in a text is a new line.\n\
 Keys in Windows:\n\
@@ -772,13 +775,9 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
     }
     let focused = window.focused();
     // Enter in a message or comment field sends it.
-    let writes_to_people = focused.as_ref().is_some_and(|(role, name)| {
-        let name = name.to_lowercase();
-        role == "Edit"
-            && ["message", "comment", "reply", "chat"]
-                .iter()
-                .any(|w| name.contains(w))
-    });
+    let writes_to_people = focused
+        .as_ref()
+        .is_some_and(|(role, name)| bluemoon_safety::target::is_message_field(role, name));
     if writes_to_people && lone_enter {
         return true;
     }
