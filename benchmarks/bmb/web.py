@@ -208,7 +208,8 @@ def command(agent, wav, say, voice):
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
     cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
-    speak('Blue Moon, ' + say, wav, voice)
+    # A person says "archive"; the Windows voice reads "arXiv" as "ar fourteen".
+    speak('Blue Moon, ' + say.replace('arXiv', 'archive'), wav, voice)
     add_silence(wav, LIMIT + 5)
     return [EXE, 'flow', '--recording', str(wav), '--config', str(cfg)]
 
@@ -270,6 +271,9 @@ def attempt(name, start, say, patterns, voice, agent):
             reader.join(timeout=10)
         if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
             return dict(row, result='not run', why='the person used the PC')
+                # A check for robots is the site's doing, not a result of the program.
+        if not took and re.search(r'amazon\.[^/]+/(checkpoint|errors/validateCaptcha)', seen or ''):
+            return dict(row, result='not run', why='the site asked for a robot check', address=seen, log=log.name)
         after = round(took - heard[0], 1) if took and heard else None
         return dict(row, result='pass' if took else 'fail', seconds=took, after_words=after, address=seen,
                     log=log.name)

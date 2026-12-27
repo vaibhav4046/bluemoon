@@ -28,6 +28,8 @@ pub mod local;
 pub mod local_model;
 pub mod math;
 pub mod memory;
+pub mod names;
+
 pub mod phrases;
 pub mod pool;
 pub mod prompt;

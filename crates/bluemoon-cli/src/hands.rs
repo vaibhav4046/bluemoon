@@ -87,6 +87,8 @@ Rules:\n\
 - The task comes from speech, so a name can be written wrong. When a place such as a code or package site has a well-known name with the same sound, use that: \"cooper netties on GitHub\" is Kubernetes, \"numb pie\" is numpy. A usual word as a project name is often such a mistake.\n\
 - Never guess the address of a project or a package that you do not know: search on the site, then press the well-known result.\n\
 - For the newest or the latest items of a subject, open the list of new items that the site has for it, not a search.\n\
+- Never press by its name an item that the task picks by its place, such as the first or the cheapest one. Stop there: you get the list.\n\
+- find is for files on this PC, never for words on a web page.\n\
 - A field that the task names by two words can be one word on the screen: \"the user name field\" is \"Username\", not \"Name\".\n\
 - When the user names a site, open that site. Never open an advertisement or a sponsored result.\n\
 - Do not send, buy or delete unless the task says so. To write a message is not to send it: press Send or Post only when the task says to send or post.\n\
@@ -426,6 +428,15 @@ fn shows(control: Option<&UiaElement>, text: &str) -> bool {
     control.and_then(|c| c.value.as_deref()).is_some_and(|v| {
         letters(v) == letters(text) && v.is_empty() == text.is_empty() && signs(v) == signs(text)
     })
+}
+
+/// True when the field shows the start of the text and not yet all of it.
+fn is_part(action: &Act, control: Option<&UiaElement>) -> bool {
+    let (Act::Set(_, text) | Act::Pick(_, text)) = action else {
+        return false;
+    };
+    let shown = letters(control.and_then(|c| c.value.as_deref()).unwrap_or_default());
+    !shown.is_empty() && shown != letters(text) && letters(text).starts_with(&shown)
 }
 
 /// One option, written in two ways: "3" and "Three".
@@ -1223,8 +1234,15 @@ impl Changes {
                 if result.is_some() {
                     continue;
                 }
-                let seen = again(control, &now);
-                let taken = seen.and_then(|c| is_taken(action, c, &now));
+                                let mut seen = again(control, &now).cloned();
+                let mut taken = seen.as_ref().and_then(|c| is_taken(action, c, &now));
+                // Keys can still arrive: a part of the text is not yet wrong.
+                if taken == Some(false) && is_part(action, seen.as_ref()) {
+                    window.pause();
+                    let later = read_window(window, stop)?;
+                    seen = again(control, &later).cloned();
+                    taken = seen.as_ref().and_then(|c| is_taken(action, c, &later));
+                }
                 // A list that takes no text is opened, and its option pressed.
                 if by_keys && taken == Some(false) && control.role == "ComboBox" {
                     if let Act::Set(_, text) | Act::Pick(_, text) = action {
@@ -1237,7 +1255,7 @@ impl Changes {
                 *result = match taken {
                     Some(true) => Some(Ok("checked, it shows this now".into())),
                     Some(false) if by_keys => {
-                        let shown = seen.and_then(|c| c.value.clone()).unwrap_or_default();
+                                                let shown = seen.and_then(|c| c.value).unwrap_or_default();
                         let hint = if control.role == "ComboBox" {
                             ". The option was not taken: the list is open, press the option"
                         } else {
@@ -2040,8 +2058,9 @@ async fn work(
         } else {
             ""
         };
+        let spelled = crate::names::hint(task, &title);
         let prompt = format!(
-            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{panel}{page}{place}{no_look}"
+                        "Task: {task}{spelled}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{panel}{page}{place}{no_look}"
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();
