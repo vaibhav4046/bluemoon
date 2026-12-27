@@ -1,0 +1,44 @@
+name: Feedback from using Blue Moon
+description: Tell us what happened when you used Blue Moon.
+title: "[feedback] "
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not include private text, passwords, or screenshots with personal data.
+  - type: input
+    id: task
+    attributes:
+      label: What did you try to do?
+      placeholder: Dictate a short email in Notepad
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What did you say, and what did Blue Moon do?
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - It worked
+        - It worked, but with difficulty
+        - It did not work
+        - It did something that I did not ask for
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and microphone
+      placeholder: Windows 11, laptop microphone
+  - type: checkboxes
+    id: name
+    attributes:
+      label: Credit
+      options:
+        - label: You can name my GitHub account in the list of fixes.
