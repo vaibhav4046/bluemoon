@@ -4,7 +4,7 @@ Blue Moon controls your desktop. It reads the screen, hears the microphone, send
 
 ## Supported versions
 
-Blue Moon is before version 1.0. Only the latest code on `master` gets security fixes.
+Only the latest release and the latest code on `master` get security fixes.
 
 ## Report a vulnerability
 
@@ -32,7 +32,7 @@ Do not open a public issue for a vulnerability. Do not attach real keys, passwor
 - **Hands-free mode hears all speech.** This includes speech from a video or from another person.
 - **Speech can leave the PC.** Dictation uses the local speech model when it is installed. If it is not installed, dictation uses the engine in `model.stt`, or Windows speech.
 - **Models get your data.** A cloud provider receives the screen images and text that Blue Moon sends. This includes Claude Code and Jev.
-- **A model can obey text on the screen.** The model is not a security boundary.
+- **A model can obey text on the screen.** The model is not a security boundary. The picture agent marks screen text as untrusted data. The step agent for one window does not yet: it has one rule in its instructions, and the code gate.
 - **Local attackers.** A process that runs as your Windows user can read your files and connect to local services.
 - **Status routes are open on this PC.** Action routes and `/api/frame` need the token. Most read routes do not.
 - **No code signature.** Windows can show a warning. `scripts/sign-release.ps1` signs a build when you give a certificate.

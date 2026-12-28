@@ -1,6 +1,6 @@
 # Architecture
 
-Blue Moon is one Windows executable, written in Rust, with ten crates.
+Blue Moon is one Windows executable, written in Rust, with 14 crates.
 
 | Crate | Function |
 |---|---|
@@ -13,11 +13,30 @@ Blue Moon is one Windows executable, written in Rust, with ten crates.
 | `bluemoon-voice` | Microphone, speech to text, text to speech |
 | `bluemoon-llm` | Model providers and the decider |
 | `bluemoon-mcp` | MCP server, local web server, interface files |
-| `bluemoon-cli` | The `bluemoon` command, agent loop, dictation, tray |
+| `bluemoon-cdp` | Optional Chrome DevTools control, on this PC only |
+| `bluemoon-term` | Optional terminal and file control, off at the start |
+| `bluemoon-broker` | Optional local server that keeps provider keys away from its callers |
+| `bluemoon-worker` | Optional token-protected controllers for another machine |
+| `bluemoon-cli` | The `bluemoon` command, the two agents, dictation, tray |
 
-## Agent loop
+## The two agents
 
-The loop is in `bluemoon-cli/src/brain.rs`.
+A common command, such as "scroll down", is a rule and needs no model call. A longer task goes to one of two agents.
+
+### The step agent
+
+The code is in `bluemoon-cli/src/hands.rs`. A task from your voice for one window starts here.
+
+1. Blue Moon reads the controls of the window with UI Automation, and numbers them.
+2. The model answers with short lines, such as `set #3 Ada` or `press #8`.
+3. Code checks each line against the safety rules, does it, and reads the control again.
+4. The model gets what is true now, and gives the next lines.
+
+If the window has no readable controls, the picture agent continues.
+
+### The picture agent
+
+The loop is in `bluemoon-cli/src/brain.rs`. The command line, the MCP server and tasks with no readable controls use it.
 
 1. Blue Moon captures the screen and reads the UI elements.
 2. It sends them to the planner model.
@@ -25,14 +44,12 @@ The loop is in `bluemoon-cli/src/brain.rs`.
 4. The safety gate examines each line.
 5. The executor does the permitted lines.
 
-Simple commands, such as "scroll down", need no model call.
-
 ## Dictation
 
 The code is in `bluemoon-cli/src/flow.rs`.
 
 1. The microphone records speech.
-2. Silence of 400 ms ends a sentence. In hold-to-talk mode, the release of the right Ctrl key ends it.
+2. Silence ends a sentence: 650 ms in dictation. For commands it is 550 ms to 1600 ms, and depends on the words so far. In hold-to-talk mode, the release of the right Ctrl key ends it.
 3. A speech engine changes the audio to text. The local model has priority.
 4. Plain text goes into the field that has the focus.
 5. Text that starts with "Blue Moon" goes to the agent and the safety gate.
