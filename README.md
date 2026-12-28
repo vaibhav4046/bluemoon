@@ -44,7 +44,7 @@ The [installer](install.ps1) checks the SHA-256 value, gets the speech model, an
 
 | The popover | The controls |
 |:---:|:---:|
-| <img src="assets/popover.png" alt="The popover has a moon, three icons, and an input bar." width="300"> | <img src="assets/controls.png" alt="The controls have the mode, the model, privacy, and live conversation." width="300"> |
+| <img src="assets/popover.png" alt="The popover has a moon, three icons, and an input bar." width="300"> | |
 
 | Island state | Moon |
 |---|---|
