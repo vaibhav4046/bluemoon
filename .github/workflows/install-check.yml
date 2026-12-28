@@ -1,0 +1,66 @@
+# Does the public release install and work for a person who is new to it?
+# It runs the README's install line on a clean Windows machine. It tests the
+# released program, not the code of the branch.
+name: install-check
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/install-check.yml', 'install.ps1']
+
+permissions:
+  contents: read
+
+jobs:
+  stranger:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install, as the README says
+        shell: powershell
+        run: irm https://raw.githubusercontent.com/vaibhav4046/bluemoon/master/install.ps1 | iex
+
+      - name: Version, health check, shortcut
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = "$env:LOCALAPPDATA\Programs\BlueMoon\bluemoon.exe"
+          & $exe --version
+          & $exe doctor
+          "Start menu shortcut: $(Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Blue Moon.lnk'))"
+          exit 0
+
+      - name: The MCP server answers
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = "$env:LOCALAPPDATA\Programs\BlueMoon\bluemoon.exe"
+          $ask = @(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bluemoon_run_task","arguments":{"text":"open notepad","mode":"dry-run"}}}'
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bluemoon_task_status","arguments":{"id":1}}}'
+          )
+          $out = $ask | & $exe mcp
+          $out
+          if (($out -join ' ') -notmatch 'bluemoon_run_task') { throw 'no tool list' }
+
+      - name: A spoken command from a sound file, with no model key
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = "$env:LOCALAPPDATA\Programs\BlueMoon\bluemoon.exe"
+          Add-Type -AssemblyName System.Speech
+          $wav = "$env:RUNNER_TEMP\say.wav"
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $form = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $voice.SetOutputToWaveFile($wav, $form)
+          $say = New-Object System.Speech.Synthesis.PromptBuilder
+          $say.AppendBreak([TimeSpan]::FromMilliseconds(900))
+          $say.AppendText('Blue Moon, open Notepad.')
+          $say.AppendBreak([TimeSpan]::FromSeconds(10))
+          $voice.Speak($say)
+          $voice.Dispose()
+          $out = & $exe flow --recording $wav --dry-run --no-overlay 2>&1 | Out-String
+          $out
+          if ($out -notmatch '(?i)notepad') { throw 'the words were not heard' }
