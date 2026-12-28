@@ -51,6 +51,9 @@ enum Cmd {
         /// Use a WAV file in place of the microphone, for tests
         #[arg(long, value_name = "WAV", conflicts_with = "hold")]
         recording: Option<std::path::PathBuf>,
+        /// Run one typed sentence as if it were heard, for tests
+        #[arg(long, value_name = "SENTENCE", conflicts_with_all = ["hold", "recording"])]
+        say: Option<String>,
     },
     /// Serve the local dashboard (web UI + JSON API) on loopback
     Serve(ServeArgs),
@@ -534,12 +537,14 @@ fn main() {
             dry_run,
             no_overlay,
             recording,
+            say,
         } => bluemoon_cli::flow::run(
             bluemoon_cli::flow::FlowOptions {
                 hold,
                 dry_run,
                 overlay: !no_overlay,
                 recording,
+                say,
             },
             load_config(config.as_deref()),
         ),

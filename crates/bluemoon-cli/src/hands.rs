@@ -1234,7 +1234,7 @@ impl Changes {
                 if result.is_some() {
                     continue;
                 }
-                                let mut seen = again(control, &now).cloned();
+                let mut seen = again(control, &now).cloned();
                 let mut taken = seen.as_ref().and_then(|c| is_taken(action, c, &now));
                 // Keys can still arrive: a part of the text is not yet wrong.
                 if taken == Some(false) && is_part(action, seen.as_ref()) {
@@ -1255,7 +1255,7 @@ impl Changes {
                 *result = match taken {
                     Some(true) => Some(Ok("checked, it shows this now".into())),
                     Some(false) if by_keys => {
-                                                let shown = seen.and_then(|c| c.value).unwrap_or_default();
+                        let shown = seen.and_then(|c| c.value).unwrap_or_default();
                         let hint = if control.role == "ComboBox" {
                             ". The option was not taken: the list is open, press the option"
                         } else {

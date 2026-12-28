@@ -27,18 +27,90 @@ const SITES: &[(&[&str], &str)] = &[
          vscode deno bun",
     ),
     (&["arxiv", "archive"], "arXiv"),
-    (&["hugging", "huggingface"], "llama mistral qwen whisper gemma"),
+    (
+        &["hugging", "huggingface"],
+        "llama mistral qwen whisper gemma",
+    ),
 ];
 
 /// Words of a task that are never a package name.
 const USUAL: &[&str] = &[
-    "find", "show", "open", "search", "look", "list", "sort", "page", "site", "file", "view",
-    "read", "play", "stop", "start", "close", "save", "copy", "move", "send", "with", "from",
-    "this", "that", "then", "them", "what", "when", "where", "which", "latest", "newest",
-    "release", "releases", "issue", "issues", "pull", "version", "versions", "docs", "package",
-    "packages", "crate", "crates", "repository", "repo", "github", "results", "image", "images",
-        "video", "videos", "star", "stars", "fork", "code", "about", "into", "only", "first", "next",
-    "the", "a", "an", "on", "of", "and", "to", "for", "in", "is", "it", "its", "all", "me", "my",
+    "find",
+    "show",
+    "open",
+    "search",
+    "look",
+    "list",
+    "sort",
+    "page",
+    "site",
+    "file",
+    "view",
+    "read",
+    "play",
+    "stop",
+    "start",
+    "close",
+    "save",
+    "copy",
+    "move",
+    "send",
+    "with",
+    "from",
+    "this",
+    "that",
+    "then",
+    "them",
+    "what",
+    "when",
+    "where",
+    "which",
+    "latest",
+    "newest",
+    "release",
+    "releases",
+    "issue",
+    "issues",
+    "pull",
+    "version",
+    "versions",
+    "docs",
+    "package",
+    "packages",
+    "crate",
+    "crates",
+    "repository",
+    "repo",
+    "github",
+    "results",
+    "image",
+    "images",
+    "video",
+    "videos",
+    "star",
+    "stars",
+    "fork",
+    "code",
+    "about",
+    "into",
+    "only",
+    "first",
+    "next",
+    "the",
+    "a",
+    "an",
+    "on",
+    "of",
+    "and",
+    "to",
+    "for",
+    "in",
+    "is",
+    "it",
+    "its",
+    "all",
+    "me",
+    "my",
 ];
 
 /// One line for the prompt: known names that sound like a word of the task.
@@ -55,9 +127,7 @@ pub fn hint(task: &str, title: &str) -> String {
     place.extend(said.iter().cloned());
     let names_the = |cue: &&str| place.iter().any(|word| word == cue);
     // A repository can hold any of the packages.
-    let is_code = ["github", "gitlab", "repository"]
-        .iter()
-        .any(names_the);
+    let is_code = ["github", "gitlab", "repository"].iter().any(names_the);
     let known: Vec<&str> = SITES
         .iter()
         .enumerate()
@@ -65,7 +135,7 @@ pub fn hint(task: &str, title: &str) -> String {
         .flat_map(|(_, (_, names))| names.split_whitespace())
         .collect();
     // Two words first: "cooper netties" is one name.
-        let is_usual = |word: &String| USUAL.contains(&word.as_str());
+    let is_usual = |word: &String| USUAL.contains(&word.as_str());
     let pairs = said
         .windows(2)
         .filter(|pair| !pair.iter().any(is_usual))

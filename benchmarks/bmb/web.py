@@ -208,6 +208,9 @@ def command(agent, wav, say, voice):
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
     cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
+    # BMB_TYPED=1: both agents get typed text, so only the acting is compared.
+    if os.environ.get('BMB_TYPED'):
+        return [EXE, 'flow', '--say', 'Blue Moon, ' + say, '--config', str(cfg)]
     # A person says "archive"; the Windows voice reads "arXiv" as "ar fourteen".
     speak('Blue Moon, ' + say.replace('arXiv', 'archive'), wav, voice)
     add_silence(wav, LIMIT + 5)
