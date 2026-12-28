@@ -191,6 +191,12 @@ def close_leftovers():
                    check=False, timeout=90)
 
 
+def is_asking():
+    """BMB_ASK=1: both agents keep their questions. With nobody at the PC, a risky step is then
+    not approved: Blue Moon and Freefall both take no answer as "no". Ordinary steps still act."""
+    return os.environ.get('BMB_ASK') == '1'
+
+
 def command(agent, wav, say, voice):
     """Record the sentence and give the command that makes the agent do it."""
     if agent == 'freefall':
@@ -201,13 +207,14 @@ def command(agent, wav, say, voice):
         # No questions, as for Blue Moon.
         # Freefall works on the whole desktop, so it keeps its questions. FREEFALL_NO_CONFIRM=1
         # turns them off, as for Blue Moon: then run it on a PC that holds nothing of value.
-        no_questions = ['--no-confirm'] if os.environ.get('FREEFALL_NO_CONFIRM') == '1' else []
+        is_quiet = os.environ.get('FREEFALL_NO_CONFIRM') == '1' and not is_asking()
+        no_questions = ['--no-confirm'] if is_quiet else []
         return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg),
                 '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--text', say,
                 '--live', '--yes-live', *no_questions, '--max-turns', '30',
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
-    cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
+    cfg.write_text(CONFIG + ('' if is_asking() else NEVER_ASK), encoding='utf-8')
     # BMB_TYPED=1: both agents get typed text, so only the acting is compared.
     if os.environ.get('BMB_TYPED'):
         return [EXE, 'flow', '--say', 'Blue Moon, ' + say, '--config', str(cfg)]
