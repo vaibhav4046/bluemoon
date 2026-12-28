@@ -478,6 +478,32 @@ impl DesktopControl for LocalDesktop {
         })
     }
 
+    /// No screenshot is taken: a client that reads names does not wait for one.
+    #[cfg(windows)]
+    fn controls(&self) -> Result<Vec<String>, String> {
+        // With one private application chosen, the usual way keeps its limits.
+        if self.private_app.lock().is_some() {
+            return Ok(self.observe()?.elements);
+        }
+        // The text of a hidden application stays private here too.
+        let front = bluemoon_core::winlist::foreground()
+            .filter(|w| !crate::consent::is_hidden(&w.exe, &self.cfg.capture.exclude_apps));
+        let (Some(front), Some(uia)) = (front, self.uia()) else {
+            return Ok(Vec::new());
+        };
+        let table = uia.tree(front.hwnd, 150).map_err(|e| e.to_string())?;
+        // Another window can come to the front while the list is made.
+        if bluemoon_core::winlist::foreground().map(|w| w.hwnd) != Some(front.hwnd) {
+            return Ok(Vec::new());
+        }
+        let elements = table.iter().map(bluemoon_uia::tree::describe).collect();
+        // A command that follows is judged by this list.
+        let mut executor = self.executor.lock();
+        executor.elements = table;
+        executor.hwnd = Some(front.hwnd);
+        Ok(elements)
+    }
+
     fn run_task(
         &self,
         text: &str,

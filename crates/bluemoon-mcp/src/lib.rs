@@ -75,6 +75,10 @@ pub struct DecisionAnswer {
 /// What the tools may do to the desktop. Implemented by the binary.
 pub trait DesktopControl: Send + Sync {
     fn observe(&self) -> Result<Observation, String>;
+    /// The controls of the window in front, without a picture of the screen.
+    fn controls(&self) -> Result<Vec<String>, String> {
+        Ok(self.observe()?.elements)
+    }
     /// Command lines whose positions are pixels of the picture that `observe`
     /// gave last.
     fn act_on_picture(&self, lines: &[String]) -> Result<Vec<String>, String> {
@@ -157,8 +161,8 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "bluemoon_observe",
-            "description": "Look at the desktop: the newest screen frame (base64 JPEG), its size, the current mode and the accessibility elements of the window in front.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                        "description": "Look at the desktop: the newest screen frame (base64 JPEG), its size, the current mode and the accessibility elements of the window in front. With picture false: only the elements, and much faster.",
+            "inputSchema": { "type": "object", "properties": { "picture": { "type": "boolean" } }, "additionalProperties": false }
         },
         {
             "name": "bluemoon_run_task",
@@ -351,7 +355,12 @@ impl Mcp {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let content = if name == "bluemoon_observe" {
+        let content = if name == "bluemoon_observe" && args["picture"] == false {
+            self.control.controls().map(|elements| {
+                let text = json!({ "elements": elements }).to_string();
+                json!([{ "type": "text", "text": text }])
+            })
+        } else if name == "bluemoon_observe" {
             self.seen()
         } else {
             self.dispatch_tool(name, &args)
@@ -590,6 +599,17 @@ pub mod tests {
         ] {
             assert!(names.contains(&want), "missing {want}");
         }
+    }
+
+    #[test]
+    fn observe_without_a_picture_gives_only_the_controls() {
+        let (mcp, _) = server();
+        let resp = mcp
+            .handle(&json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"bluemoon_observe","arguments":{"picture":false}}}))
+            .unwrap();
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert!(content[0]["text"].as_str().unwrap().contains("Save"));
     }
 
     #[test]
