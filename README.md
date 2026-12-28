@@ -305,9 +305,9 @@ These values come from one laptop with Windows 11. Your values will be different
 | Step | Measured value |
 |---|---|
 | Speech to text, on device, after a pause | 135 ms to 290 ms |
-| Last word to the action, for a known command | 270 ms |
+| Last word to the command, for a known command | about 0.6 s |
 | Last word to the end of "Open Notepad and type buy milk and eggs" | 0.85 s |
-| Silence that ends a sentence | 400 ms |
+| Silence that ends a sentence | 0.55 s to 1.1 s |
 | First dictated word on the screen | 1.3 s |
 | Text behind your voice after that | 0.4 s to 1.0 s |
 | Your own words to a command, with a hosted model | 0.6 s to 1.2 s |
