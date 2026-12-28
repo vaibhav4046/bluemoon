@@ -157,6 +157,10 @@ fn start(bin: &Path, model: &str) -> std::io::Result<Running> {
             "Follow the instructions in the message. Reply with the requested text only.",
         ])
         .current_dir(std::env::temp_dir())
+        // A step is a short answer: long thinking only makes the user wait. A
+        // Claude Code that does not know the variable ignores it.
+        .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
+        .env_remove("MAX_THINKING_TOKENS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

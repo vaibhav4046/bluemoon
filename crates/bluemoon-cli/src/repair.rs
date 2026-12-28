@@ -141,7 +141,11 @@ fn closest(words: &str) -> Option<String> {
             let sounds = sound(&command);
             let far = distance(&sounds, &heard);
             let spelling = distance(&command, &said);
-            let near = far * 3 <= sounds.len().max(heard.len())
+            // A wrong ear changes the sound of a word, not the number of words:
+            // "yeet this tab" is not "next tab".
+            let same_words = command.split(' ').count() == said.split(' ').count();
+            let near = (same_words || command.starts_with("open "))
+                && far * 3 <= sounds.len().max(heard.len())
                 && spelling * 2 <= command.len().max(said.len()) + 2;
             near.then_some((far * 2 + spelling, command))
         })
@@ -286,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_send_or_a_payment_is_never_guessed() {
-        for said in ["send it it", "pay it now", "buy that that"] {
+        for said in ["send it it", "pay it now", "buy that that", "yeet that tab"] {
             assert_eq!(repair(said), None, "{said}");
         }
     }

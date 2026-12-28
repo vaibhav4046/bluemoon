@@ -84,12 +84,20 @@ Rules:\n\
 - Do not repeat a command that worked, also when the list does not show the change.\n\
 - Say done without if only when the present state proves every part. If a part is missing, do it.\n\
 - Before done, compare each number and name in the task with the present state. If one is different, correct it.\n\
-- The task comes from speech, so a name can be written wrong. When a place such as a code site has a well-known name with the same sound, use that: \"cooper netties on GitHub\" is Kubernetes.\n\
+- The task comes from speech, so a name can be written wrong. When a place such as a code or package site has a well-known name with the same sound, use that: \"cooper netties on GitHub\" is Kubernetes, \"numb pie\" is numpy. A usual word as a project name is often such a mistake.\n\
+- Never guess the address of a project or a package that you do not know: search on the site, then press the well-known result.\n\
+- For the newest or the latest items of a subject, open the list of new items that the site has for it, not a search.\n\
+- Never press by its name an item that the task picks by its place, such as the first or the cheapest one. Stop there: you get the list.\n\
+- find is for files on this PC, never for words on a web page.\n\
+- A field that the task names by two words can be one word on the screen: \"the user name field\" is \"Username\", not \"Name\".\n\
 - When the user names a site, open that site. Never open an advertisement or a sponsored result.\n\
 - Do not send, buy or delete unless the task says so. To write a message is not to send it: press Send or Post only when the task says to send or post.\n\
 - The user thinks aloud. When they correct themself or change their mind, use only the last version, and leave out what they took back.\n\
 - done with no step before it is only an answer to a question. For work, give the step.\n\
-- For a question about what this window shows, answer with done from the list. Scroll or open something only when the list does not have the answer.\n\
+- For a question about what this window shows, answer with done from the list: the names of the controls are text of the window too. Do not press or scroll for an answer that a name already gives.\n\
+- Scroll only to read more of a page or a list. To set or change a thing, open the menu, the settings or the search that holds it.\n\
+- type writes where the focus is. For a field with a number, use set.\n\
+- Every line of the reply is a command: never a sentence or a question to the user. When a value is missing, do the part that you can.\n\
 - A mail that you write also gets a short subject.\n\
 - \\n in a text is a new line.\n\
 Keys in Windows:\n\
@@ -420,6 +428,64 @@ fn shows(control: Option<&UiaElement>, text: &str) -> bool {
     control.and_then(|c| c.value.as_deref()).is_some_and(|v| {
         letters(v) == letters(text) && v.is_empty() == text.is_empty() && signs(v) == signs(text)
     })
+}
+
+/// True when the field shows the start of the text and not yet all of it.
+fn is_part(action: &Act, control: Option<&UiaElement>) -> bool {
+    let (Act::Set(_, text) | Act::Pick(_, text)) = action else {
+        return false;
+    };
+    let shown = letters(control.and_then(|c| c.value.as_deref()).unwrap_or_default());
+    !shown.is_empty() && shown != letters(text) && letters(text).starts_with(&shown)
+}
+
+/// One option, written in two ways: "3" and "Three".
+fn same_option(wanted: &str, name: &str) -> bool {
+    const NUMBERS: &[&str] = &[
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ];
+    let word = |text: &str| {
+        let plain = letters(text);
+        match plain.parse::<usize>() {
+            Ok(n) => NUMBERS.get(n).map_or(plain, |w| (*w).to_string()),
+            Err(_) => plain,
+        }
+    };
+    !wanted.trim().is_empty() && word(wanted) == word(name) && signs(wanted) == signs(name)
+}
+
+/// Open the list of a box and press the one option with this name. True when
+/// the box shows it after that. The list stays open when this fails.
+fn press_option(
+    window: &mut dyn Window,
+    combo: &UiaElement,
+    wanted: &str,
+    stop: &AtomicBool,
+) -> Result<bool, String> {
+    if window.press(combo).is_err() {
+        return Ok(false);
+    }
+    window.pause();
+    let now = read_window(window, stop)?;
+    let mut items = now.iter().filter(|c| {
+        ["ListItem", "DataItem", "MenuItem"].contains(&c.role.as_str())
+            && same_option(wanted, &c.name)
+    });
+    let (Some(item), None) = (items.next(), items.next()) else {
+        return Ok(false);
+    };
+    // An option with a risky name is left to the step that asks.
+    if bluemoon_safety::target::press_reason(&item.role, &item.name).is_some() {
+        return Ok(false);
+    }
+    let name = item.name.clone();
+    if window.press(item).is_err() {
+        return Ok(false);
+    }
+    window.settle();
+    let after = read_window(window, stop)?;
+    Ok(shows(again(combo, &after), &name))
 }
 
 /// The letters and digits only.
@@ -772,13 +838,9 @@ fn sends_or_destroys(chord: &str, window: &mut dyn Window) -> bool {
     }
     let focused = window.focused();
     // Enter in a message or comment field sends it.
-    let writes_to_people = focused.as_ref().is_some_and(|(role, name)| {
-        let name = name.to_lowercase();
-        role == "Edit"
-            && ["message", "comment", "reply", "chat"]
-                .iter()
-                .any(|w| name.contains(w))
-    });
+    let writes_to_people = focused
+        .as_ref()
+        .is_some_and(|(role, name)| bluemoon_safety::target::is_message_field(role, name));
     if writes_to_people && lone_enter {
         return true;
     }
@@ -1172,13 +1234,30 @@ impl Changes {
                 if result.is_some() {
                     continue;
                 }
-                let seen = again(control, &now);
-                *result = match seen.and_then(|c| is_taken(action, c, &now)) {
+                let mut seen = again(control, &now).cloned();
+                let mut taken = seen.as_ref().and_then(|c| is_taken(action, c, &now));
+                // Keys can still arrive: a part of the text is not yet wrong.
+                if taken == Some(false) && is_part(action, seen.as_ref()) {
+                    window.pause();
+                    let later = read_window(window, stop)?;
+                    seen = again(control, &later).cloned();
+                    taken = seen.as_ref().and_then(|c| is_taken(action, c, &later));
+                }
+                // A list that takes no text is opened, and its option pressed.
+                if by_keys && taken == Some(false) && control.role == "ComboBox" {
+                    if let Act::Set(_, text) | Act::Pick(_, text) = action {
+                        if press_option(window, control, text, stop)? {
+                            *result = Some(Ok("checked, it shows this now".into()));
+                            continue;
+                        }
+                    }
+                }
+                *result = match taken {
                     Some(true) => Some(Ok("checked, it shows this now".into())),
                     Some(false) if by_keys => {
-                        let shown = seen.and_then(|c| c.value.clone()).unwrap_or_default();
+                        let shown = seen.and_then(|c| c.value).unwrap_or_default();
                         let hint = if control.role == "ComboBox" {
-                            ". The option was not taken: press the box, then press the option"
+                            ". The option was not taken: the list is open, press the option"
                         } else {
                             ""
                         };
@@ -1979,8 +2058,9 @@ async fn work(
         } else {
             ""
         };
+        let spelled = crate::names::hint(task, &title);
         let prompt = format!(
-            "Task: {task}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{panel}{page}{place}{no_look}"
+                        "Task: {task}{spelled}\n\nDone until now:\n{done_until_now}\n\nWindow: {title}\nControls:\n{listed}{more}{panel}{page}{place}{no_look}"
         );
         let seen = format!("{title}\n{listed}");
         let looked = turn.elapsed();

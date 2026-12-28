@@ -73,6 +73,32 @@ pub struct FlowOptions {
     pub overlay: bool,
     /// A WAV file in place of the microphone. The loop ends after it.
     pub recording: Option<std::path::PathBuf>,
+    /// One typed sentence in place of the microphone and the speech engine. It
+    /// then goes the way of a heard sentence, for tests with the same input.
+    pub say: Option<String>,
+}
+
+/// How long `say` listens to silence, so that the task has time to run.
+const SAY_SECONDS: usize = 120;
+
+/// The speech engine of `say`: every utterance is the typed sentence.
+struct Typed(String);
+
+impl SttProvider for Typed {
+    fn name(&self) -> &str {
+        "typed"
+    }
+    fn transcribe<'a>(&'a self, _: &'a [i16], _: u32) -> bluemoon_voice::stt::SttFuture<'a> {
+        let said = self.0.clone();
+        Box::pin(async move { Ok(said) })
+    }
+}
+
+/// A short sound that is loud enough to count as speech.
+fn typed_utterance(rate: u32) -> Vec<i16> {
+    (0..rate / 2)
+        .map(|n| if n & 64 == 0 { 3000 } else { -3000 })
+        .collect()
 }
 
 /// The speech engine. Dictation uses the on-device model first: it is fast and
@@ -549,7 +575,16 @@ pub fn listen(
     ready: impl FnOnce(Result<(), String>),
 ) -> Result<(), String> {
     let mut length = None;
-    let started = speech(cfg).and_then(|stt| {
+    let stt = match &opts.say {
+        Some(said) => Ok(Box::new(Typed(said.clone())) as Box<dyn SttProvider>),
+        None => speech(cfg),
+    };
+    let started = stt.and_then(|stt| {
+        if opts.say.is_some() {
+            length = Some(Duration::from_secs(SAY_SECONDS as u64));
+            let silence = vec![0; SAY_SECONDS * 16_000];
+            return Ok((stt, MicCapture::from_recording(silence, 16_000)));
+        }
         let mic = match &opts.recording {
             Some(path) => {
                 let (samples, rate) = bluemoon_voice::read_wav(path).map_err(|e| e.to_string())?;
@@ -573,7 +608,8 @@ pub fn listen(
     // The first "open ..." must not wait for the Start menu list.
     crate::apps::warm();
     ready(Ok(()));
-    if cfg.voice.tell_updates && opts.recording.is_none() && !opts.dry_run {
+    let is_test = opts.recording.is_some() || opts.say.is_some();
+    if cfg.voice.tell_updates && !is_test && !opts.dry_run {
         let overlay = overlay.clone();
         std::thread::spawn(move || {
             if let (Some(news), Some(ov)) = (crate::update::news(), overlay) {
@@ -1298,7 +1334,7 @@ pub fn listen(
         bluemoon_voice::mic::input_name().unwrap_or_default()
     ));
 
-    if let (Some(overlay), None) = (overlay.clone(), &opts.recording) {
+    if let (Some(overlay), false) = (overlay.clone(), is_test) {
         std::thread::spawn(move || offer_louder_mic(&overlay));
     }
 
@@ -1324,6 +1360,14 @@ pub fn listen(
     let mut seen = 0usize;
     let mut id = 0u64;
     let began = Instant::now();
+    if opts.say.is_some() {
+        let sound = typed_utterance(rate);
+        let end = sound.len();
+        if tx.send(Heard::Final(sound, false, end, id, began)).is_err() {
+            return Err("the speech worker stopped".into());
+        }
+        id += 1;
+    }
     while !stop.load(Ordering::SeqCst) && length.is_none_or(|l| began.elapsed() < l) {
         let usual = if control.load(Ordering::SeqCst) {
             COMMAND_HANGOVER_MS
@@ -1578,6 +1622,16 @@ mod tests {
             let words = self.0[samples[0] as usize].to_string();
             Box::pin(async move { Ok(words) })
         }
+    }
+
+    #[test]
+    fn a_typed_sentence_counts_as_speech() {
+        let sound = typed_utterance(16_000);
+        assert!(bluemoon_voice::rms_dbfs(&sound) >= SILENCE_DBFS);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let typed = Typed("Blue Moon, next tab".into());
+        let heard = runtime.block_on(typed.transcribe(&sound, 16_000));
+        assert_eq!(heard.ok().as_deref(), Some("Blue Moon, next tab"));
     }
 
     #[test]

@@ -51,6 +51,9 @@ enum Cmd {
         /// Use a WAV file in place of the microphone, for tests
         #[arg(long, value_name = "WAV", conflicts_with = "hold")]
         recording: Option<std::path::PathBuf>,
+        /// Run one typed sentence as if it were heard, for tests
+        #[arg(long, value_name = "SENTENCE", conflicts_with_all = ["hold", "recording"])]
+        say: Option<String>,
     },
     /// Serve the local dashboard (web UI + JSON API) on loopback
     Serve(ServeArgs),
@@ -534,12 +537,14 @@ fn main() {
             dry_run,
             no_overlay,
             recording,
+            say,
         } => bluemoon_cli::flow::run(
             bluemoon_cli::flow::FlowOptions {
                 hold,
                 dry_run,
                 overlay: !no_overlay,
                 recording,
+                say,
             },
             load_config(config.as_deref()),
         ),
@@ -1688,7 +1693,16 @@ fn bench(args: BenchArgs) -> i32 {
 
 /// Serve MCP: stdio, or HTTP on loopback with a bearer token.
 async fn mcp(args: McpArgs, config_path: Option<std::path::PathBuf>) -> i32 {
-    let cfg = load_config(config_path.as_deref());
+    let mut cfg = load_config(config_path.as_deref());
+    // A host with its own model server says where it is.
+    if let Ok(url) = std::env::var("BLUEMOON_HOST_MODEL_URL") {
+        let choice = std::env::var("BLUEMOON_HOST_MODEL").unwrap_or_default();
+        if cfg.use_host_model(&url, &choice) {
+            eprintln!("planning with the model of the host at {url}");
+        }
+    }
+    // Windows is slow to list the applications. Ask now, not at the first task.
+    bluemoon_cli::apps::warm();
     let desktop = Arc::new(bluemoon_cli::desktop::LocalDesktop::new(cfg));
     let server = bluemoon_mcp::Mcp::new(desktop);
     match args.http {

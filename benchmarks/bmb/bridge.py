@@ -26,8 +26,12 @@ LOCK = threading.Lock()
 
 
 def start():
+    # The same as Blue Moon (claude_code.rs), so that both agents get the same model.
+    env = dict(os.environ, CLAUDE_CODE_EFFORT_LEVEL='low')
+    env.pop('MAX_THINKING_TOKENS', None)
     return subprocess.Popen([BINARY, *ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, cwd=tempfile.gettempdir(), text=True, encoding='utf-8')
+                            stderr=subprocess.DEVNULL, cwd=tempfile.gettempdir(), text=True, encoding='utf-8',
+                            env=env)
 
 
 def take():

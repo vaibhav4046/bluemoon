@@ -614,6 +614,43 @@ impl BlueMoonConfig {
         }
         builtin_provider(name).unwrap_or_default()
     }
+
+    /// Plan with the model of the program that started `bluemoon mcp`, which
+    /// gives its own address (TurboLLM does). A planner that the user chose
+    /// stays, unless `choice` is "host". The planner sees what is on the
+    /// screen, so only an address on this computer is taken.
+    pub fn use_host_model(&mut self, url: &str, choice: &str) -> bool {
+        let is_chosen = self.model.planner != default_planner()
+            || !self.model.intent.is_empty()
+            || !self.model.fallback_models.is_empty();
+        if choice == "own" || (choice != "host" && is_chosen) {
+            return false;
+        }
+        let Some(rest) = url.strip_prefix("http://") else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = match authority.strip_prefix('[') {
+            Some(six) => six.split(']').next().unwrap_or_default(),
+            None => authority.split(':').next().unwrap_or_default(),
+        };
+        if authority.contains('@') || !is_loopback_host(host) {
+            return false;
+        }
+        let server = ProviderConfig {
+            kind: "openai-compatible".into(),
+            base_url: url.into(),
+            ..ProviderConfig::default()
+        };
+        self.providers.insert("host".into(), server);
+        // A name that no model has: the host answers with the loaded model.
+        self.model.planner = "host:bluemoon-loaded-model".into();
+        // No other model gets the screen: not a first one and not a second one.
+        self.model.intent.clear();
+        self.model.intent_file.clear();
+        self.model.fallback_models.clear();
+        true
+    }
 }
 
 /// Merge safe tuning knobs from an untrusted working-directory config while
@@ -865,6 +902,41 @@ pub fn builtin_provider(name: &str) -> Option<ProviderConfig> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_model_is_used_only_on_this_computer_and_without_an_own_choice() {
+        let url = "http://127.0.0.1:6996/v1";
+        let mut cfg = super::BlueMoonConfig::default();
+        assert!(cfg.use_host_model(url, ""));
+        assert_eq!(cfg.model.planner, "host:bluemoon-loaded-model");
+        assert_eq!(cfg.provider("host").base_url, url);
+        assert_eq!(cfg.provider("host").kind, "openai-compatible");
+
+        let mut chosen = super::BlueMoonConfig::default();
+        chosen.model.planner = "openrouter:some/model".into();
+        chosen.model.fallback_models = vec!["gemini:other".into()];
+        assert!(!chosen.use_host_model(url, ""));
+        assert_eq!(chosen.model.planner, "openrouter:some/model");
+        assert!(chosen.use_host_model(url, "host"));
+        assert!(chosen.model.fallback_models.is_empty());
+
+        let mut first = super::BlueMoonConfig::default();
+        first.model.intent = "local:small".into();
+        assert!(!first.use_host_model(url, ""));
+
+        let mut own = super::BlueMoonConfig::default();
+        assert!(!own.use_host_model(url, "own"));
+        for away in [
+            "http://example.com/v1",
+            "http://127.0.0.1@example.com/v1",
+            "http://127.0.0.1.example.com/v1",
+            "https://10.0.0.4:6996/v1",
+            "127.0.0.1:6996",
+        ] {
+            assert!(!own.use_host_model(away, "host"), "{away}");
+        }
+        assert!(own.use_host_model("http://[::1]:6996/v1", ""));
+    }
+
     use super::*;
 
     #[test]

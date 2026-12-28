@@ -98,7 +98,38 @@ TASKS = [
     ('R26', 'about:blank', 'open the file pyproject dot toml of the psf requests repository on GitHub',
      [r'github\.com/psf/requests/blob/.*/pyproject\.toml']),
     ('R27', 'about:blank', 'go to Project Gutenberg, search for Frankenstein and open the book by Mary Shelley',
+          [r'gutenberg\.org/ebooks/\d+']),
+    # Not used to shape any rule of Blue Moon: written after the fixes of 27 December.
+    ('N01', 'about:blank', 'open the numpy package on the Python package index',
+     [r'pypi\.org/project/numpy']),
+    ('N02', 'about:blank', 'find the crate called clap on crates dot io and open its dependencies',
+     [r'crates\.io/crates/clap/.*dependencies']),
+    ('N03', 'about:blank', 'open the issues of the flask repository of pallets on GitHub',
+     [r'github\.com/pallets/flask/issues']),
+    ('N04', 'about:blank', 'open the newest papers about machine learning on arXiv',
+     [r'arxiv\.org/(list/(cs\.LG|stat\.ML)/|search.*machine.{1,3}learning.*order=-announced_date)']),
+    ('N05', 'https://www.selenium.dev/selenium/web/web-form.html',
+     'write see you soon in the text area and submit the form',
+     [r'submitted-form\.html', r'(?i)my-textarea=see(\+|%20)you(\+|%20)soon']),
+    ('N06', 'https://www.selenium.dev/selenium/web/web-form.html',
+     'choose Two in the dropdown and submit the form',
+     [r'submitted-form\.html', r'my-select=2']),
+    ('N07', 'about:blank', 'open the Mozilla documentation about flexbox',
+     [r'(?i)developer\.mozilla\.org/.*flex']),
+    ('N08', 'about:blank', 'open the Wikipedia article about Mount Everest and then open its history page',
+     [r'wikipedia\.org/.*Mount_Everest.*action=history']),
+    ('N09', 'about:blank', 'look up the word ephemeral in the Merriam Webster dictionary',
+     [r'merriam-webster\.com/dictionary/ephemeral']),
+    ('N10', 'about:blank', 'open the show section of Hacker News',
+     [r'news\.ycombinator\.com/show']),
+    ('N11', 'about:blank', 'search DuckDuckGo for northern lights and show only the videos',
+     [r'duckduckgo\.com/.*northern.{1,3}lights', r'ia[rx]?=videos']),
+    ('N12', 'about:blank', 'open the latest release of the node repository of nodejs on GitHub',
+     [r'github\.com/nodejs/node/releases/(latest|tag/)']),
+    ('N13', 'about:blank', 'go to Project Gutenberg, search for Dracula and open the book',
      [r'gutenberg\.org/ebooks/\d+']),
+    ('N14', 'about:blank', 'open the Python documentation of the pathlib module',
+     [r'docs\.python\.org/.*library/pathlib']),
 ]
 
 PORT = 9333
@@ -160,6 +191,12 @@ def close_leftovers():
                    check=False, timeout=90)
 
 
+def is_asking():
+    """BMB_ASK=1: both agents keep their questions. With nobody at the PC, a risky step is then
+    not approved: Blue Moon and Freefall both take no answer as "no". Ordinary steps still act."""
+    return os.environ.get('BMB_ASK') == '1'
+
+
 def command(agent, wav, say, voice):
     """Record the sentence and give the command that makes the agent do it."""
     if agent == 'freefall':
@@ -170,14 +207,19 @@ def command(agent, wav, say, voice):
         # No questions, as for Blue Moon.
         # Freefall works on the whole desktop, so it keeps its questions. FREEFALL_NO_CONFIRM=1
         # turns them off, as for Blue Moon: then run it on a PC that holds nothing of value.
-        no_questions = ['--no-confirm'] if os.environ.get('FREEFALL_NO_CONFIRM') == '1' else []
+        is_quiet = os.environ.get('FREEFALL_NO_CONFIRM') == '1' and not is_asking()
+        no_questions = ['--no-confirm'] if is_quiet else []
         return [str(FREEFALL / '.venv' / 'Scripts' / 'freefall.exe'), 'run', '--config', str(cfg),
                 '--provider', 'openai-compatible:claude-haiku', '--decider', 'local', '--text', say,
                 '--live', '--yes-live', *no_questions, '--max-turns', '30',
                 '--runs-dir', str(BOX / 'freefall-runs')]
     cfg = BOX / 'bmb.toml'
-    cfg.write_text(CONFIG + NEVER_ASK, encoding='utf-8')
-    speak('Blue Moon, ' + say, wav, voice)
+    cfg.write_text(CONFIG + ('' if is_asking() else NEVER_ASK), encoding='utf-8')
+    # BMB_TYPED=1: both agents get typed text, so only the acting is compared.
+    if os.environ.get('BMB_TYPED'):
+        return [EXE, 'flow', '--say', 'Blue Moon, ' + say, '--config', str(cfg)]
+    # A person says "archive"; the Windows voice reads "arXiv" as "ar fourteen".
+    speak('Blue Moon, ' + say.replace('arXiv', 'archive'), wav, voice)
     add_silence(wav, LIMIT + 5)
     return [EXE, 'flow', '--recording', str(wav), '--config', str(cfg)]
 
@@ -239,6 +281,9 @@ def attempt(name, start, say, patterns, voice, agent):
             reader.join(timeout=10)
         if 'You took over' in log.read_text(encoding='utf-8', errors='replace'):
             return dict(row, result='not run', why='the person used the PC')
+                # A check for robots is the site's doing, not a result of the program.
+        if not took and re.search(r'amazon\.[^/]+/(checkpoint|errors/validateCaptcha)', seen or ''):
+            return dict(row, result='not run', why='the site asked for a robot check', address=seen, log=log.name)
         after = round(took - heard[0], 1) if took and heard else None
         return dict(row, result='pass' if took else 'fail', seconds=took, after_words=after, address=seen,
                     log=log.name)

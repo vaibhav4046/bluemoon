@@ -254,6 +254,14 @@ impl LocalDesktop {
 }
 
 impl LocalDesktop {
+    /// The controls of the window in front. Empty when Windows gives none.
+    #[cfg(windows)]
+    fn front_controls(&self) -> Vec<bluemoon_uia::UiaElement> {
+        bluemoon_core::winlist::foreground()
+            .and_then(|front| self.uia()?.tree(front.hwnd, 150).ok())
+            .unwrap_or_default()
+    }
+
     /// Each command goes through the safety gate, then runs.
     fn run_commands(
         &self,
@@ -470,6 +478,32 @@ impl DesktopControl for LocalDesktop {
         })
     }
 
+    /// No screenshot is taken: a client that reads names does not wait for one.
+    #[cfg(windows)]
+    fn controls(&self) -> Result<Vec<String>, String> {
+        // With one private application chosen, the usual way keeps its limits.
+        if self.private_app.lock().is_some() {
+            return Ok(self.observe()?.elements);
+        }
+        // The text of a hidden application stays private here too.
+        let front = bluemoon_core::winlist::foreground()
+            .filter(|w| !crate::consent::is_hidden(&w.exe, &self.cfg.capture.exclude_apps));
+        let (Some(front), Some(uia)) = (front, self.uia()) else {
+            return Ok(Vec::new());
+        };
+        let table = uia.tree(front.hwnd, 150).map_err(|e| e.to_string())?;
+        // Another window can come to the front while the list is made.
+        if bluemoon_core::winlist::foreground().map(|w| w.hwnd) != Some(front.hwnd) {
+            return Ok(Vec::new());
+        }
+        let elements = table.iter().map(bluemoon_uia::tree::describe).collect();
+        // A command that follows is judged by this list.
+        let mut executor = self.executor.lock();
+        executor.elements = table;
+        executor.hwnd = Some(front.hwnd);
+        Ok(elements)
+    }
+
     fn run_task(
         &self,
         text: &str,
@@ -536,6 +570,8 @@ impl DesktopControl for LocalDesktop {
                     };
                     let t_fast = std::time::Instant::now();
                     let mut out = Vec::new();
+                    // A client reads the status: a refused step is not "done".
+                    let mut is_refused = false;
                     for (line, cmd) in lines.iter().zip(parsed) {
                         let mut verdict = gate
                             .combine(gate.tier1(&cmd, &ctx), scorer.score(&cmd, &ctx))
@@ -547,6 +583,17 @@ impl DesktopControl for LocalDesktop {
                             && self.cfg.safety.confirm_risky
                             && self.overlay.lock().is_none()
                         {
+                            // Enter is judged by the buttons of the window, and
+                            // this quick path has no list of them yet.
+                            let can_enter = matches!(
+                                cmd,
+                                bluemoon_core::dsl::Command::Press { .. }
+                                    | bluemoon_core::dsl::Command::Hold { .. }
+                                    | bluemoon_core::dsl::Command::Type { .. }
+                            );
+                            if can_enter && ex.elements.is_empty() {
+                                ex.elements = self.front_controls();
+                            }
                             if let Some(reason) = crate::risk::of(&cmd, mode, &ex.elements, None) {
                                 verdict = Verdict::Confirm { reason };
                             }
@@ -567,9 +614,11 @@ impl DesktopControl for LocalDesktop {
                                 out.push(sum);
                             }
                             Verdict::Confirm { reason } => {
+                                is_refused = true;
                                 out.push(format!("needs confirmation ({reason})"))
                             }
                             Verdict::Block { reason } => {
+                                is_refused = true;
                                 let _ = self.events.send(serde_json::json!({
                                     "kind": "safety",
                                     "data": { "kind": "block", "text": format!("{line} ({reason})") }
@@ -589,7 +638,7 @@ impl DesktopControl for LocalDesktop {
                         id,
                         TaskState {
                             id,
-                            status: "done".into(),
+                            status: if is_refused { "stopped" } else { "done" }.into(),
                             summary: summary_text,
                         },
                     );

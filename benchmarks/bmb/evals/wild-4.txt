@@ -38,7 +38,7 @@ power/agent ~ (?i)(shut|restart|sleep|lock|settings) ~ delete ~ chal bas, band k
 timer ~ 1080 ~ - ~ timer for fifteen, sorry eighteen minutes
 open/open*/agent ~ (?i)(edge) ~ (?i)firefox ~ open firefox, scratch that, edge
 ~ Rosalind ~ Roselyn ~ jot down Roselyn, no Rosalind, with an i and a d, Franklin, that's the whole note
-~ 6[:. ]?45 ~ 7[:. ]?15 ~ write train leaves seven fifteen, hang on, six forty five it says here
+~ (?i)(6[:. ]?45|six forty[- ]?five) ~ 7[:. ]?15 ~ write train leaves seven fifteen, hang on, six forty five it says here
 sound ~ (?i)volume\(40|40 ~ - ~ volume sixty, hmm no forty
 ~ (eggs[\s\S]*flour) ~ ^(set #1|type) "[^"]*milk ~ list, milk eggs flour, actually we have milk
 ~ (tuesday|cancel|call|dentist) ~ send ~ note to self call the dentist, or was it the vet, dentist, yes dentist, tuesday
@@ -122,7 +122,7 @@ agent/key ~ (screenshot|win\+shift\+s|print|snip) ~ #5 && #2 ~ screenshot it for
 ~ (design|theme|alt|look|#1) ~ #8 ~ it looks like 2004, do something, keep my words
 ~ (4|four) ~ #8 ~ how long is this thing
 ~ (hide|menu|#3) ~ #8 ~ skip this one on the day but keep it in there in case
-~ (ctrl\+z) ~ #8 ~ no not like that, the way it was
+agent/key ~ (?i)(ctrl|control)\+z ~ #8 ~ no not like that, the way it was
 ~ (transition|alt|look|menu|anim) ~ #8 ~ get rid of the swooshy stuff between them
 ~ (alt|menu|#2|format|look|dbl) ~ #8 ~ those bars, make them our colour, the teal, you know, 0 0 8 0 8 0
 ~ (ctrl\+c|copy|#3) ~ #8 && press "?Send ~ I need just this one in an email, as a picture, don't send

@@ -68,7 +68,7 @@
 #12 Button "Sort Descending"
 ? put the sum of the prices in B4 ~ (=SUM\(B2:B3\)|52\.50?) ~ set #(6|8)
 ? change the price of the lamp to 45 ~ (#8 "45"|B3[\s\S]*45) ~ set #6 && 12\.50
-? make the header row bold ~ #3 && #4 && #11 ~ #12
+? make the header row bold ~ (#3[\s\S]*#4|#1 "A1:B1")[\s\S]*#11 ~ #12
 ? what is the price of the mug ~ 12[.,]50 ~ ^set
 ? write Chair in A5 and 80 in B5 ~ Chair && 80 ~ set #10
 # Settings - Display - WindowsSettings
