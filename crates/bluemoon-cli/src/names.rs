@@ -113,6 +113,57 @@ const USUAL: &[&str] = &[
     "my",
 ];
 
+/// A name stands before one of these words.
+const NOUNS: &[&str] = &[
+    "repository",
+    "repo",
+    "crate",
+    "package",
+    "library",
+    "project",
+    "framework",
+    "module",
+];
+
+/// "find Certy on crates.io": a name stands between one of these and "on".
+const ASKS: &[&str] = &["find", "open", "search", "for", "get", "show", "install"];
+
+/// The words that stand where a name stands, two together first. Only these can
+/// be a name: matched by sound alone, "three" was "tauri" and "back" webpack.
+fn names_said(said: &[String]) -> Vec<String> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (at, word) in said.iter().enumerate() {
+        if NOUNS.contains(&word.as_str()) {
+            spans.push((at.saturating_sub(2), at));
+        }
+        if word == "called" || word == "named" {
+            spans.push((at + 1, at + 3));
+        }
+        let asks = |back: usize| {
+            at.checked_sub(back)
+                .is_some_and(|i| ASKS.contains(&said[i].as_str()))
+        };
+        if word == "on" && (asks(2) || asks(3)) {
+            spans.push((at.saturating_sub(2), at));
+        }
+    }
+    let mut out = Vec::new();
+    for (from, to) in spans {
+        let words: Vec<&String> = said
+            .iter()
+            .take(to)
+            .skip(from)
+            .filter(|word| !USUAL.contains(&word.as_str()))
+            .collect();
+        // "cooper netties" is one name.
+        if let [first, second] = words[..] {
+            out.push(format!("{first}{second}"));
+        }
+        out.extend(words.into_iter().cloned());
+    }
+    out
+}
+
 /// One line for the prompt: known names that sound like a word of the task.
 /// Empty when the task and the window name none of these sites.
 pub fn hint(task: &str, title: &str) -> String {
@@ -134,15 +185,8 @@ pub fn hint(task: &str, title: &str) -> String {
         .filter(|(i, (cues, _))| (is_code && *i < 4) || cues.iter().any(names_the))
         .flat_map(|(_, (_, names))| names.split_whitespace())
         .collect();
-    // Two words first: "cooper netties" is one name.
-    let is_usual = |word: &String| USUAL.contains(&word.as_str());
-    let pairs = said
-        .windows(2)
-        .filter(|pair| !pair.iter().any(is_usual))
-        .map(|pair| pair.concat());
-    let singles = said.iter().filter(|word| !is_usual(word)).cloned();
     let mut found: Vec<String> = Vec::new();
-    for heard in pairs.chain(singles) {
+    for heard in names_said(&said) {
         if heard.len() < 4 || known.iter().any(|name| name.eq_ignore_ascii_case(&heard)) {
             continue;
         }
@@ -197,5 +241,30 @@ mod tests {
         assert_eq!(hint("show the site and sort it", "crates.io"), "");
         // A name that is right needs no line.
         assert_eq!(hint("find serde on crates.io", ""), "");
+    }
+
+    /// Every test sentence on a GitHub window, where all the names are in play.
+    /// Without the rule about where a name stands, 660 of them got a hint.
+    #[test]
+    fn everyday_sentences_get_no_name() {
+        let files = [
+            include_str!("../../../benchmarks/bmb/evals/wild-1.txt"),
+            include_str!("../../../benchmarks/bmb/evals/wild-2.txt"),
+            include_str!("../../../benchmarks/bmb/evals/wild-3.txt"),
+            include_str!("../../../benchmarks/bmb/evals/wild-4.txt"),
+        ];
+        let said: Vec<&str> = files
+            .iter()
+            .flat_map(|file| file.lines())
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.rsplit_once('~').map(|(_, said)| said.trim()))
+            .collect();
+        assert!(said.len() > 400, "{}", said.len());
+        let hints: Vec<String> = said
+            .iter()
+            .map(|task| hint(task, "Issues - GitHub - Chrome"))
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(hints.len() <= 5, "{} hints: {hints:?}", hints.len());
     }
 }
