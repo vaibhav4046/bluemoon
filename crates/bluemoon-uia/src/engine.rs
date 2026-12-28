@@ -1091,6 +1091,7 @@ mod win {
             if candidates.len() > max {
                 candidates.retain(|(_, e)| e.role != "DataItem");
             }
+            crate::tree::drop_copies(&mut candidates, |(_, e)| e);
             crate::tree::keep_top(&mut candidates, max, look.wanted.as_ref(), |(_, e)| e);
             // ...then value (only for value-bearing controls) and cached runtime id.
             let mut raws = Vec::with_capacity(candidates.len());
@@ -1335,6 +1336,41 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    /// What the agent sees of a window, and how long the look takes:
+    /// `BM_TITLE=YouTube cargo test -p bluemoon-uia -- --ignored --nocapture seen_live`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an open window"]
+    fn seen_live() {
+        let title = std::env::var("BM_TITLE").unwrap();
+        let front = bluemoon_core::winlist::list_windows()
+            .into_iter()
+            .find(|w| w.title.contains(&title))
+            .expect("the window");
+        let engine = super::UiaEngine::spawn().unwrap();
+        for seconds in [3, 3, 30] {
+            let look = super::Look {
+                max: 2000,
+                within: Some(Duration::from_secs(seconds)),
+                ..Default::default()
+            };
+            let began = Instant::now();
+            let wait = Duration::from_secs(60);
+            let table = engine.look_within(front.hwnd, look, wait).unwrap();
+            println!(
+                "{} ms, {} controls, cut: {}",
+                began.elapsed().as_millis(),
+                table.elements.len(),
+                table.is_cut
+            );
+            if seconds == 30 {
+                for e in &table.elements {
+                    println!("  {} {:?} {:?}", e.role, e.rect, e.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_request_that_nobody_waits_for_does_not_run() {
         let (tx, rx) = crossbeam_channel::unbounded();

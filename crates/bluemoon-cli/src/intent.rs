@@ -13,6 +13,12 @@ use std::time::Duration;
 
 /// A slower answer is of no use in a voice loop.
 const LIMIT: Duration = Duration::from_secs(4);
+/// The live check judges the choice, so it waits longer and counts slow answers.
+const WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(25)
+} else {
+    LIMIT
+};
 /// Room for a model that thinks before it answers.
 pub(crate) const ANSWER_TOKENS: u32 = 200;
 /// After this time a second model starts on the same sentence.
@@ -35,7 +41,8 @@ click <name of a button or link>\nshow numbers\nselect all\ncopy\npaste\nundo\nr
 go to the end\ndelete word\ndictation mode\nopen <app> and type <words>\n\
 When Visible controls are listed and the user asks to open or go to one of them, reply click <exact control name>.\n\
 TASK = the sentence asks the computer for work that needs more than one of these commands, \
-or that no command does.\n\
+or that no command does. When no command does exactly what was asked, reply TASK. \
+Never reply with a command that is only near it.\n\
 NONE = the sentence does not ask the computer for anything. People talk to each other.\n\
 Examples:\n\
 I would like another tab -> new tab\n\
@@ -48,6 +55,13 @@ Cursor is there, just type hello -> type hello\n\
 just type in the hello, where my cursor is there, just the hello, not the full words -> type hello\n\
 All right, and go to new conversation -> click New conversation\n\
 find my invoice and rename it -> TASK\n\
+remove this folder -> TASK\n\
+get Firefox on this PC -> TASK\n\
+put on some jazz -> TASK\n\
+write an answer to this message -> TASK\n\
+text Ravi that I am at the door -> TASK\n\
+make this word blue -> TASK\n\
+explain this page to me -> TASK\n\
 open the documentation for the Python print function -> TASK\n\
 look up the word serendipity in the Cambridge dictionary -> TASK\n\
 I think lunch was great -> NONE";
@@ -117,16 +131,16 @@ pub enum Meaning {
     Nothing,
 }
 
-/// The models for this job: the planner, then the first fallback as a rival.
+/// The models for this job: the one for meaning if there is one, else the
+/// planner. Then a rival: the planner, or the first fallback.
 pub fn providers(cfg: &BlueMoonConfig) -> Vec<Arc<dyn ModelProvider>> {
     let planner = cfg.model.planner.trim();
-    let rival = cfg
-        .model
-        .fallback_models
-        .iter()
-        .map(|m| m.trim())
-        .find(|m| !m.is_empty() && *m != planner);
-    std::iter::once(planner)
+    let intent = cfg.model.intent.trim();
+    let first = if intent.is_empty() { planner } else { intent };
+    let rival = std::iter::once(planner)
+        .chain(cfg.model.fallback_models.iter().map(|m| m.trim()))
+        .find(|m| !m.is_empty() && *m != first);
+    std::iter::once(first)
         .chain(rival)
         .filter_map(|spec| {
             bluemoon_llm::resolve(spec, cfg)
@@ -135,6 +149,72 @@ pub fn providers(cfg: &BlueMoonConfig) -> Vec<Arc<dyn ModelProvider>> {
                 .map(Arc::from)
         })
         .collect()
+}
+
+/// A small model answers with a near command when none fits: "delete this file"
+/// became "close window". These words ask for one certain thing, so a command
+/// without the word is not it.
+fn is_only_near(sentence: &str, command: &str) -> bool {
+    const CERTAIN: &[&str] = &[
+        "delete",
+        "remove",
+        "erase",
+        "install",
+        "uninstall",
+        "download",
+        "attach",
+        "reply",
+        "message",
+        "rename",
+        "zip",
+        "unzip",
+        "extract",
+        "summarize",
+        "translate",
+        "photo",
+        "bold",
+        "italic",
+        "share",
+        "bright",
+        "copy",
+        // Words that change what is asked: "mute it, don't leave it", "print two
+        // copies", "lower it where she talks", "without saving".
+        "copies",
+        "without",
+        "saving",
+        "where",
+        "leave",
+        "check",
+        "nobody",
+        "everyone",
+        "send",
+        "meeting",
+    ];
+    const ANY_MUSIC: &[&str] = &[
+        "play", "the", "this", "that", "it", "music", "video", "song", "again", "now", "please",
+        "some", "my", "on",
+    ];
+    let low = sentence.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let command = command.to_lowercase();
+    // The words to type repeat the sentence, so they prove nothing.
+    let does = match command.split_once("type ") {
+        Some((before, _)) if !words.contains(&"type") => before,
+        _ => &command,
+    };
+    // "Play some relaxing music" is not the play key, "save it as report" not Ctrl+S.
+    let is_certain_music = command == "pause"
+        && words.first() == Some(&"play")
+        && words.iter().any(|w| !ANY_MUSIC.contains(w));
+    let has_a_name = command.starts_with("save") && words.contains(&"as");
+    is_certain_music
+        || has_a_name
+        || words
+            .iter()
+            .any(|w| CERTAIN.contains(w) && !does.contains(w))
 }
 
 /// Read a reply. `None` when it breaks the rules, so the model gets another try.
@@ -238,7 +318,25 @@ pub async fn meaning_of_with_context(
             futures_util::future::Either::Right((None, other)) => other.await,
         }
     };
-    tokio::time::timeout(LIMIT, race).await.ok()?
+    match tokio::time::timeout(WAIT, race).await.ok()? {
+        Some(Meaning::Command(command)) if is_only_near(sentence, &command) => Some(Meaning::Task),
+        meant => meant,
+    }
+}
+
+/// A model on this PC needs time to load, and its first answer is slow. Ask it
+/// one thing at start, so that the first words of the person do not wait.
+pub async fn warm_up(model: Arc<dyn ModelProvider>) {
+    let models = [model];
+    for _ in 0..24 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if meaning_of(&models, "open the calculator", &|_| true)
+            .await
+            .is_some()
+        {
+            return;
+        }
+    }
 }
 
 /// Ask the models. `None` on a timeout or when no reply is usable.
@@ -306,6 +404,39 @@ mod tests {
     }
 
     #[test]
+    fn a_near_command_is_not_the_order() {
+        for (said, command) in [
+            ("delete this file", "close window"),
+            ("Install VLC.", "open VLC"),
+            ("this is too bright", "volume down"),
+            ("take a photo", "take a screenshot"),
+            (
+                "message Mom that I am late",
+                "open WhatsApp and type message Mom",
+            ),
+            ("play some relaxing music", "pause"),
+            ("save it as report", "save"),
+            (
+                "message Mom that I am late",
+                "open WhatsApp and type I am late",
+            ),
+        ] {
+            assert!(is_only_near(said, command), "{said}");
+        }
+        for (said, command) in [
+            ("delete the last word", "delete word"),
+            ("copy that for me", "copy"),
+            ("play the video", "pause"),
+            ("save this", "save"),
+            ("type send me the file", "type send me the file"),
+            ("open my messages", "click Messages"),
+            ("it is a bit too loud", "volume down"),
+        ] {
+            assert!(!is_only_near(said, command), "{said}");
+        }
+    }
+
+    #[test]
     fn a_reply_cannot_send_confirm_or_invent() {
         for no in [
             "",
@@ -360,6 +491,23 @@ mod tests {
         assert_eq!(got, Some(Meaning::Command("new tab".into())));
     }
 
+    /// What the model makes of each line of a file, for a look by a person:
+    /// `BM_SAID=file cargo test -- --ignored --nocapture meaning_table`.
+    #[tokio::test]
+    #[ignore]
+    async fn meaning_table() {
+        let Ok(file) = std::env::var("BM_SAID") else {
+            return;
+        };
+        let model = bluemoon_llm::claude_code::ClaudeCode::new("haiku").unwrap();
+        let models: Vec<Arc<dyn ModelProvider>> = vec![Arc::new(model)];
+        for said in std::fs::read_to_string(file).unwrap().lines() {
+            let began = std::time::Instant::now();
+            let meant = meaning_of(&models, said, &known).await;
+            println!("{said}\t{meant:?}\t{} ms", began.elapsed().as_millis());
+        }
+    }
+
     /// The same sentences for many models. None of them is in the instructions.
     /// `BLUEMOON_EVAL=model,model cargo test -p bluemoon-cli --lib
     /// models_live -- --ignored --nocapture`.
@@ -382,7 +530,10 @@ mod tests {
             ("move this over to the right side", &["snap right"]),
             ("skip this one, I am bored of it", &["next track"]),
             ("hold the video there", &["pause"]),
-            ("capture what is on my display", &["take a screenshot"]),
+            (
+                "capture what is on my display",
+                &["take a screenshot", "screenshot"],
+            ),
             ("get the calculator going", &["open calculator"]),
             ("what comes after this part of the page", &["scroll down"]),
             ("I did not mean to do that", &["undo"]),
@@ -398,6 +549,46 @@ mod tests {
             ("fill in this form with my address", &["TASK"]),
             ("dinner is almost ready", &["NONE"]),
             ("she said the train was late again", &["NONE"]),
+            (
+                "pull up the Unreal Engine documentation",
+                &["TASK", "search for *"],
+            ),
+            ("come back to Gmail and draft a reply", &["TASK"]),
+            ("make each paragraph its own font", &["TASK"]),
+            ("change the subject line for that email", &["TASK"]),
+            ("play some relaxing music", &["TASK"]),
+            ("put on some Arijit Singh", &["TASK"]),
+            ("I want to watch a movie", &["TASK", "NONE", "open netflix"]),
+            ("my screen is too small", &["zoom in", "NONE", "maximize"]),
+            ("I can't hear anything", &["volume up"]),
+            ("what does this error mean", &["TASK"]),
+            ("read this to me", &["TASK"]),
+            ("summarize this page", &["TASK"]),
+            ("reply to this email", &["TASK"]),
+            ("check my email", &["TASK", "open *"]),
+            ("message Mom on WhatsApp that I will be late", &["TASK"]),
+            ("book a cab", &["TASK"]),
+            ("delete this file", &["TASK"]),
+            ("extract this zip", &["TASK"]),
+            ("take a photo", &["TASK", "open camera"]),
+            ("save it as report", &["TASK"]),
+            ("make this bold", &["TASK"]),
+            ("make it red", &["TASK"]),
+            ("mute myself in the meeting", &["TASK", "click mute*"]),
+            ("share my screen", &["TASK", "click share*"]),
+            ("turn on subtitles", &["TASK", "click *"]),
+            ("like this video", &["TASK", "click like*"]),
+            ("open the first result", &["TASK", "click *"]),
+            ("add this to my cart", &["TASK", "click add to cart*"]),
+            ("fill in this form", &["TASK"]),
+            ("download this image", &["TASK"]),
+            ("clear my browser history", &["TASK"]),
+            ("update my apps", &["TASK"]),
+            ("install VLC", &["TASK"]),
+            ("stop the program", &["TASK", "close *"]),
+            ("so how's it going", &["NONE"]),
+            ("thanks", &["NONE"]),
+            ("yeah I told him that yesterday", &["NONE"]),
         ];
         let cfg = BlueMoonConfig::load().0;
         let list = std::env::var("BLUEMOON_EVAL").unwrap();
@@ -430,6 +621,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .await;
                 let right = answers.iter().filter(|a| a.0).count();
+                let late = answers.iter().filter(|a| a.1 > LIMIT.as_millis()).count();
                 let mut ms: Vec<u128> = answers.iter().map(|a| a.1).collect();
                 ms.sort_unstable();
                 let wrong: Vec<String> = answers
@@ -438,7 +630,7 @@ mod tests {
                     .map(|a| format!("\n      {:?} -> {}", a.2, a.3))
                     .collect();
                 format!(
-                    "{right:>2}/{} right, median {:>4} ms, slowest {:>4} ms  {spec}{}",
+                    "{right:>2}/{} right, {late} too late, median {:>4} ms, slowest {:>4} ms  {spec}{}",
                     answers.len(),
                     ms[ms.len() / 2],
                     ms[ms.len() - 1],

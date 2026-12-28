@@ -6,6 +6,7 @@
 
 use bluemoon_core::types::{Point, Rect};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Hard cap on elements sent to the model in one turn (Freefall's wire cap
 /// for AX elements is 150 in the common case).
@@ -182,6 +183,39 @@ pub fn is_labeled_secret(name: &str) -> bool {
     ];
     low.split(|c: char| !c.is_alphanumeric())
         .any(|w| WORDS.contains(&w))
+}
+
+/// Take out what the list has two times: an equal link at the same place, and the
+/// text inside a link or a button that already has these words as its name. On
+/// YouTube this is a third of the page, and each copy takes the place of content.
+pub fn drop_copies<T>(items: &mut Vec<T>, element: impl Fn(&T) -> &RawElement) {
+    const KINDS: &[&str] = &["Hyperlink", "Button", "TabItem", "MenuItem", "ListItem"];
+    let mut holders: HashMap<String, Vec<(String, Rect)>> = HashMap::new();
+    let mut keep = Vec::with_capacity(items.len());
+    for e in items.iter().map(&element) {
+        let name = e.name.trim();
+        let is_kind = KINDS.contains(&e.role.as_str()) && !name.is_empty();
+        if !is_kind {
+            keep.push(true);
+            continue;
+        }
+        let same = holders.entry(name.to_string()).or_default();
+        let is_copy = same
+            .iter()
+            .any(|(role, at)| *role == e.role && *at == e.rect);
+        if !is_copy {
+            same.push((e.role.clone(), e.rect));
+        }
+        keep.push(!is_copy);
+    }
+    for (e, keep) in items.iter().map(&element).zip(&mut keep) {
+        if e.role == "Text" {
+            let held = holders.get(e.name.trim());
+            *keep = !held.is_some_and(|h| h.iter().any(|(_, at)| at.contains(e.rect.center())));
+        }
+    }
+    let mut keep = keep.into_iter();
+    items.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// Sorts in reading order and cuts at `max`. A password field always stays,
@@ -513,6 +547,34 @@ mod tests {
             runtime_id: vec![42, x],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_copy_takes_no_place_in_the_list() {
+        let mut items = vec![
+            raw("Hyperlink", "Home", 10, 10),
+            raw("Hyperlink", "Home", 10, 10),
+            raw("Text", "Home", 12, 12),
+            // The same word at another place is another thing.
+            raw("Text", "Home", 10, 500),
+            raw("Hyperlink", "Home", 10, 300),
+            raw("Edit", "", 10, 10),
+            raw("Edit", "", 10, 10),
+            raw("Text", "2 new", 12, 12),
+        ];
+        drop_copies(&mut items, |e| e);
+        let left: Vec<_> = items.iter().map(|e| (e.role.as_str(), e.rect.y)).collect();
+        assert_eq!(
+            left,
+            [
+                ("Hyperlink", 10),
+                ("Text", 500),
+                ("Hyperlink", 300),
+                ("Edit", 10),
+                ("Edit", 10),
+                ("Text", 12)
+            ]
+        );
     }
 
     #[test]

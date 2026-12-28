@@ -62,6 +62,10 @@ pub fn keys(spoken: &str) -> Option<Vec<&'static str>> {
         "go back" | "back" => Some(&["alt+left"]),
         "go forward" | "forward" => Some(&["alt+right"]),
         "escape" => Some(&["escape"]),
+        "alt tab" | "last window" | "switch window" => Some(&["alt+tab"]),
+        "address bar" | "go to the address bar" | "go to address bar" => Some(&["control+l"]),
+        "find on this page" | "search this page" => Some(&["control+f"]),
+        "make it bold" | "bold that" | "make that bold" => Some(&["control+b"]),
         "next field" => Some(&["tab"]),
         "previous field" => Some(&["shift+tab"]),
         "page up" => Some(&["pageup"]),
@@ -127,6 +131,8 @@ pub fn plain(spoken: &str) -> String {
         "ok",
         "hey",
         "just",
+        "so",
+        "yeah",
         "can you",
         "could you",
         "would you",
@@ -197,6 +203,22 @@ pub fn plain(spoken: &str) -> String {
             words.splice(..n, means.split(' '));
             break;
         }
+    }
+    // "Notepad close it": the name came first.
+    let turned = words.len() >= 3
+        && words.len() <= 4
+        && key(words[words.len() - 1]) == "it"
+        && ["close", "open"].contains(&key(words[words.len() - 2]).as_str())
+        && !words
+            .iter()
+            .any(|w| ["and", "then"].contains(&key(w).as_str()));
+    if !is_text && turned {
+        words.truncate(words.len() - 1);
+        words.rotate_right(1);
+    }
+    // "Close this tab please": the last word is no part of the order.
+    if !is_text && words.len() > 2 && words.last().is_some_and(|w| key(w) == "please") {
+        words.pop();
     }
     words.join(" ")
 }

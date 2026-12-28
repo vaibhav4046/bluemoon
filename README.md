@@ -159,10 +159,33 @@ You do not need the mouse. These commands use no model.
 | "When I say my street, write 12 Moon Street" | Writes that text for you, in dictation too |
 | "Remember that I use Brave for work" | Tells the screen agent a fact about you |
 | "Check for updates" | Asks GitHub for the newest version number. It downloads nothing. |
+| "Update Blue Moon", then "Yes" | Installs the newest release with the [installer](install.ps1), which checks its SHA-256 value |
 | "Start with Windows", "Do not start with Windows" | Switches the start at login on or off. It is off at the start. |
 | "What do you remember?", "Forget that", "Forget morning" | Shows or removes what Blue Moon learned |
 | "Yes", after "Say yes to start" | Starts a long task that Blue Moon was not sure about |
 | Your own words, for example "It is a bit too loud" | A fast model selects the command. A long task goes to the screen agent. |
+
+### Your PC, with no model
+
+Blue Moon looks on your PC first, not on a website. You can use other words for the same order.
+
+| Say this | Blue Moon does this |
+|---|---|
+| "Go to D drive", "Open my downloads folder" | Opens it in File Explorer |
+| "Find the file holiday in D drive and play it" | Looks in all folders of that drive, then plays the best hit |
+| "Open the folder taxes", "Open the file budget" | Finds it by its name, also when a word was misheard |
+| "Set the volume to 30 percent", "It is too loud" | Changes the sound |
+| "Make the screen brighter", "This is too bright" | Changes the light of a built-in screen |
+| "Turn on Bluetooth", "Turn off Wi-Fi", "Turn on dark mode" | Switches it |
+| "Open the display settings" | Opens that page of the Windows settings |
+| "What time is it?", "How much battery is left?", "How much space is on D drive?" | Shows the answer in the island |
+| "Set a timer for 10 minutes", "Wake me at 7" | Rings and shows a note. Blue Moon must stay open. |
+| "Go back 30 seconds", "Next song", "Full screen" | Controls the player in front |
+| "Find the word budget on this page" | Searches in the browser or the document |
+| "Lock the PC" | Locks it |
+| "Shut down the PC", "Restart the PC", "Put the PC to sleep", "Empty the recycle bin", "Close all tabs" | Asks first. Say "yes" or "no". |
+
+A file that can run a program also asks first.
 
 In dictation mode, say "Blue Moon" before these commands. To listen from the start, run `bluemoon start --voice`.
 
@@ -322,7 +345,7 @@ Blue Moon answers simple commands, such as "scroll down", with no model call.
 - It knows a button by its name. A picture of a button, for example in a game, has no name, so Blue Moon cannot ask there.
 - Blue Moon does not read password fields.
 - Press Esc two times to stop all tasks.
-- Move the mouse or press a key, and a task on your screen stops. The PC is yours again.
+- Move the mouse or press a key, and a task on your screen stops. The PC is yours again. Blue Moon asks if it can go on.
 - It asks before it opens a web address that you did not say, because an address can carry data.
 - It asks before Enter, except in a search field.
 - Password fields are black in each picture that goes to a model.
@@ -374,6 +397,8 @@ exclude_apps = ["keepassxc.exe", "signal.exe"]
 
 A model on your PC, for example with Ollama, keeps everything on your PC. There is no telemetry.
 
+At each start, Blue Moon asks GitHub for the newest version number. To switch this off, set `tell_updates = false` in the `[voice]` part of `bluemoon.toml`.
+
 ## Use Blue Moon from other AI agents
 
 Blue Moon is also an MCP server. The agent can see the screen, start tasks and stop them, through the same safety gate. For Claude Code:
@@ -399,7 +424,7 @@ For other applications, use the page **Connect your AI**.
 | Other AI agents can use it (MCP) | Not stated | Yes | Yes |
 | Learns your words and habits | Not stated | Notes for each application | Words, habits, facts and notes |
 
-The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
+The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure Skydive. On one PC, Blue Moon was faster than Freefall, and Freefall finished more of the website tasks: see [the measurement](docs/BENCHMARKS.md).
 
 ## Limits
 

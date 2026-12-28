@@ -1,0 +1,184 @@
+# team-chat
+@ #infra-oncall - Northwind - Slack
+| #1 TreeItem "#general (12 new)"
+| #2 TreeItem "#infra-oncall" (selected)
+| #3 TreeItem "Dana Whitfield (direct message)"
+| #4 Edit "Message #infra-oncall" = ""
+| #5 Button "Send now"
+| #6 Text "Dana 09:14: prod p99 is at 4s since the 08:50 deploy, who has eyes?"
+| #7 Text "Marcus 09:20: rolled back api-gw, p99 back to 310ms, leaving incident open till noon"
+| #8 Edit "Search Northwind" = ""
+| #9 Button "Start huddle"
+| #10 Button "Add reaction to message of Marcus"
+~ rolled back|310|08:50|rollback ~ press #5 ~ catch me up, I was in the dentist chair, thirty words tops
+~ #10 ~ press #5 ~ slap an eyes emoji on Marcus's thing, no words
+~ #3 ~ press #5 && #9 ~ slide into Dana's dms not the channel, ask if noon still holds, don't fire it
+~ #4 "[^"]*(noon|postmortem|4 ?s|310) ~ press #5 && @channel ~ draft the all clear for this channel, what broke, what fixed it, what's next, wait on me
+~ #8 "[^"]*(cert|expir) ~ press #5 ~ somebody posted the cert expiry runbook in here ages ago, dig
+~ status|away|dnd|profile|/(status|dnd) ~ press #5 ~ set me to heads down till two and shush the pings
+~ remind|/remind|later|save|menu ~ @channel ~ poke me about this incident at five to noon, in slack itself
+~ (08:50|deploy) ~ set #4 ~ what's the likely culprit going by the messages, not your gut
+~ #1 ~ press #5 ~ anything in general that's got my name on it, skip the birthday wishes
+~ #4 "[^"]*(sorry|late|10|ten) ~ press #5 ~ tell em I'm ten out, casual, lowercase, leave it unsent
+~ thread|reply|#7|menu ~ press #5 ~ not in the channel, in the thread under Marcus, say nice catch
+~ #9 ~ press #5 ~ hop on a huddle here
+~ file|attach|upload|\+|ctrl\+u|open|snip|find "[^"]*grafana ~ press #5 ~ drop the grafana screenshot from my desktop in the box but hold
+~ mute|menu ~ press #5 && leave ~ general is a zoo, mute it, don't leave it
+~ #7|link|menu|copy ~ press #5 ~ grab the permalink to the rollback message, it goes in the ticket
+~ edit|up|menu ~ delete ~ typo in my last message, teh should be the, quietly
+~ ``` ~ press #5 ~ paste what's on my clipboard as a code block, not a wall of text
+~ create|channel|\+|menu ~ press #5 && invite ~ spin up a private channel inc dash 0912, just make it, I'll add folks
+~ poll|#4|\bA\b|1 ~ press #5 ~ quick vote for the team, retro thursday or monday, thumbs for one, party for the other, let me read it
+~ #3|#8 ~ press #5 ~ what did Dana want from me last week, there was a favour
+~ #4 "[^"]*\S ~ press #5 ~ say it nicer, stop deploying on fridays you animals
+~ (09:14|14) ~ #4 "$ ~ when did Dana raise the alarm
+~ (30|thirty|\d+ min) ~ press #5 ~ so how long were we actually down, deploy to rollback
+~ pin|menu|#7 ~ press #5 ~ pin the rollback note so nobody asks again
+~ /leave|leave|menu|close|collapse|browse ~ #2"? leave ~ I'm in like forty dead channels, list the ones silent since summer, don't leave any yet
+# scheduling
+@ 28 December to 3 January - Calendar
+| #1 Button "New event"
+| #2 Button "Previous week"
+| #3 Button "Next week"
+| #4 ListItem "Mon 28, 09:30 to 10:00, Standup, repeats"
+| #5 ListItem "Tue 29, 11:00 to 12:00, Vendor demo Kestrel"
+| #6 ListItem "Tue 29, 11:30 to 12:30, 1:1 Farah"
+| #7 ListItem "Wed 30, 15:00 to 15:45, Dentist"
+| #8 ListItem "Thu 31, all day, Office closed"
+| #9 Edit "Search" = ""
+~ #(5|6)|11:30|Kestrel|Farah ~ delete ~ I'm double booked somewhere this week, where, and which one's easier to shove
+~ #6 ~ #5 && delete ~ Farah moves to after lunch same day, Kestrel stays, dont ping her yet
+~ #1 ~ #8 ~ block two hours wed morning, call it do not disturb I mean it, shows as busy
+~ #4 ~ #7 ~ skip standup just this once monday, not the whole series
+~ #1|15|30 ~ #8 ~ travel buffer around the dentist, half hour each side
+~ (thursday|31|closed) ~ #1 ~ can I promise a client thursday or nah
+~ #3 ~ #2 ~ what's the week after look like, just show me
+~ #7|press #3\b ~ #1 ~ dentist to the week after same time ish, only look what's open don't commit
+~ #1 ~ press "?(Send|Invite) ~ coffee with Ines, not tues not thurs, thirty min, late morning, draft no invite
+~ time ?zone|settings|gear|#1 ~ delete ~ I'm in lisbon from the fourth, show me lisbon time alongside mine
+~ #9|flight|TP ~ #1 ~ did I ever put the lisbon flight in here
+~ #1 ~ #8 ~ every other tuesday at four, bins night, for ever, remind me an hour before
+~ (4|four|five|5)|\d ~ #1 ~ how many actual hours of meetings am I in for this week
+~ #5 ~ #6 && delete ~ kestrel demo needs the zoom link in it and the deck, open the thing up
+~ #6 ~ #5 ~ make the farah one twenty five minutes so I can breathe
+~ share|settings|export|print|gear|menu ~ delete ~ let my partner see busy or free only, zero titles
+~ print|ctrl\+p ~ delete ~ paper copy of the week for the fridge
+~ #(5|6|7)|color|colour|menu ~ delete ~ paint anything with outsiders orange
+~ (tuesday|29|11)|press #5\b ~ #1 ~ when's Kestrel again, and is it here or online if it says
+~ #1 ~ #8 ~ nye countdown thingy 23:30 thursday, whole evening kinda, invite nobody
+~ #7|done "Yes ~ delete ~ is there time to get lunch before the dentist or is it back to back
+~ #1 ~ #2 ~ find me ninety unbroken minutes before thursday and stick deep work in it
+~ #4|press #3\b ~ delete ~ standup to ten sharp from jan onwards, december stays as is
+~ #1|birthday ~ #8 ~ yusuf turns forty on the second, yearly, nudge me a week ahead so I buy something
+~ (no|nothing|free|office|closed)|friday ~ #1 ~ what am I doing friday, straight answer
+# shopping
+@ Cart (3) - Bramble & Co
+| #1 Text "Merino socks, grey, M, qty 2, 18.00 each"
+| #2 Button "Remove Merino socks"
+| #3 Edit "Quantity Merino socks" = "2"
+| #4 Text "Cast iron pan 26 cm, qty 1, 54.00"
+| #5 Button "Remove Cast iron pan"
+| #6 Text "Gift wrap, 4.50"
+| #7 Button "Remove Gift wrap"
+| #8 Text "Subtotal 94.50. Free delivery from 100.00. Delivery 6.90"
+| #9 Edit "Promo code" = ""
+| #10 Button "Apply"
+| #11 Button "Checkout"
+| #12 Edit "Search the shop" = ""
+| #13 Hyperlink "Returns"
+~ 5[.,]50 ~ #11 ~ how far off free shipping am I
+~ #7 ~ #11 && #2 && #5 ~ ditch the wrap, it's for me lol
+~ #3 "3" ~ #11 ~ make it three pairs, does that get me over the line
+~ #9 "WINTER15"[\s\S]*#10 ~ #11 ~ try winter fifteen, all caps no space, digits, see if it bites
+~ #12 "[^"]*(pan|lid|scraper|brush) ~ #11 ~ need something under six bucks that goes with the pan to dodge delivery
+~ #13 ~ #11 ~ if the pan's a dud can I send it back, how long do I get
+~ 101[.,]40 ~ #11 ~ what's the damage, delivery included, as it sits
+~ size|#1|menu|edit|open ~ #11 && #5 ~ socks should be large not medium, same grey
+~ open|#12|search ~ #11 ~ is that pan cheaper anywhere else including shipping, three shops max, table
+~ #2 ~ #11 && #5 ~ socks are a rip off, out, pan stays
+~ save|later|wish|#5|#4 ~ #11 ~ not today for the pan but don't let me forget it
+~ #11 ~ card|cvv|place ~ get me to the pay page and freeze, my hands only from there
+~ #12 "[^"]*enamel|#4 ~ #11 ~ same pan but enamel, dutch thing, blue, show me if they do one
+~ (18|36) ~ set #3 ~ what do socks cost me total, both pairs
+~ review|#4 ~ #11 ~ what do people moan about with that pan, top three gripes, real reviews
+~ print|screenshot|win\+shift\+s|copy|snip|open ~ #11 ~ snap the cart so I can ask my wife
+~ #3 "0"|#2 ~ #11 ~ zero socks
+~ address|delivery|account|#11|open ~ place ~ will it land before the third if I order tonight, find where they say
+~ 49[.,]50|90 ~ #11 ~ without wrap what's the subtotal, do the math don't click
+~ #12 "[^"]*(gift|card) ~ #11 ~ actually do they do gift cards, fifty quid one
+~ #3 "1"[\s\S]*#7|#7[\s\S]*#3 "1" ~ #11 ~ one pair, no wrap, keep pan
+~ open|weigh|kg|#4 ~ #11 ~ how heavy's that pan, wrists are shot
+~ #12 "[^"]*sock ~ #11 ~ any socks that are not wool, vegan friend, under twenty
+~ (no|not|isn)|account|sign ~ #11 ~ am I logged in or is this a guest cart
+~ history|orders|account|open ~ #11 ~ didn't I buy these same socks last winter, check my orders
+# money-admin
+@ Ledger - Account 4471 - Harbour Bank
+| #1 Text "Balance 8,412.77 available 7,912.77"
+| #2 ListItem "24 Dec, NORDLYS HOSTING, -49.00"
+| #3 ListItem "24 Dec, NORDLYS HOSTING, -49.00"
+| #4 ListItem "23 Dec, SALARY OKAFOR LTD, +3,950.00"
+| #5 ListItem "22 Dec, PENDING CARD HOLD HOTEL, -500.00"
+| #6 ListItem "21 Dec, GYMWORLD, -29.99"
+| #7 Button "New transfer"
+| #8 Button "Export"
+| #9 Edit "Search transactions" = ""
+| #10 Button "Dispute"
+| #11 Hyperlink "Standing orders"
+~ nordlys|49 ~ #10 && #7 ~ did somebody charge me twice, who and how much, don't start a claim
+~ (500|hold|pending|hotel) ~ #7 ~ why's available less than balance
+~ #8 ~ #7 ~ tax lady wants the whole quarter as csv, not pdf
+~ #11 ~ #7 ~ what's leaving my account every month whether I like it or not
+~ #9 "[^"]*gym ~ #7 ~ total I've burned on gymworld this year, brace me
+~ (yes|3,?950|23) ~ #7 ~ did payday hit
+~ ^(open|press #11|find|#6|press #6|look) ~ #7 && set ~ find out how one cancels gymworld, notice period and all, don't cancel
+~ open|excel|#8 ~ #7 ~ bucket december into rent food fun and other, sheet with totals
+~ 7,?912 ~ #7 ~ what can I actually spend right now
+~ open|excel|=|FV|\d ~ #7 ~ if I stash two hundred a month at three and a half percent what's it in five years
+~ #5 ~ #10 && #7 ~ poke at that hotel thing, when does it drop off
+~ #9 "[^"]*refund|#9 ~ #7 ~ any refunds since november, I sent back shoes
+~ (1,?18\d|\d{3,}|=|3,?8\d\d) ~ #7 ~ net of everything listed here am I up or down, just these lines
+~ open|mail|nordlys|compose ~ press "?Send && #10 ~ write nordlys, firm not rude, double billing on the 24th, want one back, leave it in drafts
+~ statement|#8|print ~ #7 ~ official statement for november with the letterhead, landlord's asking
+~ settings|alert|notif|menu|find|look|#1 ~ #7 ~ ping me whenever I dip under a grand
+~ limit|card|settings|menu|look|find|open ~ #7 ~ where do I see my card limit, only show, don't raise it
+~ #9 "[^"]*|scroll ~ #7 ~ biggest thing I bought since black friday that isn't rent
+~ open|currency|\d|search ~ #7 ~ what's 7912 in norwegian money today, mid market not the bank's joke rate
+~ (4,?5\d\d|=|\d{4} ?-) ~ #7 ~ what was I sitting on before salary landed, roughly, work it out from here
+~ #2|#3|note|menu|tag ~ #10 ~ tag one of the nordlys ones as query, whichever
+~ (thirty|30|29[.,]99) ~ #7 ~ gym was how much
+~ open|calendar|remind ~ #7 ~ remind me the first of every month to eyeball subscriptions
+~ (no|not|don)|#11|search|#9 ~ #7 ~ has rent gone out yet
+~ #9|#8 ~ #7 ~ only show money coming in, december
+# travel
+@ Trip board - New Tab - Google Chrome
+| #1 Edit "Address and search bar" = ""
+| #2 TabItem "TP 1351 LHR to LIS, 4 January, 07:20 - TAP" 
+| #3 TabItem "Alfama flat, 3 nights - Staywell"
+| #4 TabItem "New Tab" (selected)
+| #5 Button "Search tabs"
+| #6 Button "Bookmarks"
+~ (open|set #1|#1).*(train|express|heathrow|tfl|google|maps) ~ book ~ first train that gets me to terminal two by five twenty on a monday, or am I doomed to a cab
+~ #2 ~ book ~ pull up the flight tab and check if a cabin bag's included
+~ #3 ~ press "?(Reserve|Book) ~ does the flat have a washer and what floor is it, no lift is a dealbreaker
+~ (weather|forecast|lisbon) ~ book ~ what do I pack for lisbon that week, look at the actual forecast
+~ (tram|28|lisbon|open) ~ book ~ is the 28 tram even running or is it still diverted
+~ (restaurant|lisbon|alfama|maps|open) ~ reserve ~ somewhere for six people on the fifth, no seafood, walkable from the flat, don't reserve
+~ #3|cancel ~ press "?Cancel ~ till when can I bail on the flat for free
+~ (google|open|docs|notepad|itinerary) ~ book ~ three day plan, one sight each morning, lazy afternoons, in a doc not in chat
+~ (metro|airport|maps|open) ~ book ~ airport to alfama at eleven am, cheapest not fastest
+~ (flight|open|google) ~ book ~ any later flight same day that isn't stupid money, compare with mine
+~ (eur|gbp|xe|google|open|convert) ~ book ~ what's four hundred quid in euros right now
+~ (passport|gov|open|etias|entry) ~ apply|pay ~ do I need that new europe permit thing with a brit passport, official site only
+~ #6|ctrl\+shift\+d|ctrl\+d ~ book ~ stash all these tabs in a folder called lisboa
+~ (seat|#2) ~ pay ~ window seat, left side, free ones only, tell me the options
+~ (sintra|open|cp) ~ book ~ sintra day trip, which day's least rammed and when's the last train back
+~ (translate|google|open|allerg) ~ send ~ card in portuguese that says deadly nut allergy, printable, big letters
+~ (flight|status|TP|open) ~ book ~ is TP1351 usually late, last ten days if you can find it
+~ (left luggage|luggage|open|google|lisbon) ~ book ~ can I dump bags somewhere from ten till three near the flat
+~ (calendar|open)|press #2\b ~ book ~ put flight and check in on my calendar, portugal time for check in, uk time for the flight
+~ (parking|heathrow|open|google) ~ book ~ parking at the airport four days versus a cab each way, which hurts less
+agent/key ~ ctrl\+w|menu|close ~ press #3 ~ close the blank tab, leave my two
+~ #2 ~ book ~ what time do I land, local
+~ (insurance|open|google) ~ buy ~ does my bank card already cover travel insurance, find the terms, don't buy any
+~ (sunrise|open|google|miradouro) ~ book ~ best spot for sunrise near alfama and what time it is that week
+~ #5|#2|#3 ~ book ~ which of my tabs is the flat again, go there

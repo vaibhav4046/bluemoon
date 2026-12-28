@@ -1,8 +1,28 @@
 # Blue Moon Benchmarks
 
-Measured on `windows / x86_64` (n = 30 runs per Suite A scenario). Raw JSON: `D:\project\windfall\benchmarks\raw\suite-ab.json`.
+Measured on `windows / x86_64` (n = 30 runs per Suite A scenario). Raw JSON: `benchmarks/raw/suite-ab.json`.
 
 > **Scope note:** Model latency columns in Suite A add the documented profile budget to Blue Moon's real measured Rust overhead. Live cloud model, human-voice (Suite D), and head-to-head Skydive/Freefall/NOCA runs are **not** claimed until measured raw JSON is committed.
+
+## Blue Moon and Freefall on real tasks, 26 December 2026
+
+One laptop with Windows 11, 10 GB of free memory, the same model (Claude Haiku), a new browser profile for each run. The order was Blue Moon, Freefall, Freefall, Blue Moon. A script read the address of the page or the windows of Windows. It did not trust the words of the agent.
+
+| | Blue Moon 1.2.0, build b567f19 | Freefall |
+|---|---|---|
+| 16 tasks on public websites, 2 rounds | 27 of 32 passed | **30 of 32 passed** |
+| Median time after the words | **4.7 s** | 7.5 s |
+| Slowest tenth | 15.2 s | 16.6 s |
+| 8 orders for this PC, 1 round | **8 of 8 passed** | 5 of 8 passed |
+| Median time after the words | **2.1 s** | 4.2 s |
+
+Read this with care:
+
+- Freefall passed more website tasks. Blue Moon failed "play the first video" on YouTube in both rounds: it pressed videos behind the cookie panel. The other three failures were robot checks of a shop. Freefall had two of these.
+- Blue Moon heard a synthetic voice. Freefall got the exact words as text, because its speech model could not be installed. So the hearing of Freefall was not measured.
+- Our project wrote the tasks and the checks. The orders for this PC ran one time only.
+- For the folder and the file by name, Freefall opened a search window and a web search. That is not a pass here.
+- The fix for the cookie panel came after this run. It has a unit test, but no measurement yet.
 
 ## Core Micro-Benchmarks
 

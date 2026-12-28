@@ -20,7 +20,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from bmb import BOX, CONFIG, EXE, VOICES, add_silence, idle, speak
+from bmb import BOX, CONFIG, EXE, VOICES, add_silence, is_free, speak
 
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 PROFILE = BOX / 'web-profile'
@@ -74,7 +74,31 @@ TASKS = [
      [r'submitted-form\.html', r'(?i)my-text=blue(\+|%20)moon', r'my-select=2']),
     ('R16', 'about:blank',
      'open the Wikipedia article about the Moon, open its view history and show five hundred revisions',
-     [r'wikipedia\.org/.*title=Moon', r'action=history', r'limit=500']),
+          [r'wikipedia\.org/.*title=Moon', r'action=history', r'limit=500']),
+    # What people ask on a normal day, with one more condition than the page offers at once.
+    ('R17', 'about:blank', 'open the Python documentation of the json module',
+     [r'docs\.python\.org/.*library/json\.html']),
+    ('R18', 'about:blank', 'open the releases of the tokio repository on GitHub',
+     [r'github\.com/tokio-rs/tokio/releases']),
+    ('R19', 'about:blank', 'open the Wikipedia article about Japan and then change it to the French version',
+     [r'fr\.wikipedia\.org/wiki/Japon']),
+    ('R20', 'about:blank', 'find serde on crates dot io and show all its versions',
+     [r'crates\.io/crates/serde/versions']),
+    ('R21', 'about:blank', 'search DuckDuckGo for red panda and show only the images',
+     [r'duckduckgo\.com/.*red.{1,3}panda', r'ia[rx]?=images']),
+    ('R22', 'about:blank', 'open Hacker News, go to the ask section and then to its second page',
+     [r'news\.ycombinator\.com/ask\?p=2']),
+    ('R23', 'https://www.openstreetmap.org', 'show me the way on foot from Pike Place Market to the Space Needle on this map',
+     [r'openstreetmap\.org/directions', r'foot', r'route=47\.6']),
+    ('R24', 'https://www.selenium.dev/selenium/web/web-form.html',
+     'write good morning in the text area, choose Three in the dropdown, leave the password empty and submit the form',
+     [r'submitted-form\.html', r'(?i)my-textarea=good(\+|%20)morning', r'my-text=&', r'my-select=3',  r'my-password=(&|$)']),
+    ('R25', 'about:blank', 'open the newest papers about computer vision on arXiv',
+     [r'arxiv\.org/list/cs\.CV/(new|recent|current|pastweek)']),
+    ('R26', 'about:blank', 'open the file pyproject dot toml of the psf requests repository on GitHub',
+     [r'github\.com/psf/requests/blob/.*/pyproject\.toml']),
+    ('R27', 'about:blank', 'go to Project Gutenberg, search for Frankenstein and open the book by Mary Shelley',
+     [r'gutenberg\.org/ebooks/\d+']),
 ]
 
 PORT = 9333
@@ -230,7 +254,7 @@ def main(wanted):
     if wanted[:1] == ['freefall']:
         agent, wanted = 'freefall', wanted[1:]
     end = time.time() + 900
-    while idle() < 45:
+    while not is_free():
         if time.time() > end:
             print('The PC stayed in use. Nothing ran.')
             return 2

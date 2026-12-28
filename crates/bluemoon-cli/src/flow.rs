@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::phrases::*;
-use crate::repair::repair;
+use crate::repair::{known_address, repair};
 use crate::session::{record, record_line, Session};
 use crate::stream::{in_context, is_command, opens, Progress};
 use crate::words::{key, message};
@@ -78,6 +78,11 @@ pub struct FlowOptions {
 /// The speech engine. Dictation uses the on-device model first: it is fast and
 /// no audio leaves the PC. Else the configured engine, else Windows speech.
 pub(crate) fn speech(cfg: &BlueMoonConfig) -> Result<Box<dyn SttProvider>, String> {
+    // "online:provider:model" sends the voice to that service. Without this
+    // word the voice stays on the PC, whatever model the settings name.
+    if let Some(spec) = cfg.model.stt.trim().strip_prefix("online:") {
+        return bluemoon_voice::resolve_stt(spec, cfg).map_err(|e| e.to_string());
+    }
     let chosen = Some(cfg.model.stt.trim()).filter(|s| s.starts_with("sherpa:"));
     if chosen.is_some() || LocalOnnxStt::available() {
         let lang = Some(cfg.voice.language.as_str()).filter(|s| !s.is_empty());
@@ -163,34 +168,54 @@ pub fn prewarm(cfg: &BlueMoonConfig) {
 /// Watches what the PC plays. It follows a change of the output device.
 pub(crate) struct OutputWatch {
     capture: Option<MicCapture>,
-    device: Option<String>,
-    checked: Instant,
+    /// A new capture, when Windows plays through another device now.
+    changed: std::sync::mpsc::Receiver<Option<MicCapture>>,
+    /// The helper thread ends when this is gone.
+    _alive: Arc<()>,
+}
+
+fn watch_output() -> Option<MicCapture> {
+    match MicCapture::start_loopback() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            // Unknown is treated as playing: the right Ctrl key still works.
+            eprintln!("cannot watch the PC's sound ({e}). Hold right Ctrl for commands.");
+            None
+        }
+    }
 }
 
 impl OutputWatch {
     pub(crate) fn start() -> Self {
-        let capture = match MicCapture::start_loopback() {
-            Ok(c) => Some(c),
-            Err(e) => {
-                // Unknown is treated as playing: the right Ctrl key still works.
-                eprintln!("cannot watch the PC's sound ({e}). Hold right Ctrl for commands.");
-                None
+        let (tx, changed) = std::sync::mpsc::channel();
+        let alive = Arc::new(());
+        let is_used = Arc::downgrade(&alive);
+        // On a busy PC, Windows needs seconds for the name of the device. The
+        // thread that listens would lose words in that time, so another one asks.
+        std::thread::spawn(move || {
+            let mut device = bluemoon_voice::mic::output_name();
+            while is_used.upgrade().is_some() {
+                std::thread::sleep(Duration::from_secs(3));
+                let now = bluemoon_voice::mic::output_name();
+                if now != device {
+                    device = now;
+                    if tx.send(watch_output()).is_err() {
+                        return;
+                    }
+                }
             }
-        };
+        });
         Self {
-            capture,
-            device: bluemoon_voice::mic::output_name(),
-            checked: Instant::now(),
+            capture: watch_output(),
+            changed,
+            _alive: alive,
         }
     }
 
     /// True when sound plays now, or when that cannot be known.
     pub(crate) fn playing(&mut self) -> bool {
-        if self.checked.elapsed() > Duration::from_secs(3) {
-            self.checked = Instant::now();
-            if bluemoon_voice::mic::output_name() != self.device {
-                *self = Self::start();
-            }
+        if let Some(capture) = self.changed.try_iter().last() {
+            self.capture = capture;
         }
         let Some(capture) = &self.capture else {
             return true;
@@ -251,7 +276,7 @@ pub fn run(opts: FlowOptions, cfg: BlueMoonConfig) -> i32 {
 
 /// Two or more steps in one sentence: work for the screen agent. The model that
 /// reads the meaning cannot make one command of it, and it costs about 3 s.
-fn is_many_steps(task: &str) -> bool {
+pub(crate) fn is_many_steps(task: &str) -> bool {
     const VERBS: &[&str] = &[
         "add", "choose", "click", "close", "compress", "copy", "cut", "delete", "find", "fix",
         "go", "join", "look", "make", "move", "open", "play", "press", "rename", "replace", "save",
@@ -268,7 +293,7 @@ fn is_many_steps(task: &str) -> bool {
 /// A sentence this long is not one instant command. Polite words do not count,
 /// and a sentence about the sound or a window can still be one command: there
 /// the model decides.
-fn is_long(task: &str) -> bool {
+pub(crate) fn is_long(task: &str) -> bool {
     const INSTANT: &[&str] = &[
         "volume",
         "sound",
@@ -300,17 +325,20 @@ fn is_long(task: &str) -> bool {
 
 /// True when `task` is handled deterministically by local rules without calling
 /// the context-aware intent model.
-fn is_direct_rule(task: &str) -> bool {
+pub(crate) fn is_direct_rule(task: &str) -> bool {
     let k = key(task);
     if close_target(&k).is_some()
         || crate::edit::keys(task).is_some()
         || crate::edit::tabs(task).is_some()
         || crate::autostart::parse(&k).is_some()
         || crate::update::is_asked(&k)
+        || crate::update::is_install_asked(&k)
         || crate::captions::parse(&k).is_some()
         || is_guide(&k)
         || file_ask(task).is_some()
         || at_pointer(&k)
+        || crate::local::parse(task).is_some()
+        || crate::everyday::parse(task).is_some()
         || open_many(&k).is_some()
         || crate::compose::parse(task).is_some()
         || crate::voice_ui::parse(task).is_some()
@@ -545,6 +573,14 @@ pub fn listen(
     // The first "open ..." must not wait for the Start menu list.
     crate::apps::warm();
     ready(Ok(()));
+    if cfg.voice.tell_updates && opts.recording.is_none() && !opts.dry_run {
+        let overlay = overlay.clone();
+        std::thread::spawn(move || {
+            if let (Some(news), Some(ov)) = (crate::update::news(), overlay) {
+                ov.set_pill(CompanionState::Done, news.as_str());
+            }
+        });
+    }
     let rate = mic.rate();
     let show = move |ov: &Option<Arc<Overlay>>, state, text: &str| {
         if let Some(ov) = ov {
@@ -610,6 +646,8 @@ pub fn listen(
     // A held key would turn live text and backspace into shortcuts.
     let live_typing = !opts.hold && !opts.dry_run;
     // A fast model reads the sentences that no rule knows.
+    // Until the local model has loaded, the rival answers.
+    let _local_model = crate::local_model::start(cfg);
     let mut models = crate::intent::providers(cfg);
     let mut planner = desktop.current_planner();
     let settings = cfg.clone();
@@ -621,6 +659,9 @@ pub fn listen(
             Ok(r) => r,
             Err(e) => return eprintln!("runtime: {e}"),
         };
+        if let (false, Some(first)) = (settings.model.intent.is_empty(), models.first()) {
+            runtime.spawn(crate::intent::warm_up(first.clone()));
+        }
         let stt = worker_stt;
         let sign = worker_sign;
         let mut session = Session::new(worker_control, worker_overlay.clone());
@@ -632,7 +673,7 @@ pub fn listen(
         let mut memory = crate::memory::Memory::load();
         // The text of the last look, and how much audio it had.
         let mut ahead: Option<(u64, usize, String)> = None;
-        let mut spoke_at = Instant::now();
+
         let mut recent_turns: std::collections::VecDeque<String> =
             std::collections::VecDeque::with_capacity(4);
         // The sentence in which the window was already read.
@@ -644,15 +685,13 @@ pub fn listen(
             sign.set_awake(session.awake);
             later.pop_front().or_else(|| rx.recv().ok())
         } {
-            let (utterance, voiced_end, over_audio, id) = match heard {
+            let (utterance, voiced_end, over_audio, id, spoke_at) = match heard {
                 Heard::Partial(u, played, id) => {
                     prewarm(&settings);
-                    (u, None, played, id)
+                    // The person still speaks: count from these words.
+                    (u, None, played, id, Instant::now())
                 }
-                Heard::Final(u, played, voiced, id, at) => {
-                    spoke_at = at;
-                    (u, Some(voiced), played, id)
-                }
+                Heard::Final(u, played, voiced, id, at) => (u, Some(voiced), played, id, at),
             };
             // A "stop" that the ear hears ends this sentence too.
             let stops = sign.now();
@@ -830,6 +869,12 @@ pub fn listen(
                 spoken_to = Instant::now();
                 continue;
             }
+            if let Some(answer) = ours.as_deref().and_then(crate::usage::answer) {
+                println!("        {answer}");
+                session.say(&answer);
+                spoken_to = Instant::now();
+                continue;
+            }
             // The words after "type ..." and a breath belong to the same text.
             // The silence after the voice is not part of it.
             let is_plain = control_now
@@ -863,6 +908,11 @@ pub fn listen(
             if level < QUIET_MIC_DBFS && !told_quiet {
                 told_quiet = true;
                 session.say("Your microphone is quiet. Move closer, or turn it up in Windows.");
+            }
+            // "Go to gethup.com" must not open the site of a stranger.
+            if let Some(better) = known_address(&text) {
+                println!("        {:?} sounds like {better:?}", text.trim());
+                text = better;
             }
             // What is left of a sentence with more than one command.
             let ours = words_for_us(&text, session.control.load(Ordering::SeqCst))
@@ -1123,8 +1173,10 @@ pub fn listen(
                         learning = Some(command);
                     }
                     Some(Meaning::Task) => {
-                        if has_name {
-                            // Wake word already authorized running this as a task.
+                        // In command mode every sentence is a command, so no
+                        // question comes. A risky step still asks.
+                        if has_name || control {
+                            // Wake word or command mode already allows the task.
                         } else {
                             record(
                                 &heard,
@@ -1370,6 +1422,130 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command that the rules make of a sentence, with no model.
+    fn decided(said: &str) -> Option<String> {
+        let words = crate::phrases::after_wake(said).unwrap_or_else(|| said.to_string());
+        let better = repair(&words).unwrap_or(words);
+        match route_in(&better, true, true) {
+            Action::Command(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// The thread that listens asks this for each piece of sound (30 ms).
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn the_watcher_of_the_output_never_holds_the_ear() {
+        let began = Instant::now();
+        let _ = bluemoon_voice::mic::output_name();
+        println!("the name of the device: {} ms", began.elapsed().as_millis());
+        let mut watch = OutputWatch::start();
+        let mut longest = Duration::ZERO;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(12) {
+            let asked = Instant::now();
+            watch.playing();
+            longest = longest.max(asked.elapsed());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        println!("the longest wait: {} ms", longest.as_millis());
+        assert!(longest < Duration::from_millis(250));
+    }
+
+    /// What the rules decide for each line of a file, for a look by a person:
+    /// `BM_SAID=file cargo test -- --ignored --nocapture decision_table`.
+    #[test]
+    #[ignore]
+    fn decision_table() {
+        let Ok(file) = std::env::var("BM_SAID") else {
+            return;
+        };
+        for said in std::fs::read_to_string(file).unwrap().lines() {
+            let task = decided(said);
+            let how = match &task {
+                None => "MODEL".to_string(),
+                Some(t) => match crate::local::parse(t) {
+                    Some(l) => format!("{l:?}"),
+                    None if !is_direct_rule(t) => "MODEL/AGENT".into(),
+                    None => {
+                        let ctx = bluemoon_core::instant::InstantCtx {
+                            frame: Some((1920, 1080)),
+                            pointer: Some((500.0, 500.0)),
+                            platform: "windows",
+                        };
+                        let mut state = bluemoon_core::instant::InstantState::default();
+                        let k = key(t);
+                        let lines = bluemoon_core::instant::match_instant(&k, &ctx, &mut state, 0);
+                        format!(
+                            "RULE {:?} close={:?} keys={:?} ui={:?}",
+                            lines,
+                            close_target(&k),
+                            crate::edit::keys(t),
+                            crate::voice_ui::parse(t)
+                        )
+                    }
+                },
+            };
+            println!("{said}\t{}\t{how}", task.unwrap_or_default());
+        }
+    }
+
+    #[test]
+    fn the_real_words_of_people_about_their_pc_never_open_a_website() {
+        use crate::local::{parse, Local};
+        if !crate::local::drives().contains(&'D') {
+            return;
+        }
+        for said in [
+            "Hey Blue Moon go to D Drive",
+            "Blue Moon, locate D drive",
+            "Blue Moon, open the D drive",
+            "Hey Blue Moon, can you go to my D drive please",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            assert_eq!(
+                parse(&task),
+                Some(Local::Place("D:\\".into())),
+                "{said}: {task}"
+            );
+            assert!(is_direct_rule(&task), "{said} needs no model");
+        }
+        for said in [
+            "Blue Moon, locate D drive and navigate the file holiday and play it",
+            "Blue Moon, go to D drive, find Inception and play it",
+            "Blue Moon, play the movie Inception from D drive",
+            "Blue Moon, open the folder called taxes on the D drive",
+            "Blue Moon, find the file passport",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            let is_file = matches!(parse(&task), Some(Local::File { is_sure: true, .. }));
+            assert!(is_file, "{said}: {task}");
+            assert!(is_direct_rule(&task), "{said} needs no model");
+            assert!(
+                !crate::stream::may_run_early(&task),
+                "{said} is not complete"
+            );
+            let parts = crate::stream::split(&task);
+            assert!(parts.done.is_empty(), "{said}: {:?}", parts.done);
+        }
+    }
+
+    #[test]
+    fn click_where_the_cursor_is_means_a_click() {
+        for said in [
+            "Hey Blue Moon, uh where my cursor is just click on that.",
+            "Where my cursor is, just click on that.",
+            "Blue Moon, click where my mouse is",
+            "Blue Moon, click at the pointer",
+        ] {
+            let task = decided(said).unwrap_or_default();
+            assert!(crate::phrases::is_click_here(&key(&task)), "{said}: {task}");
+        }
+        for other in ["click the mouse settings button", "where is my cursor"] {
+            assert!(!crate::phrases::is_click_here(other), "{other}");
+        }
+    }
 
     #[test]
     fn the_ear_gets_short_sentences_and_nothing_after_stop_listening() {

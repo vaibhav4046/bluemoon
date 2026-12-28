@@ -44,6 +44,16 @@ pub fn while_asking<T>(ask: impl FnOnce() -> T) -> T {
     ask()
 }
 
+/// The question after the person used the mouse during a task.
+const GO_ON: &str = "You used the mouse, so I paused. Go on? Say yes or no.";
+/// Silence for this long means no.
+const GO_ON_TIME: Duration = Duration::from_secs(30);
+
+/// Does the task go on after the person used the mouse or the keys?
+pub fn wants_to_go_on(island: &bluemoon_overlay::Overlay) -> bool {
+    while_asking(|| island.ask(GO_ON, GO_ON_TIME)) == Some(true)
+}
+
 /// The mouse and the keys are the person's until this is dropped, and for a
 /// moment after it. Only Esc two times, or a stop, ends the task.
 pub fn the_persons_turn() -> PersonsTurn {

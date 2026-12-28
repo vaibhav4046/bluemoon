@@ -199,7 +199,7 @@ fn what_was_pressed_before_the_check_is_not_pressed_again() {
     assert_eq!(page.pressed, ["Submit"]);
     assert!(prompts
         .iter()
-        .any(|p| p.contains("pressed before the robot check")));
+        .any(|p| p.contains("pressed before the person took part")));
     assert!(!matches!(outcome, Outcome::NeedsEyes(_)), "{outcome:?}");
 }
 

@@ -15,6 +15,8 @@ pub struct Known {
     seen: HashMap<PathBuf, Vec<u8>>,
     /// Read by the answer that runs now. Its later lines are a guess.
     new: Vec<(PathBuf, Vec<u8>)>,
+    /// The files of the last search, in the order of their numbers.
+    pub(crate) found: Vec<PathBuf>,
 }
 
 impl Known {

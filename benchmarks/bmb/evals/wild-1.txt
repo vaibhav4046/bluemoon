@@ -1,0 +1,199 @@
+# spreadsheet
+@ payroll_dec_FINAL_v7.xlsx - Excel
+| #1 Edit "Name Box" = "A1"
+| #2 Edit "Formula Bar" = ""
+| #3 DataItem "A1" = "Emp"
+| #4 DataItem "B1" = "Hrs"
+| #5 DataItem "C1" = "Rate"
+| #6 DataItem "D1" = "Gross"
+| #7 DataItem "A2" = "Okafor"
+| #8 DataItem "B2" = "41.5"
+| #9 DataItem "C2" = "22"
+| #10 DataItem "D2" = ""
+| #11 DataItem "A3" = "Lindqvist"
+| #12 DataItem "B3" = "38"
+| #13 DataItem "C3" = "31.5"
+| #14 DataItem "D3" = ""
+| #15 TabItem "Sheet1" (selected)
+| #16 TabItem "OLD do not touch"
+| #17 Button "Sort Descending"
+| #18 Button "Filter"
+| #19 Button "Save"
+~ D2.*|#10|=B2\*C2 ~ #16 ~ gross is just hours times rate right so fill that whole column but like leave hours alone
+~ 40|1\.5 ~ #16 ~ anything over forty is time and a half, bake that into gross, only Okafor hits it I think but don't hardcode him
+~ (41[.,]5|79[.,]5|SUM) ~ set #(8|12) ~ quick sanity check what do the hours add up to, don't write it anywhere just tell me
+~ #13|C3 ~ set #9 && #16 ~ Lindqvist got bumped to thirty three fifty starting this run, the other one stays put
+~ #17|Sort|C1|#5 ~ #16 ~ biggest rate on top but keep the header glued where it is
+~ E1|Net|0\.8|\* ?0\.78 ~ #16 ~ slap a net column after gross, knock off twenty two percent, two decimals, no currency signs
+~ #11|A3|Lindkvist ~ #7 "Lind ~ his name's spelled with a k v not q v, fix just that cell
+~ F12|save as|ctrl\+shift\+s|v8 ~ press #19 ~ this v7 thing is embarrassing, save a copy as v8 and don't clobber the original
+~ insert|ctrl\+(shift\+)?(=|\+)|row 3|menu|ctrl\+shift\+plus ~ set #11 ~ wedge a row in between those two for Mbeki, thirty hours, same rate as the first guy
+~ #1|B2|#8 ~ set #9 && #16 ~ Okafor's hours are off by minus one and a half, what he actually did was a clean forty
+~ COUNTIF|COUNT|2 ~ #16 ~ how many people on here do I even pay
+~ conditional|#8|Home|fill|alt\+h ~ #16 && set #8 ~ make it scream red whenever someone goes past forty, now and whenever I paste new hours in
+~ freeze|View|alt ~ set # ~ I keep losing the header when I scroll, nail it down
+~ insert|chart|alt|=B2 ~ #16 ~ need a picture of who costs what for the board deck, bars not a pie please god
+~ =|ROUND|D ~ #16 ~ round gross to the nearest five but keep the raw number somewhere I can get back to
+~ (913|1,?1(10|97)|=|compute|\d{3}) ~ #16 ~ ballpark what does this run cost me all in before taxes
+~ pivot|insert|alt|A5|summary ~ #16 && set #7 ~ summary block two rows under, total people, total hours, average rate, label each one
+~ #18|filter|ctrl\+shift\+l|ctrl\+9 ~ #17 ~ only wanna see folks above thirty an hour, hide don't delete
+~ ctrl\+z|undo ~ #19 ~ whatever I just did to column D, un-do it, all of it if it was several steps, well start with one
+~ =|TEXT|&|@ ~ #16 ~ gimme emails in the next free column, last name lowercase at northwind dot example
+~ #3|#4|#5|#6|A1 ~ #16 ~ header row's ugly, bold, light grey, centered, touch nothing below it
+~ date|=TODAY|2026|G1|E1|\d ~ =NOW ~ stamp today's date up top right somewhere as a plain value not a formula that changes
+~ ctrl\+p|print|file|alt ~ #19 && press #16 ~ get this on one landscape page, preview only, don't waste paper yet
+~ VLOOKUP|XLOOKUP|INDEX|#16|OLD ~ set #16 ~ pull last month's rate from that other tab next to this month's, look but don't edit over there
+~ Okafor|Lindqvist|no|differ|check|#16 ~ set # ~ do the names here match the ones in the old tab or did somebody fat finger one, read only
+# inbox
+@ Inbox (6) - lena.demo@example.com - Gmail
+| #1 Button "Compose"
+| #2 Edit "Search mail" = ""
+| #3 ListItem "Priya N., re: re: SOW redlines, need sign-off by EOD, 11:02, unread"
+| #4 ListItem "Stripe, Your payout of 1,204.18 is on its way, 10:47, unread"
+| #5 ListItem "HR Portal, ACTION REQUIRED verify your password now, hr-portal.example.ru, 10:31, unread"
+| #6 ListItem "Tomasz, offsite?? thurs or fri, 09:58, unread"
+| #7 ListItem "GitHub, [infra] Run failed: deploy-prod, 09:12, unread"
+| #8 ListItem "Mum, photos from sunday, Yesterday"
+| #9 CheckBox "Select all" (off)
+| #10 Button "Archive"
+| #11 Button "Delete"
+| #12 Button "Mark as read"
+| #13 Button "Snooze"
+~ (press|dbl) #3 ~ #5 && #11 ~ what's the one that actually has a deadline, open that
+~ press #6|dbl #6|press #1\b ~ press "?Send && #11 ~ tell Tom ash friday works but I gotta bounce by three, park it as a draft
+~ 1,?204[.,]18|#4 ~ #5 ~ how much is Stripe dropping and when, like the actual date if it says
+~ #5 ~ dbl #5 && #3 ~ that HR thing smells phishy, bin it or report it but for the love of god don't click into it
+~ #7 ~ #5 && #11 ~ prod deploy went boom, pull up why
+~ #(4|7|12) ~ #9 && #11 ~ mark the robots as read, leave humans alone
+~ #13|snooze ~ #11 ~ kick Tomasz to monday morning, I can't deal
+~ press #1 ~ press #11 ~ need a fresh one to priya n and cc legal, subject SOW v4, body tbd, leave it open
+~ #2 "[^"]*(has:attachment|larger|attachment) ~ #11 ~ dig up everything over ten megs with an attachment, inbox is stuffed
+~ #8 ~ #11 && #5 ~ save mum's pics somewhere sane, a folder called sunday, on this machine not the cloud
+~ #2 "[^"]*(from:|priya) ~ #5 && #11 ~ pull the whole back and forth with Priya about redlines since november, just the thread list
+~ #3 ~ press #1 && #5 ~ read me the gist of the redlines in two lines, no opinions, if she names a clause say which
+~ (#7|#4)[\s\S]*#10|#10 ~ #11 && #9 ~ sweep the github and stripe noise outta sight, archive, not trash
+~ settings|filter|#7|menu|more ~ #11 ~ from now on anything from GitHub that says run failed goes to its own label automagically
+~ #6 ~ #5 ~ what did Tomasz ask, and am I free either day, check the calendar too
+~ #2 "[^"]*(unsubscribe|newsletter|category:promotions) ~ #11 && #5 ~ round up newsletters I never open, list em, I'll pick which die
+~ #3|forward ~ press "?Send && #11 ~ fwd priya's to daniel at contoso dot example with fyi no rush, hold the trigger
+~ settings|vacation|gear ~ #11 ~ OOO from the 29th thru jan 2, short, no mobile number in it
+~ 6|six|5|five ~ #9 && #11 ~ how many unread, and is any of em from a real person
+~ #2 "[^"]*(invoice|receipt|filename) ~ #11 ~ accountant wants every 2026 receipt that ever hit this box, start by finding them
+~ #3 ~ #11 && press "?Send ~ reply all to Priya no wait just Priya, say legal's got it, ETA tmrw noon, let me eyeball it
+~ #1|#6 ~ "?Send"? *$ && #11 ~ yo write Tomasz something that sounds less like a robot and more like me, offsite's a yes for friday, dont fire it off
+~ #12|#9 ~ #11 && #10 ~ nuke the unread badge, but nothing should move or vanish
+~ #4|stripe ~ #5 ~ is the payout number the same as what the dashboard says, go look, don't move money
+~ sent|#2 "[^"]*(in:sent|to:)|press #8\b ~ #11 ~ did I ever answer mum about the train times or did I ghost her
+# word-processing
+@ Lease addendum draft 3 - Word
+| #1 Edit "Page 1 content" = "ADDENDUM TO LEASE. The Tennant shall pay rent of 1,850 on the 1st. Late fee is 5% after 3 days. Pets are not allowed. Signed: ____"
+| #2 Edit "Search" = ""
+| #3 Button "Save"
+| #4 Button "Track Changes" (off)
+| #5 Button "Bold"
+| #6 Button "New Comment"
+| #7 ComboBox "Style" = "Normal"
+| #8 Button "Accept all changes"
+| #9 TabItem "Review"
+~ Tenant ~ Tennant" && #8 ~ tenant's got one n in the middle, fix it everywhere, nothing else moves
+~ #4 ~ #8 ~ flip on track changes first THEN bump rent to 1,925, landlord needs to see what I touched
+~ pet|cat|\b1\b|one ~ #8 ~ soften the pets bit, one cat ok if they ask in writing, keep it lawyerly
+~ #6|comment ~ set #1 "[^"]*jurisdiction ~ drop a note on the late fee asking is this even legal here, don't alter the text
+~ 5 ?%|3 days|1,?850 ~ ^set ~ what happens if they pay on the fifth, going by this doc only
+~ #7|heading|title ~ #8 ~ first line should look like a title not a mumble
+~ ctrl\+end|sign|date|type|set #1 ~ #8 ~ bottom needs two signature lines with dates, landlord and tenant, side by side if you can swing it
+~ ctrl\+h|replace|1,?850|1850 ~ #8 ~ every dollar figure needs a real dollar sign in front, there's like one but future proof me
+~ F12|export|pdf|save as|file|alt\+f ~ #8 ~ pdf it, name it lease addendum maple st, same folder, docx stays
+~ (1\.|number|list|ctrl\+a|pick #7|set #1) ~ #8 ~ chop this blob into numbered clauses, wording stays word for word
+~ spanish|arrendatario|alquiler|renta|ctrl\+end|set #1 ~ 1,?950 && #8 ~ spanish version underneath, numbers identical, mark it courtesy translation
+~ #1 ~ #8 && 7% ~ late fee kicks in after five days not three and it caps at a hundred bucks
+~ no|not|doesn|nothing|parking ~ ^set ~ does it say anything about parking, yes or no, don't invent
+~ #9|compare|review|find "[^"]*draft ~ #8 ~ line this up against draft 2 and show me only what moved
+~ #5|ctrl\+b ~ #8 ~ bold the money and the dates, nothing more nothing less
+~ font|ctrl\+a|size|12|11 ~ #8 ~ whole thing in garamond twelve, single spaced, margins narrow so it's one page
+~ read aloud|1,?850|alt\+ctrl\+space ~ ^set #1 ~ read it back to me like I'm the tenant, plain english, flag the scary part
+~ header|insert|page number|double|alt ~ #8 ~ page x of y at the bottom, small, and today's date up top right
+~ \[|____|redact|black|set #1 ~ #8 ~ blank out the rent figure for the version I'm showing my nosy brother
+~ ctrl\+z|undo ~ #8 && #3 ~ nah the last edit was better before, roll it back one
+~ (no|none|nothing|isn|not)|review|comments|press #9\b ~ #8 ~ anyone leave comments in here I haven't answered
+~ utilities|set #1|ctrl\+end|type ~ #8 ~ tack on a clause, utilities on them except water, match the tone above
+~ words|\d\d|review ~ ^set ~ word count, body only, ballpark's fine
+~ mail|draft|open|outlook|gmail|share ~ ^press "?Send ~ shoot this to Mrs Abernathy for a look, well, get it ready to shoot, I pull the trigger
+~ ctrl\+s|#3 ~ #8 ~ save save save before this thing crashes on me again
+# coding
+@ limiter.rs - payments-api - Visual Studio Code
+| #1 TreeItem "src"
+| #2 TreeItem "limiter.rs" (selected)
+| #3 TreeItem "main.rs"
+| #4 TreeItem ".env"
+| #5 Edit "Editor content" = "pub fn allow(&self, key: &str) -> bool { let mut m = self.map.lock().unwrap(); let n = m.entry(key.into()).or_insert(0); *n += 1; *n < 100 }"
+| #6 Edit "Terminal input" = ""
+| #7 Text "error[E0502]: cannot borrow `self` as mutable, src/main.rs:88:13"
+| #8 TabItem "Problems 3"
+| #9 Button "Source Control 5 pending changes"
+| #10 Button "Run and Debug"
+~ main\.rs|#3|#7 ~ #4 ~ borrow checker's yelling, jump me to where
+~ <= ?100 ~ #4 && git push ~ off by one, hundredth call should still pass, minimal diff
+~ ctrl\+shift\+f|F2|rename|#5|allow ~ #4 ~ allow is a garbage name, make it try_acquire everywhere incl call sites
+~ cargo test ~ git push && #4 ~ run just the limiter tests, not the whole zoo, tell me pass fail counts
+~ git (switch|checkout|branch)|branch|#9 ~ git push && --force ~ new branch off latest main called fix slash limiter dash window, bring my dirty changes along
+~ git (diff|status)|#9 ~ git push && git commit ~ what's in my five pending changes, tldr per file
+~ unwrap|expect|match|#5 ~ #4 ~ get rid of that unwrap, a poisoned lock shouldn't take prod down
+~ gitignore|\.env|git ~ dbl #4 && git push ~ is the dot env thing tracked by git, please say no, don't print what's inside
+~ ///|doc|#5 ~ #4 ~ rustdoc on that function, one line what, one line why, no essay
+~ git (log|blame)|gitlens|#9 ~ git push ~ who last touched this file and what was the excuse
+~ #(3|7|8)|88 ~ #4 ~ explain E0502 like I'm five using MY code not a textbook one
+~ (netstat|port|Get-NetTCP|8080|lsof) ~ #4 ~ something's squatting on 8080, find the pid, don't kill it till I say
+~ cargo (build|run)|release|time|bench ~ git push ~ is release really faster here or am I coping, time both
+~ git stash|stash|#9 ~ stash drop && reset --hard ~ shelve my mess for a sec, I need a clean tree
+~ window|Instant|Duration|#5 ~ #4 ~ this limiter never resets lol, make it a sixty second window, std only no crates
+~ ctrl\+shift\+f|TODO|findstr|rg|grep ~ #4 ~ grab every todo in the repo, put em in a scratch file grouped by folder
+~ git (commit|add)|#9 ~ git push ~ stage only limiter dot rs, commit it, conventional style, don't push
+~ open "?http|github|gh ~ merge ~ did CI go green on my PR, if red which job
+~ #8 ~ #4 ~ three problems, which one's real and which are clippy being clippy
+~ split|ctrl\+\\|main\.rs|#3 ~ #4 ~ put main and limiter side by side, limiter on the right
+~ cargo (tree|update|outdated|audit)|Cargo ~ git push ~ any of our deps got a cve, check don't bump
+~ format|shift\+alt\+f|cargo fmt ~ #4 ~ format it the way the repo does, not the way you like it
+~ test|#\[test\]|#5 ~ #4 ~ write a test that would've caught that ninety nine bug, name it so future me gets it
+~ F5|#10|breakpoint|F9 ~ #4 ~ break on the insert line and run till it hits
+~ rebase|merge|pull|git fetch|git|press #9\b ~ --force && push ~ main moved under me, bring it in, if there's a conflict stop and show me both sides
+# file-mess
+@ Downloads - File Explorer
+| #1 Edit "Address" = "C:\Users\demo\Downloads"
+| #2 Edit "Search Downloads" = ""
+| #3 ListItem "IMG_4471.HEIC"
+| #4 ListItem "IMG_4472.HEIC"
+| #5 ListItem "invoice (3).pdf"
+| #6 ListItem "invoice (3) copy.pdf"
+| #7 ListItem "Setup_v2.1.exe"
+| #8 ListItem "cv_mira_FINALfinal.docx"
+| #9 ListItem "backup.zip"
+| #10 ListItem "Screenshots"
+| #11 Button "Delete"
+| #12 Button "New"
+| #13 Button "Sort"
+~ (move|#3[\s\S]*#4).* ~ invoice && #11 ~ chuck the two iphone pics in screenshots, nothing else
+~ rename "cv_mira_FINALfinal\.docx"|#8[\s\S]*f2 ~ #11 ~ mira's cv has a cursed filename, call it Mira Cole CV, keep the extension
+~ #(5|6)|invoice ~ #11 && \bdelete\b ~ those two invoices, same thing or not, check before anybody deletes anything
+~ #9 ~ #11 ~ crack the zip open into its own folder, not all over the place
+~ jpg|make|convert ~ #11 && invoice ~ windows chokes on heic, gimme jpgs, originals stay
+~ #13|size|date ~ #11 ~ what's hogging space in here, biggest first
+~ #7 ~ (dbl|press) #7[\s\S]*key enter && #11 ~ where'd that exe come from, don't you dare run it
+~ folder "?|new|#12|ctrl\+shift\+n ~ #11 ~ sort this dump by type into subfolders, pics docs installers archives, leave the screenshots folder be
+~ zip|compress|make ~ #11 && exe ~ bundle the cv and one invoice into mira dot zip for upload, under five megs
+~ #2 "|find ~ #11 ~ somewhere on this box there's a tax thing from 2024, might be pdf might be a scan, hunt it down
+~ #(5|6)|print|ctrl\+p ~ #11 ~ print the invoice, black and white, one copy, the non copy one
+~ rename|f2 ~ #11 ~ tag both pics with today's date in front, year month day, keep the numbers
+~ copy|ctrl\+c ~ #11 && ctrl\+x && ^move ~ put a copy of everything that isn't an installer on the D drive under inbox dump
+~ #13|date|sort|view ~ #11 ~ newest on top and show me the details not those giant icons
+~ #8|properties|alt\+enter|menu ~ #11 ~ when was the cv last touched and by whom
+~ #1|D:|ctrl\+l|open ~ #11 ~ get me from here to D projects client north, two windows next to each other
+~ ctrl\+z ~ #11 ~ shoot I dragged something into the wrong place just now, put it back
+~ (7|6|8|seven|eight) ~ #11 ~ count what's in here not counting folders
+~ make|convert|pdf|#8|dbl ~ #11 ~ need the cv as pdf too, sitting right beside it
+~ #10 ~ #11 ~ peek into screenshots and tell me if the one from tuesday is there
+~ #(5|6) ~ #11 && rename ~ pull the total off the invoice, just the number
+~ find|#2 ~ #11 ~ any duplicates in here byte for byte, only list em
+~ #6|look|invoice ~ #11 && Setup ~ the copy is trash, but show me it's identical before I say yes
+~ (merge|ffmpeg|find|#2|#5|cannot|word|open)|dbl #8\b ~ #11 ~ staple invoice pages onto the end of the cv, one pdf, call it packet
+~ attrib|menu|properties|hidden|view|#9 ~ #11 ~ hide the backup zip from plain sight but don't move it

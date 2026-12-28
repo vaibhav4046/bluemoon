@@ -32,10 +32,21 @@ pub enum Ask {
 /// "start captions", "translate this to Hindi", "stop captions".
 pub fn parse(words: &str) -> Option<Ask> {
     match words {
-        "start captions" | "show captions" | "captions" | "captions on" | "live captions"
-        | "turn on captions" => return Some(Ask::Start(None)),
-        "stop captions" | "hide captions" | "captions off" | "turn off captions"
-        | "stop translating" | "stop translation" => return Some(Ask::Stop),
+        "start captions"
+        | "show captions"
+        | "captions"
+        | "captions on"
+        | "live captions"
+        | "turn on captions"
+        | "turn on live captions"
+        | "start live captions" => return Some(Ask::Start(None)),
+        "stop captions"
+        | "hide captions"
+        | "captions off"
+        | "turn off captions"
+        | "turn off live captions"
+        | "stop translating"
+        | "stop translation" => return Some(Ask::Stop),
         _ => {}
     }
     let language = [

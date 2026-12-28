@@ -68,6 +68,8 @@ pub struct Session {
     wrote: Option<(Instant, isize)>,
     /// The window of the text that "scratch that" erases.
     typed_in: Option<isize>,
+    /// The drive or folder that the person went to, for the next sentence.
+    place: Option<(String, Instant)>,
     /// The last calculation, for "type the answer".
     pub answer: Option<String>,
     #[cfg(windows)]
@@ -109,6 +111,27 @@ fn talks_back(words: &str) -> bool {
     }
 }
 
+/// "7:05 AM".
+fn clock_words(hour: u32, minute: u32) -> String {
+    let half = if hour < 12 { "AM" } else { "PM" };
+    let hour = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{hour}:{minute:02} {half}")
+}
+
+/// The time from now to the next hour and minute.
+fn until(hour: u32, minute: u32, now: (u32, u32, u32)) -> Duration {
+    const DAY: u32 = 86_400;
+    let at = hour * 3600 + minute * 60;
+    let now = now.0 * 3600 + now.1 * 60 + now.2;
+    let left = (at + DAY - now) % DAY;
+    Duration::from_secs(u64::from(if left == 0 { DAY } else { left }))
+}
+
+/// "Go to D drive" counts for the next orders for this long.
+const PLACE_LASTS: Duration = Duration::from_secs(90);
 /// How long a new window gets to show its name.
 const OPEN_WAIT: Duration = Duration::from_secs(8);
 /// A page with no text field that says so gets this time, then the words.
@@ -303,6 +326,20 @@ impl Session {
                 });
             }));
         }
+        if crate::update::is_install_asked(&words) {
+            let text = match crate::update::check() {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+            if !text.contains("is out") {
+                self.say(&text);
+                return Some(Ok(()));
+            }
+            let question = "Update Blue Moon now? It starts again after that. Say yes or no.";
+            return Some(self.after_yes(question, || {
+                crate::update::install().map(|()| "Updating. I will be back soon".into())
+            }));
+        }
         if crate::update::is_asked(&words) {
             return Some(crate::update::check().map(|text| {
                 self.say(&text);
@@ -348,6 +385,369 @@ impl Session {
         Some(done)
     }
 
+    /// Do one everyday order.
+    #[cfg(windows)]
+    fn everyday(
+        &mut self,
+        job: crate::everyday::Job,
+        desktop: &dyn DesktopControl,
+    ) -> Result<(), String> {
+        use crate::everyday::Job;
+        use crate::system::{self, Radio};
+        use bluemoon_core::hardware;
+        let on = |is_on| if is_on { "on" } else { "off" };
+        let said = match job {
+            Job::Keys(chords) => {
+                for chord in &chords {
+                    send(&press(chord))?;
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                return Ok(());
+            }
+            Job::Open(page) => return crate::executor::show(page),
+            Job::Volume(n) => {
+                if !bluemoon_voice::mic_volume::set_speaker(n as f32 / 100.0) {
+                    return Err("Windows did not change the volume.".into());
+                }
+                format!("Volume {n} percent")
+            }
+            Job::Louder(steps) => {
+                let chord = if steps > 0 { "volumeup" } else { "volumedown" };
+                for _ in 0..steps.unsigned_abs() {
+                    send(&press(chord))?;
+                }
+                return Ok(());
+            }
+            Job::Brightness(n) => {
+                format!("Brightness {} percent", system::brightness(Some(n), 0)?)
+            }
+            Job::Brighter(by) => format!("Brightness {} percent", system::brightness(None, by)?),
+            Job::Bluetooth(is_on) => {
+                system::radio(Radio::Bluetooth, is_on)?;
+                format!("Bluetooth is {}", on(is_on))
+            }
+            Job::Wifi(is_on) => {
+                system::radio(Radio::Wifi, is_on)?;
+                format!("Wi-Fi is {}", on(is_on))
+            }
+            Job::DarkMode(is_on) => {
+                system::dark_mode(is_on)?;
+                format!("Dark mode is {}", on(is_on))
+            }
+            Job::FullScreen => {
+                let front = bluemoon_core::winlist::foreground();
+                let title = front.as_ref().map_or("", |w| &w.title).to_lowercase();
+                let is_browser = front
+                    .as_ref()
+                    .is_some_and(|w| crate::executor::is_browser(&w.exe));
+                // In a video of YouTube the letter F fills the screen with the video.
+                let chord = match is_browser {
+                    true if title.contains("youtube") => "f",
+                    true => "f11",
+                    false => return do_lines(desktop, &["window maximize".to_string()]),
+                };
+                return send(&press(chord));
+            }
+            Job::Seek(seconds) => {
+                let title = bluemoon_core::winlist::foreground()
+                    .map(|w| w.title.to_lowercase())
+                    .unwrap_or_default();
+                // YouTube: J and L are ten seconds. Other players: an arrow is
+                // five or ten.
+                let is_youtube = title.contains("youtube");
+                let step = if is_youtube { 10 } else { 5 };
+                let chord = match (is_youtube, seconds > 0) {
+                    (true, true) => "l",
+                    (true, false) => "j",
+                    (false, true) => "right",
+                    (false, false) => "left",
+                };
+                for _ in 0..(seconds.unsigned_abs().div_ceil(step)).clamp(1, 60) {
+                    send(&press(chord))?;
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                return Ok(());
+            }
+            Job::FindText(words) => {
+                // In a terminal the words and Enter would be a command, and in a
+                // mail program Ctrl+F is "forward".
+                const DOCUMENTS: &[&str] = &[
+                    "notepad.exe",
+                    "winword.exe",
+                    "excel.exe",
+                    "acrobat.exe",
+                    "acrord32.exe",
+                    "code.exe",
+                    "notepad++.exe",
+                    "soffice.bin",
+                ];
+                let can_find = bluemoon_core::winlist::foreground().is_some_and(|w| {
+                    crate::executor::is_browser(&w.exe) || DOCUMENTS.contains(&w.exe.as_str())
+                });
+                if !can_find {
+                    return Err("I can look for words only in a browser or a document.".into());
+                }
+                send(&press("control+f"))?;
+                std::thread::sleep(Duration::from_millis(250));
+                send(&Command::Type { text: words })?;
+                return send(&press("enter"));
+            }
+            Job::Lock => return system::lock(),
+            Job::Sleep => {
+                return self.after_yes("Put the PC to sleep? Say yes or no.", || {
+                    system::sleep().map(|()| "Sleeping".into())
+                });
+            }
+            Job::ShutDown => {
+                return self.after_yes("Shut down the PC? Say yes or no.", || {
+                    system::power_off(false).map(|()| "Shutting down".into())
+                });
+            }
+            Job::Restart => {
+                return self.after_yes("Restart the PC? Say yes or no.", || {
+                    system::power_off(true).map(|()| "Restarting".into())
+                });
+            }
+            Job::EmptyBin => {
+                let question = "Delete all in the Recycle Bin? It cannot come back. Say yes or no.";
+                return self.after_yes(question, || {
+                    system::empty_bin().map(|()| "The Recycle Bin is empty".into())
+                });
+            }
+            Job::CloseAllTabs => {
+                let window = front_window();
+                return self.after_yes(
+                    "Close all tabs of this window? Say yes or no.",
+                    move || {
+                        // The person can have another window in front now.
+                        if window.is_none() || window != front_window() {
+                            return Err("Another window came to the front, so I stopped.".into());
+                        }
+                        send(&press("control+shift+w")).map(|()| "All tabs are closed".into())
+                    },
+                );
+            }
+            Job::Time => {
+                let (hour, minute, _) = hardware::local_time();
+                format!("It is {}", clock_words(hour, minute))
+            }
+            Job::Date => {
+                const DAYS: [&str; 7] = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                const MONTHS: [&str; 12] = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                let day = hardware::local_day();
+                let month = MONTHS.get((day / 100 % 100) as usize - 1).unwrap_or(&"");
+                let name = DAYS.get(hardware::local_weekday()).unwrap_or(&"");
+                format!("{name}, {} {month} {}", day % 100, day / 10_000)
+            }
+            Job::Battery => {
+                let now = hardware::HardwareProfile::detect();
+                match (now.battery_percent, now.on_battery) {
+                    (Some(p), true) => format!("Battery {p} percent"),
+                    (Some(p), false) => format!("Battery {p} percent, and it charges"),
+                    (None, _) => "This PC has no battery".into(),
+                }
+            }
+            Job::Space(letter) => {
+                let letters = letter.map_or_else(|| crate::local::drives().to_vec(), |l| vec![l]);
+                let gb = |bytes: u64| bytes / 1_000_000_000;
+                let rows: Vec<String> = letters
+                    .iter()
+                    .filter_map(|l| {
+                        let (free, all) = system::space(*l)?;
+                        Some(format!("Drive {l}: {} GB free of {}", gb(free), gb(all)))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return Err("I cannot read this drive.".into());
+                }
+                rows.join(". ")
+            }
+            Job::Timer(time, note) => {
+                self.remind(time, note);
+                let all = time.as_secs();
+                match (all / 60, all % 60) {
+                    (0, s) => format!("Timer: {s} seconds"),
+                    (m, 0) => format!("Timer: {m} minutes"),
+                    (m, s) => format!("Timer: {m} minutes {s} seconds"),
+                }
+            }
+            Job::Alarm(hour, minute, note) => {
+                self.remind(until(hour, minute, hardware::local_time()), note);
+                format!(
+                    "Alarm at {}. Keep Blue Moon open",
+                    clock_words(hour, minute)
+                )
+            }
+        };
+        self.say(&said);
+        Ok(())
+    }
+
+    /// Ring and show the words after a time. It lives as long as this program.
+    #[cfg(windows)]
+    fn remind(&self, time: Duration, note: String) {
+        let overlay = self.overlay.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            let text = if note.is_empty() {
+                "Time is up".to_string()
+            } else {
+                format!("Reminder: {note}")
+            };
+            // The island gets small again, so it shows the words some times.
+            for _ in 0..3 {
+                if let Some(ov) = &overlay {
+                    ov.set_pill(CompanionState::Done, text.as_str());
+                }
+                crate::system::ring();
+                std::thread::sleep(Duration::from_secs(8));
+            }
+        });
+    }
+
+    /// Open a place, or find, open or play a file of this PC. `None` when it is
+    /// not here and can be elsewhere, such as a song on a website.
+    fn local(&mut self, wish: crate::local::Local) -> Option<Result<(), String>> {
+        use crate::files::find::{self, Wanted};
+        use crate::local::{folder_of, Local, Verb};
+        let (verb, what, place, is_folder, is_sure) = match wish {
+            Local::Place(place) => {
+                self.place = Some((place.clone(), Instant::now()));
+                return Some(crate::executor::show(&place).map(|()| {
+                    self.say(&format!("{} is open", crate::local::name_of(&place)));
+                }));
+            }
+            Local::File {
+                verb,
+                what,
+                place,
+                is_folder,
+                is_sure,
+            } => (verb, what, place, is_folder, is_sure),
+        };
+        // "Go to D drive" and then "play Inception": the same place.
+        let recent = self
+            .place
+            .take()
+            .filter(|(_, at)| at.elapsed() < PLACE_LASTS)
+            .map(|(place, _)| place);
+        let is_sure = is_sure || recent.is_some();
+        let place = place.or(recent);
+        let mut wanted = Wanted::new(&what);
+        if verb == Verb::Play {
+            wanted = wanted.playable();
+        }
+        if is_folder {
+            wanted = wanted.folder();
+        }
+        if is_sure {
+            self.say(&format!("Looking for {what}"));
+        }
+        let inside = place.as_deref().and_then(folder_of);
+        let (found, is_cut) = match (&inside, is_sure) {
+            (Some(folder), _) => {
+                find::look(&wanted, std::slice::from_ref(folder), find::DRIVE_TIME)
+            }
+            (None, true) => find::look(&wanted, &find::everywhere(), find::DRIVE_TIME),
+            // A song: only a short look, because it is often on a website.
+            (None, false) => find::look(&wanted, &find::places(), Duration::from_millis(600)),
+        };
+        let Some(best) = found.first() else {
+            let where_ = place.map_or("this PC".to_string(), |p| crate::local::name_of(&p));
+            // Never say that a file is not there when a part was not read.
+            let said = if is_cut {
+                format!("I did not find \"{what}\" in time. {where_} is very busy. Say its folder.")
+            } else {
+                format!("I found no \"{what}\" on {where_}.")
+            };
+            return is_sure.then_some(Err(said));
+        };
+        self.place = inside.and(place).map(|p| (p, Instant::now()));
+        let name = best
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let others = found.iter().filter(|f| f.score == best.score).count() - 1;
+        let more = match others {
+            0 => String::new(),
+            n => format!(". {n} more fit"),
+        };
+        let done = match verb {
+            Verb::Find if !is_folder => {
+                find::reveal(&best.path).map(|()| format!("Here is {name}{more}"))
+            }
+            _ => {
+                let verb = if verb == Verb::Play {
+                    "Playing"
+                } else {
+                    "Opened"
+                };
+                let said = format!("{verb} {name}{more}");
+                let mut path = best.path.display().to_string();
+                if is_folder {
+                    // Without this, "taxes" can also mean "taxes.exe" beside it.
+                    path.push('\\');
+                }
+                if !is_folder && !crate::files::is_document(&name) {
+                    let question = format!("Open {name}? It can run a program. Say yes or no.");
+                    return Some(self.after_yes(&question, move || {
+                        crate::executor::show(&path).map(|()| said)
+                    }));
+                }
+                crate::executor::show(&path).map(|()| said)
+            }
+        };
+        Some(done.map(|said| self.say(&said)))
+    }
+
+    /// Ask one question in the island, and do the work after a "yes". It has its
+    /// own thread: the voice loop must stay free, because it hears the answer.
+    fn after_yes(
+        &self,
+        question: &str,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Result<(), String> {
+        const TIME: Duration = Duration::from_secs(30);
+        let island = self
+            .overlay
+            .clone()
+            .ok_or("Nobody can answer the question for this, so I did not do it.")?;
+        let question = question.to_string();
+        std::thread::spawn(move || {
+            let is_agreed =
+                crate::guard::while_asking(|| island.ask(&question, TIME)) == Some(true);
+            let (state, said) = match is_agreed.then(work) {
+                Some(Ok(said)) => (CompanionState::Done, said),
+                Some(Err(e)) => (CompanionState::Error, e),
+                None => (CompanionState::Paused, "I did not do it".to_string()),
+            };
+            island.set_pill(state, said.as_str());
+        });
+        Ok(())
+    }
+
     /// Scroll in the window in front, or click at the pointer. No model.
     #[cfg(windows)]
     fn point(&mut self, task: &str, desktop: &dyn DesktopControl) -> Option<Result<(), String>> {
@@ -358,6 +758,7 @@ impl Session {
         // "press it" means a click where the pointer is.
         let is_press =
             words.starts_with("press") || ["click it", "click that"].contains(&words.as_str());
+        let is_press = is_press || crate::phrases::is_click_here(&words);
         let words = if is_press { "click".to_string() } else { words };
         let window = bluemoon_core::winlist::foreground()?;
         let pointer = if words.contains("click") {
@@ -705,6 +1106,14 @@ impl Session {
                 #[cfg(windows)]
                 if let Some(result) = self.point(&task, desktop) {
                     return result;
+                }
+                if let Some(job) = crate::everyday::parse(&task) {
+                    return self.everyday(job, desktop);
+                }
+                if let Some(local) = crate::local::parse(&task) {
+                    if let Some(result) = self.local(local) {
+                        return result;
+                    }
                 }
                 if let Some(names) = open_many(&task) {
                     let lines: Vec<String> = names.iter().map(|n| format!("open {n:?}")).collect();

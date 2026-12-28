@@ -1,0 +1,23 @@
+# Only the commands that the step agent of Blue Moon can read, one on each line.
+# A few steps, then at most one "done", and nothing after it.
+root ::= (act "\n"){0,8} (done "\n")?
+act ::= (
+  ("set" | "pick") " " target " " text
+  | ("on" | "off" | "press" | "again" | "dbl" | "menu" | "add") " " target
+  | "type " text
+  | "key " key ("+" key)*
+  | "scroll " ("up" | "down")
+  | ("open" | "find") " " text
+  | "reveal " number
+  | "look"
+  | ("folder" | "read") " " text
+  | ("rename" | "write") " " text " " text
+  | ("move" | "copy" | "make") " " text (" " text)+
+)
+done ::= "done " text (" if " text)?
+target ::= "#" number | kind " " text
+kind ::= "link" | "button" | "field" | "tab" | "item" | "checkbox" | "menu"
+text ::= "\"" char* "\""
+char ::= [^"\\\n] | "\\" ["\\n]
+key ::= [a-z0-9]+
+number ::= [0-9] [0-9]? [0-9]?

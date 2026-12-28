@@ -88,12 +88,24 @@ pub fn looks_like_type_instruction(text: &str) -> bool {
         "not full word",
         "not the whole sentence",
         "not the whole thing",
+        // A changed mind: "type nine, hang on, ten". The agent writes the right one.
+        ", hang on",
+        ", hold on",
+        ", scratch that",
+        ", no wait",
+        ", wait, no",
+        ", nah jk",
     ];
     if CORRECTIONS.iter().any(|p| low.contains(p)) {
         return true;
     }
-    // "in the hello", "type hello in the chat box": a place, not text.
+    // "Type my bank password": the person must do that.
     let words: Vec<&str> = low.split_whitespace().collect();
+    let is_secret = |w: &&str| ["password", "passcode", "pin", "cvv"].contains(w);
+    if ["my", "the"].contains(&words[0]) && words.iter().take(4).any(is_secret) {
+        return true;
+    }
+    // "in the hello", "type hello in the chat box": a place, not text.
     let n = words.len();
     // "... in the name box and then submit the form": a second step.
     let at = |i: usize| words.get(i).map_or("", |w| w.trim_matches([',', '.']));
@@ -329,8 +341,14 @@ pub fn match_instant(
         .or_else(|| t.strip_prefix("split "))
     {
         if let Some((a, b)) = rest.split_once(" and ") {
+            // "Split the bill and send it": a verb or a place is no window.
+            const NO_WINDOW: &[&str] = &[
+                "at", "in", "into", "by", "delete", "send", "save", "move", "put", "write", "keep",
+                "cut", "open", "remove", "add",
+            ];
+            let is_name = |s: &str| !s.split(' ').any(|w| NO_WINDOW.contains(&w));
             if let (Some(app_a), Some(app_b)) = (window_app(a), window_app(b)) {
-                if !app_a.is_empty() && !app_b.is_empty() {
+                if !app_a.is_empty() && !app_b.is_empty() && is_name(a) && is_name(b) {
                     return Some(vec![
                         window_line("left", &app_a),
                         window_line("right", &app_b),
@@ -338,6 +356,9 @@ pub fn match_instant(
                 }
             }
         }
+    }
+    if let Some(line) = window_place(t.as_str()) {
+        return Some(vec![line]);
     }
     if let Some(rest) = t.strip_prefix("put ").or_else(|| t.strip_prefix("move ")) {
         if let Some((left_part, right_part)) = rest.split_once(" left and ") {
@@ -534,6 +555,66 @@ fn window_app(rest: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// "put Chrome in the top left corner", "move this to the other screen", and
+/// "put four windows in the corners".
+fn window_place(said: &str) -> Option<String> {
+    let rest = ["put ", "move ", "snap ", "send "]
+        .iter()
+        .find_map(|verb| said.strip_prefix(verb))?;
+    let is_all = [
+        "four windows",
+        "the windows",
+        "my windows",
+        "all windows",
+        "the four windows",
+        "my four windows",
+        "these windows",
+        "these four windows",
+    ];
+    if let Some((what, place)) = rest.split_once(" in ") {
+        let corners = ["the corners", "the four corners", "four corners", "corners"];
+        if is_all.contains(&what) && corners.contains(&place) {
+            return Some("window corners".into());
+        }
+    }
+    let rest = rest
+        .trim_end_matches(" of the screen")
+        .trim_end_matches(" corner");
+    for screen in ["screen", "monitor", "display"] {
+        for which in ["other", "next", "second"] {
+            for to in ["to the", "on the", "to my"] {
+                if let Some(app) = rest.strip_suffix(&format!(" {to} {which} {screen}")) {
+                    return Some(window_line("next-screen", &window_app(app)?));
+                }
+            }
+        }
+    }
+    for (up, action_up) in [
+        ("top", "top"),
+        ("upper", "top"),
+        ("bottom", "bottom"),
+        ("lower", "bottom"),
+    ] {
+        for side in ["left", "right"] {
+            let place = format!("{up} {side}");
+            let app = if rest == place {
+                Some("")
+            } else {
+                ["in the", "to the", "at the", "on the", "into the"]
+                    .iter()
+                    .find_map(|to| rest.strip_suffix(&format!(" {to} {place}")))
+            };
+            if let Some(app) = app {
+                return Some(window_line(
+                    &format!("{action_up}-{side}"),
+                    &window_app(app)?,
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn window_line(action: &str, app: &str) -> String {
@@ -964,6 +1045,41 @@ mod tests {
     }
 
     #[test]
+    fn windows_go_to_corners_and_other_screens() {
+        for (said, line) in [
+            (
+                "put chrome in the top left corner",
+                "window top-left \"chrome\"",
+            ),
+            (
+                "move notepad to the bottom right",
+                "window bottom-right \"notepad\"",
+            ),
+            (
+                "snap this to the upper right corner of the screen",
+                "window top-right",
+            ),
+            ("snap top left", "window top-left"),
+            ("move this window to the other screen", "window next-screen"),
+            (
+                "put spotify on the second monitor",
+                "window next-screen \"spotify\"",
+            ),
+            ("put four windows in the four corners", "window corners"),
+        ] {
+            assert_eq!(window_place(said).as_deref(), Some(line), "{said}");
+            assert!(crate::dsl::parse_command(line).is_ok(), "{line}");
+        }
+        for other in [
+            "put milk in the shopping list",
+            "move the file to the desktop",
+            "send the report to the second monitor team",
+        ] {
+            assert_eq!(window_place(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn instant_search_split_and_shortcuts() {
         let mut st = InstantState::default();
         assert_eq!(
@@ -978,6 +1094,12 @@ mod tests {
             match_instant("split notepad and chrome", &ctx(), &mut st, 0).unwrap(),
             vec!["window left \"notepad\"", "window right \"chrome\""]
         );
+        for work in [
+            "split the bill and send it",
+            "split the page in two and save the first",
+        ] {
+            assert_eq!(match_instant(work, &ctx(), &mut st, 0), None, "{work}");
+        }
         assert_eq!(
             match_instant("snap left", &ctx(), &mut st, 0).unwrap(),
             vec!["window left"]

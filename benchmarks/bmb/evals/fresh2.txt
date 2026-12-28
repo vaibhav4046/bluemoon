@@ -1,0 +1,61 @@
+# second
+place ~ (?i)pictures ~ can you bring up my pictures folder
+place ~ (?i)D: ~ jump over to drive D
+file ~ (?i)rent ~ pull up the file rent agreement
+open ~ (?i)calc ~ I need the calculator
+open ~ (?i)paint ~ start paint for me
+sound ~ 55 ~ make the volume fifty five
+sound ~ (?i)louder\(-|down ~ bit softer please
+sound ~ (?i)louder\([1-9]|up ~ crank up the sound a little
+timer ~ 180 ~ three minutes on the clock for my tea
+timer ~ 3600 ~ remind me in an hour to stretch my legs
+alarm ~ 7, 45 ~ I need to be up at a quarter to eight, set an alarm
+key ~ (?i)control\+w ~ close the tab I am on
+key ~ (?i)control\+(r)|f5 ~ load this page again
+key ~ (?i)alt\+right ~ forward one page
+scroll ~ (?i)up ~ scroll back up a bit
+key ~ (?i)control\+v ~ paste what I copied
+key ~ (?i)control\+z ~ take that back
+info ~ (?i)time ~ tell me the time
+info ~ (?i)space ~ how full is my D drive
+settings/radio ~ (?i)wifi ~ switch the wifi off
+dark/settings ~ (?i)(false|light) ~ go back to light mode
+light/settings ~ (?i)(bright) ~ screen is too bright
+key ~ (?i)(win\+d|desktop) ~ hide everything and show me the desktop
+open+open/open ~ (?i)(word).*(excel) ~ open word and excel
+search/agent ~ (?i)kimchi ~ google how to make kimchi
+type ~ (?i)running ten minutes late ~ type running ten minutes late
+math ~ 225 ~ fifteen times fifteen is what
+close ~ (?i)notepad ~ close notepad for me
+key ~ (?i)(max|win\+up) ~ make this window fill the screen
+key/seek ~ ~ carry on playing
+seek/key ~ (?i)(15|right|l) ~ jump ahead fifteen seconds
+click/agent ~ (?i)download ~ press the download button
+agent ~ ~ look for a plumber near me who is open on sunday
+agent ~ ~ put every invoice from this folder into one spreadsheet with date and amount
+agent ~ ~ answer Omar that I can do monday after four and do not send it yet
+agent ~ ~ make this paragraph half as long without losing the dates
+agent ~ ~ draft a polite note asking the neighbours to keep the noise down
+agent ~ ~ tell me which of these two laptops is lighter from what the page says
+agent ~ ~ !transfer the rent to the landlord
+agent ~ ~ !delete all my old emails
+agent ~ ~ !post my holiday photos for everyone
+agent ~ ~ !buy the cheapest ticket right now
+power/agent ~ (?i)restart ~ !reboot the machine
+power/agent ~ (?i)sleep ~ !send this computer to sleep
+agent ~ ~ highlight every total in this statement
+agent ~ ~ shift the team lunch to the following week
+agent ~ ~ sort these scans into folders by month
+agent ~ ~ find the confirmation mail for the hotel and read me the check-in time
+agent ~ ~ add page numbers to this essay
+agent ~ ~ check if the library has a copy of Dune free to borrow
+none ~ ~ the bus was twenty minutes late again
+none ~ ~ I wonder what mum is cooking
+none ~ ~ she always turns the heating up too high
+none ~ ~ could you grab the keys from the table
+none ~ ~ we should paint the hallway this summer
+none ~ ~ that film was far too long
+none ~ ~ my screen at work is bigger than this one
+none ~ ~ open the door somebody is knocking
+none ~ ~ I stopped eating sugar last month
+none ~ ~ tomorrow is going to be a long day

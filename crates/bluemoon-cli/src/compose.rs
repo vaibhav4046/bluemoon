@@ -125,6 +125,30 @@ fn finish(app: Option<String>, verb: &str, mut rest: &[Word<'_>]) -> Compose {
 /// Read one sentence. `None` when it is some other command.
 /// "a mail to Sam", "a short reply": something to make, not words to type.
 fn is_a_job(rest: &[Word]) -> bool {
+    // "Write to the bank ..." and "write that she agrees, but not when": the
+    // words tell what to write.
+    let is_told = match rest.first().map(|w| w.1.as_str()) {
+        Some("to") => rest.len() > 3 && is_one_of(rest.get(1), &["the", "my", "our"]),
+        Some("that") => rest.len() > 3,
+        Some("what" | "how" | "why" | "down") => rest.len() > 4,
+        _ => false,
+    };
+    // "Write Anna, short and warm, and leave it in my drafts": the words tell
+    // what to do with it, so they are not the text.
+    let all: Vec<&str> = rest.iter().map(|w| w.1.as_str()).collect();
+    let all = all.join(" ");
+    let is_held = [
+        "in drafts",
+        "in my drafts",
+        "as a draft",
+        "leave it unsent",
+        "let me read it",
+    ]
+    .iter()
+    .any(|p| all.contains(p));
+    if is_told || is_held {
+        return true;
+    }
     const KINDS: &[&str] = &[
         "mail",
         "email",
@@ -151,6 +175,28 @@ fn is_a_job(rest: &[Word]) -> bool {
         "table",
         "paragraph",
         "note",
+        "headline",
+        "title",
+        "caption",
+        "slogan",
+        "haiku",
+        "song",
+        "joke",
+        "speech",
+        "quiz",
+        "plan",
+        "outline",
+        "formula",
+        "introduction",
+        "conclusion",
+        "abstract",
+        "translation",
+        "biography",
+        "bio",
+        "description",
+        "post",
+        "test",
+        "text",
     ];
     // The recognizer can drop "a": "write mail to Sam".
     let is_to_someone = rest.len() > 2 && KINDS.contains(&rest[0].1.as_str()) && rest[1].1 == "to";
@@ -159,7 +205,7 @@ fn is_a_job(rest: &[Word]) -> bool {
     // or says next what it is for.
     const AFTER: &[&str] = &[
         "to", "that", "for", "about", "with", "called", "which", "of", "saying", "named", "in",
-        "on", "from",
+        "on", "from", "at", "but",
     ];
     let is_the_thing = |i: usize| {
         let next = rest.get(i + 1);
@@ -255,6 +301,7 @@ pub fn parse(spoken: &str) -> Option<Compose> {
         }
         // "write a mail to Sam" is work. The words are not the text.
         "write" if is_a_job(rest) => None,
+
         "type" | "write" => {
             if is_one_of(rest.first(), &["in", "into", "on"]) && is_one_of(rest.get(1), KNOWN) {
                 return Some(finish(Some(rest[1].1.clone()), verb, &rest[2..]));
@@ -297,6 +344,28 @@ mod tests {
         assert!(is_job("write a mail to Sam that says I am late"));
         assert!(is_job("Write mail to Sam."));
         assert!(!is_job("write I will be late"));
+        for job in [
+            "write a slogan for a bike shop",
+            "write a short joke about cats",
+            "write to the bank that the card is lost",
+            "write that she agrees, but not when",
+            "write down what the speaker says about prices",
+            "write Omar, short and warm, and leave it in my drafts",
+            "write a text but keep it polite",
+        ] {
+            assert!(is_job(job), "{job}");
+            assert_eq!(parse(job), None, "{job}");
+        }
+        for text in [
+            "write to be or not",
+            "write what a day",
+            "write that is all",
+        ] {
+            assert!(parse(text).is_some(), "{text}");
+        }
+        assert_eq!(parse("type my email password here"), None);
+        assert_eq!(parse("type we meet at nine, hang on, at ten"), None);
+        assert!(parse("type hold on tight").is_some());
     }
 
     #[test]

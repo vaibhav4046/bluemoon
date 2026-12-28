@@ -118,6 +118,14 @@ pub struct ModelConfig {
     /// The VLM that plans: `provider:model`.
     #[serde(default = "default_planner")]
     pub planner: String,
+    /// The model that only says what a sentence means, such as a small model
+    /// on this PC. Empty: the planner does it.
+    #[serde(default)]
+    pub intent: String,
+    /// A model file that Blue Moon serves on this PC for `intent`, with
+    /// `llama-server`. Empty: it starts no server.
+    #[serde(default)]
+    pub intent_file: String,
     /// The fast model for bounded yes/no/risk questions.
     #[serde(default = "default_decider")]
     pub decider: String,
@@ -151,6 +159,10 @@ pub struct ModelConfig {
     /// Keep Ollama reasoning/thinking enabled (`false` speeds up command output).
     #[serde(default)]
     pub ollama_think: OllamaThink,
+    /// Blue Moon asks before a new task when the models used this many tokens
+    /// today. 0 is no limit.
+    #[serde(default)]
+    pub daily_token_limit: u64,
     /// Optional fallback chain tried in order when the planner fails.
     #[serde(default)]
     pub fallback_models: Vec<String>,
@@ -202,6 +214,8 @@ impl Default for ModelConfig {
     fn default() -> Self {
         Self {
             planner: default_planner(),
+            intent: String::new(),
+            intent_file: String::new(),
             decider: default_decider(),
             stt: String::new(),
             live: String::new(),
@@ -213,6 +227,7 @@ impl Default for ModelConfig {
             codex_effort: default_codex_effort(),
             coordinate_space: default_coordinate_space(),
             ollama_think: OllamaThink::default(),
+            daily_token_limit: 0,
             fallback_models: Vec::new(),
             routing: RoutingMode::default(),
             timeout_s: default_timeout_s(),
@@ -344,6 +359,10 @@ impl Default for CaptureConfig {
 /// Voice input tuning.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoiceConfig {
+    /// Look one time at each start if a newer version is out, and say so. The
+    /// check only reads the public release page.
+    #[serde(default = "yes")]
+    pub tell_updates: bool,
     /// `push-to-talk` or `vad`.
     #[serde(default = "default_voice_input")]
     pub input: String,
@@ -385,6 +404,7 @@ fn default_vad_threshold() -> f64 {
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
+            tell_updates: true,
             input: default_voice_input(),
             push_to_talk: default_ptt(),
             microphone: String::new(),
@@ -602,6 +622,8 @@ pub fn merge_untrusted_cwd(mut trusted: BlueMoonConfig, cwd: BlueMoonConfig) -> 
     let def = BlueMoonConfig::default();
     if cwd.model.planner != def.model.planner
         || cwd.model.decider != def.model.decider
+        || !cwd.model.intent.is_empty()
+        || !cwd.model.intent_file.is_empty()
         || !cwd.model.stt.is_empty()
         || !cwd.model.live.is_empty()
         || !cwd.model.grounder.is_empty()

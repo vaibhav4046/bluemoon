@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+pub(crate) mod find;
 #[cfg(windows)]
 mod media;
 mod replace;
@@ -19,6 +20,18 @@ pub(crate) use replace::{asks_to_save, asks_to_write};
 
 #[cfg(windows)]
 pub use shell::folder_of;
+
+/// Files that open in a viewer or an editor and run nothing. All others ask: a
+/// list of dangerous endings is never complete.
+pub(crate) fn is_document(name: &str) -> bool {
+    const PAPERS: &[&str] = &[
+        "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp", "zip",
+    ];
+    let end = ending(name);
+    [TEXTS, VIDEOS, PICTURES, find::SONGS, PAPERS]
+        .iter()
+        .any(|list| list.contains(&end.as_str()))
+}
 
 /// Names of one folder that the model gets, at most.
 const MOST_NAMES: usize = 150;

@@ -42,6 +42,20 @@ pub fn parse(spoken: &str) -> Option<UiCommand> {
         "confirm" => return Some(UiCommand::Confirm),
         _ => {}
     }
+    // "Press send" names a button: no key has that name.
+    if let Some(name) = words.strip_prefix("press ") {
+        let name = name.strip_prefix("the ").unwrap_or(name);
+        let name = name.strip_suffix(" button").unwrap_or(name);
+        let is_key = |w: &str| bluemoon_input::keys::vk(w).is_some();
+        const NOT_A_NAME: &[&str] = &["it", "this", "that", "here", "key", "keys", "page", "caps"];
+        let could_be = |w: &str| !is_key(w) && !NOT_A_NAME.contains(&w);
+        if name.split([' ', '+']).count() <= 3 && name.split([' ', '+']).all(could_be) {
+            return Some(UiCommand::Click {
+                target: name.to_string(),
+                kind: Kind::Single,
+            });
+        }
+    }
     if let Some(target) = point_target(&words) {
         return Some(UiCommand::Point { target });
     }
@@ -492,6 +506,28 @@ mod tests {
         assert_eq!(parse("Show numbers."), Some(UiCommand::ShowNumbers));
         assert_eq!(parse("click"), None);
         assert_eq!(parse("the click was loud"), None);
+    }
+
+    #[test]
+    fn press_with_a_name_is_a_button_and_with_a_key_is_a_key() {
+        let named = |said: &str| matches!(parse(said), Some(UiCommand::Click { .. }));
+        assert!(named("press submit") && named("press the save draft"));
+        assert_eq!(
+            parse("press the publish button"),
+            Some(UiCommand::Click {
+                target: "publish".into(),
+                kind: Kind::Single
+            })
+        );
+        for key in [
+            "press enter",
+            "press control s",
+            "press page down",
+            "press f5",
+            "press tab",
+        ] {
+            assert!(!named(key), "{key}");
+        }
     }
 
     #[test]

@@ -325,8 +325,8 @@ mod imp {
         }
     }
 
-    /// Arrange a window on its monitor's work area: `left`, `right`, `center`,
-    /// `maximize`, `minimize` or `restore`.
+    /// Arrange a window: `maximize`, `minimize`, `restore`, `next-screen`, or a
+    /// part of the work area of its screen, as `part_of` names it.
     pub fn arrange(hwnd: isize, action: &str) -> Result<(), String> {
         use windows::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -351,7 +351,8 @@ mod imp {
                     let _ = ShowWindow(h, SW_RESTORE);
                     return Ok(());
                 }
-                "left" | "right" | "center" => {}
+                "next-screen" => return to_next_screen(h),
+                action if super::part_of(Rect::new(0, 0, 100, 100), action).is_some() => {}
                 other => return Err(format!("unknown window action {other:?}")),
             }
             if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
@@ -366,26 +367,116 @@ mod imp {
                 return Err("GetMonitorInfo failed for the window's monitor".into());
             }
             let work = info.rcWork;
-            let (w, h2) = (work.right - work.left, work.bottom - work.top);
-            let (x, y, w, h2) = match action {
-                "left" => (work.left, work.top, w / 2, h2),
-                "right" => (work.left + w / 2, work.top, w / 2, h2),
-                _ => {
-                    let (cw, ch) = (w * 3 / 5, h2 * 3 / 5);
-                    (work.left + (w - cw) / 2, work.top + (h2 - ch) / 2, cw, ch)
-                }
-            };
+            let to = super::part_of(from_win(work), action)
+                .ok_or_else(|| format!("unknown window action {action:?}"))?;
             SetWindowPos(
                 h,
                 HWND::default(),
-                x,
-                y,
-                w,
-                h2,
+                to.x,
+                to.y,
+                to.width,
+                to.height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )
             .map_err(|e| format!("SetWindowPos failed: {e}"))
         }
+    }
+
+    fn from_win(r: windows::Win32::Foundation::RECT) -> Rect {
+        Rect::new(
+            r.left,
+            r.top,
+            (r.right - r.left).max(0),
+            (r.bottom - r.top).max(0),
+        )
+    }
+
+    /// The work areas of all screens, from left to right.
+    fn screens() -> Vec<Rect> {
+        use windows::Win32::Foundation::{BOOL, RECT};
+        use windows::Win32::Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        };
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(m, &mut info).as_bool() {
+                (*(out.0 as *mut Vec<Rect>)).push(from_win(info.rcWork));
+            }
+            true.into()
+        }
+        let mut all: Vec<Rect> = Vec::new();
+        // SAFETY: the call is synchronous, and `all` lives longer than it.
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(each),
+                LPARAM(&mut all as *mut Vec<Rect> as isize),
+            );
+        }
+        all.sort_by_key(|r| (r.x, r.y));
+        all
+    }
+
+    /// Move a window to the next screen, at the same place and share of it.
+    fn to_next_screen(h: HWND) -> Result<(), String> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, IsZoomed, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER,
+            SW_MAXIMIZE, SW_RESTORE,
+        };
+        // SAFETY: window handle from the caller; BOOL/Result returns checked.
+        unsafe {
+            let is_full = IsZoomed(h).as_bool();
+            if is_full || IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let mut now = Default::default();
+            GetWindowRect(h, &mut now).map_err(|e| format!("the window has no place: {e}"))?;
+            let to = super::on_next_screen(from_win(now), &screens())
+                .ok_or("there is only one screen")?;
+            SetWindowPos(
+                h,
+                HWND::default(),
+                to.x,
+                to.y,
+                to.width,
+                to.height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .map_err(|e| format!("SetWindowPos failed: {e}"))?;
+            if is_full {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            Ok(())
+        }
+    }
+
+    /// Put the front windows, four at most, in the corners of their screen.
+    pub fn arrange_corners() -> Result<usize, String> {
+        const SMALLEST: (i32, i32) = (300, 200);
+        let me = current_pid();
+        let front: Vec<WindowInfo> = list_windows_zorder()
+            .into_iter()
+            .filter(|w| {
+                w.pid != me
+                    && !w.title.trim().is_empty()
+                    && w.title != "Program Manager"
+                    && w.rect.width >= SMALLEST.0
+                    && w.rect.height >= SMALLEST.1
+                    && !is_see_through(w.hwnd)
+            })
+            .take(super::CORNERS.len())
+            .collect();
+        if front.is_empty() {
+            return Err("there is no window to place".into());
+        }
+        for (w, corner) in front.iter().zip(super::CORNERS) {
+            arrange(w.hwnd, corner)?;
+        }
+        Ok(front.len())
     }
 
     /// Ask a window to close (WM_CLOSE); the app may still prompt.
@@ -411,6 +502,87 @@ mod imp {
             let _ = CloseHandle(handle);
             String::from_utf16_lossy(&buf[..len as usize])
         }
+    }
+}
+
+/// The corners, in the order in which windows fill them.
+pub const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+/// The part of a work area that an action names.
+pub fn part_of(work: Rect, action: &str) -> Option<Rect> {
+    let (half_w, half_h) = (work.width / 2, work.height / 2);
+    let right = work.x + half_w;
+    let lower = work.y + half_h;
+    Some(match action {
+        "left" => Rect::new(work.x, work.y, half_w, work.height),
+        "right" => Rect::new(right, work.y, half_w, work.height),
+        "top" => Rect::new(work.x, work.y, work.width, half_h),
+        "bottom" => Rect::new(work.x, lower, work.width, half_h),
+        "top-left" => Rect::new(work.x, work.y, half_w, half_h),
+        "top-right" => Rect::new(right, work.y, half_w, half_h),
+        "bottom-left" => Rect::new(work.x, lower, half_w, half_h),
+        "bottom-right" => Rect::new(right, lower, half_w, half_h),
+        "center" => {
+            let (w, h) = (work.width * 3 / 5, work.height * 3 / 5);
+            Rect::new(
+                work.x + (work.width - w) / 2,
+                work.y + (work.height - h) / 2,
+                w,
+                h,
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// The same place and share on the next screen. `None` with only one screen.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn on_next_screen(window: Rect, screens: &[Rect]) -> Option<Rect> {
+    if screens.len() < 2 {
+        return None;
+    }
+    let middle = window.center();
+    let now = screens
+        .iter()
+        .position(|s| s.contains(middle))
+        .unwrap_or_default();
+    let (from, to) = (screens[now], screens[(now + 1) % screens.len()]);
+    let share = |part: i32, of: i32, new: i32| part * new / of.max(1);
+    let width = share(window.width, from.width, to.width).min(to.width);
+    let height = share(window.height, from.height, to.height).min(to.height);
+    let x = share(window.x - from.x, from.width, to.width);
+    let y = share(window.y - from.y, from.height, to.height);
+    Some(Rect::new(
+        to.x + x.clamp(0, to.width - width),
+        to.y + y.clamp(0, to.height - height),
+        width,
+        height,
+    ))
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn four_corners_fill_the_work_area() {
+        let work = Rect::new(100, 40, 1600, 1000);
+        let parts: Vec<Rect> = CORNERS.iter().filter_map(|c| part_of(work, c)).collect();
+        assert_eq!(parts[0], Rect::new(100, 40, 800, 500));
+        assert_eq!(parts[3], Rect::new(900, 540, 800, 500));
+        assert_eq!(parts.len(), 4);
+        assert_eq!(part_of(work, "sideways"), None);
+    }
+
+    #[test]
+    fn a_window_keeps_its_share_on_the_next_screen() {
+        let screens = [Rect::new(0, 0, 1000, 800), Rect::new(1000, 0, 2000, 1600)];
+        let window = Rect::new(500, 0, 500, 400);
+        let moved = on_next_screen(window, &screens).unwrap();
+        assert_eq!(moved, Rect::new(2000, 0, 1000, 800));
+        // From the last screen it goes to the first.
+        assert_eq!(on_next_screen(moved, &screens), Some(window));
+        assert_eq!(on_next_screen(window, &screens[..1]), None);
     }
 }
 
@@ -455,6 +627,9 @@ mod imp {
         Err("window control is Windows-only".into())
     }
     pub fn arrange(_hwnd: isize, _action: &str) -> Result<(), String> {
+        Err("window control is Windows-only".into())
+    }
+    pub fn arrange_corners() -> Result<usize, String> {
         Err("window control is Windows-only".into())
     }
     pub fn close_window(_hwnd: isize) -> Result<(), String> {

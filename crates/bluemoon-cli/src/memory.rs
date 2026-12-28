@@ -70,7 +70,13 @@ pub fn teach(text: &str) -> Option<Teach> {
         "what do you remember" | "what have you learned" => return Some(Teach::List),
         _ => {}
     }
-    if let Some(name) = first(&["save this as", "remember this as", "save that as"]) {
+    // "Save this as a PDF in ..." is work, not the name of a routine.
+    let is_name = |name: &String| {
+        let words = key(name);
+        !words.starts_with("a ") && words.split(' ').count() <= 5
+    };
+    if let Some(name) = first(&["save this as", "remember this as", "save that as"]).filter(is_name)
+    {
         return Some(Teach::SaveAs(key(&name)));
     }
     if let Some(meant) = first(&["no i meant", "i meant", "no i said"]) {
@@ -476,6 +482,7 @@ mod tests {
             teach("Save this as Morning."),
             Some(Teach::SaveAs("morning".into()))
         );
+        assert_eq!(teach("Save this as a PDF on the desktop"), None);
         assert_eq!(
             teach("No, I meant open Notepad."),
             Some(Teach::Meant("open Notepad".into()))

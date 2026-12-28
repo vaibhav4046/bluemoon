@@ -232,6 +232,34 @@ def idle():
     return (ctypes.windll.kernel32.GetTickCount() - last.time) / 1000
 
 
+SOUND = r'''
+Add-Type -TypeDefinition @"
+using System;using System.Runtime.InteropServices;
+[Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMeter{int GetPeakValue(out float p);}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDev{int Activate(ref Guid i,int c,IntPtr p,[MarshalAs(UnmanagedType.IUnknown)] out object o);}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IEnum{int a();int Get(int f,int r,out IDev d);}
+[ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] public class Enumr{}
+public static class Out{public static bool Plays(){IDev d;((IEnum)new Enumr()).Get(0,0,out d);
+var g=typeof(IMeter).GUID;object o;d.Activate(ref g,23,IntPtr.Zero,out o);
+for(int i=0;i<40;i++){float p;((IMeter)o).GetPeakValue(out p);if(p>0.001f)return true;
+System.Threading.Thread.Sleep(100);}return false;}}
+"@
+[Out]::Plays()'''
+
+
+def is_free(seconds=45):
+    """True when nobody is at the PC. A person who watches a video moves nothing,
+    so the sound counts too."""
+    if idle() < seconds:
+        return False
+    said = subprocess.run(['powershell', '-NoProfile', '-Command', SOUND], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, check=False).stdout.strip()
+    return said != 'True' and idle() >= seconds
+
+
 def front(part, seconds=20):
     """Bring the window with `part` in its title to the front."""
     u = ctypes.windll.user32
@@ -343,7 +371,7 @@ def run(argv):
     out = BOX / f'results-seed{seed}.json'
     rows = []
     # Checked once: Blue Moon's own typing also resets the idle time.
-    if idle() < 20:
+    if not is_free(20):
         print('The PC is in use. Run again when it is free.')
         return 2
     # A quick pass for a fix. The score needs both voices.

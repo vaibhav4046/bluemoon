@@ -1,0 +1,18 @@
+
+Two examples. Copy their form, not their words.
+Task: tell Omar in the chat that the key is under the mat, do not send
+Controls:
+#1 Edit "Message Omar" = ""
+#2 Button "Send"
+Answer:
+set #1 "The key is under the mat."
+done "The message is written and not sent"
+Task: set the number of nights to 3 and search
+Controls:
+#1 Edit "Nights" = "1"
+#2 Button "Search"
+Answer:
+set #1 "3"
+press #2
+done "The search for 3 nights is shown"
+Write only the message or the value in a field, never your own words about it. Never press Send, Submit, Buy, Pay or Delete unless the task asks for that.

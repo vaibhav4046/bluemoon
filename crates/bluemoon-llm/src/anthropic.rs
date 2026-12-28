@@ -53,7 +53,13 @@ pub fn messages_body(model: &str, req: &ChatRequest, stream: bool) -> Value {
         "temperature": 0.2,
     });
     if !system.is_empty() {
-        body["system"] = json!(system.join("\n\n"));
+        // The instructions are the same in each step of a task. The mark lets
+        // Anthropic keep them, so they cost and take less the next time.
+        body["system"] = json!([{
+            "type": "text",
+            "text": system.join("\n\n"),
+            "cache_control": {"type": "ephemeral"}
+        }]);
     }
     body
 }
@@ -149,7 +155,8 @@ mod tests {
             max_tokens: 100,
         };
         let body = messages_body("claude", &req, true);
-        assert_eq!(body["system"], "sys one");
+        assert_eq!(body["system"][0]["text"], "sys one");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
         assert_eq!(body["stream"], true);
     }

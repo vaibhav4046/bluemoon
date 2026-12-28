@@ -459,9 +459,13 @@ code, kbd, pre, .wf-mono {
 
 .wf-instant-chip {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
   border: 1px solid var(--glass-stroke);
   background: var(--glass-well);
-  padding: 2px 8px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
   font: inherit;
   font-size: var(--text-xs);

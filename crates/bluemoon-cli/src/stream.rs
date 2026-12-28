@@ -67,13 +67,28 @@ fn without_fillers(said: &str) -> &str {
 }
 
 /// "open the budget chat": no application has that name, so it is a thing in
-/// the window. The agent finds it.
+/// the window or a website. The agent finds it.
 pub fn is_on_the_page(part: &str) -> bool {
-    let said = key(&crate::edit::plain(part));
-    if !without_fillers(&said).starts_with("open the ") {
+    if crate::local::parse(part).is_some() || crate::everyday::parse(part).is_some() {
         return false;
     }
-    opens(without_fillers(&said)).is_some_and(|name| {
+    if crate::edit::keys(part).is_some() || crate::edit::tabs(part).is_some() {
+        return false;
+    }
+    let said = key(&crate::edit::plain(part));
+    // "go " is a filler word, but not in "go to".
+    let said = if said.starts_with("go to ") {
+        said.as_str()
+    } else {
+        without_fillers(&said)
+    };
+    // "Go to Hacker News": two or more words that no program has are a website.
+    // Alone it fails, so it stays with the words that come after it.
+    let is_long_name = opens(said).is_some_and(|name| name.split(' ').count() >= 2);
+    if !said.starts_with("open the ") && !is_long_name {
+        return false;
+    }
+    opens(said).is_some_and(|name| {
         let (name, _) = crate::apps::want(&name);
         !crate::apps::is_known(name, crate::apps::installed())
     })
@@ -91,6 +106,14 @@ pub fn is_command(part: &str) -> bool {
 /// So "split Chrome and Notepad" stays one part.
 pub fn split(text: &str) -> Parts {
     let mut parts = Parts::default();
+    // "Go to D drive and play Inception" is one order about one file.
+    if matches!(
+        crate::local::parse(text),
+        Some(crate::local::Local::File { .. })
+    ) {
+        parts.last = plain_end(text);
+        return parts;
+    }
     let mut part: Vec<&str> = Vec::new();
     for word in text.split_whitespace() {
         let said = part.join(" ");
@@ -153,7 +176,15 @@ pub fn may_run_early(part: &str) -> bool {
         ]
         .iter()
         .any(|w| said.split(' ').any(|s| s == *w));
+    // The name of a file is not complete before the sentence ends.
+    let names_a_file = matches!(
+        crate::local::parse(part),
+        Some(crate::local::Local::File { .. })
+    );
+    let can_change = crate::everyday::parse(part).is_some_and(|job| !job.is_complete());
     !sends
+        && !can_change
+        && !names_a_file
         && !names_an_address(part)
         && close_target(&said).is_none()
         && matches!(route_in(part, true, true), Action::Command(_))
@@ -314,6 +345,15 @@ mod tests {
             all("can you type mute and wait"),
             ["can you type mute and wait"]
         );
+    }
+
+    #[test]
+    fn a_website_with_a_long_name_stays_with_its_sentence() {
+        let said = "go to Open Food Facts and search for oat milk";
+        let parts = split(said);
+        assert!(parts.done.is_empty(), "{:?}", parts.done);
+        assert_eq!(parts.last, said);
+        assert!(!split("open Chrome and search for oat milk").done.is_empty());
     }
 
     #[test]

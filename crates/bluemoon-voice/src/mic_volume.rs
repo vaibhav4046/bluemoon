@@ -22,7 +22,7 @@ mod win {
     use super::MicVolume;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eCapture, eConsole, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -30,6 +30,7 @@ mod win {
 
     /// Runs on its own thread, so the COM mode of the caller does not matter.
     fn with<T: Send + 'static>(
+        side: EDataFlow,
         job: impl FnOnce(&IAudioEndpointVolume) -> windows::core::Result<T> + Send + 'static,
     ) -> Option<T> {
         std::thread::spawn(move || {
@@ -38,7 +39,7 @@ mod win {
                 CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
                 let devices: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-                let mic = devices.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+                let mic = devices.GetDefaultAudioEndpoint(side, eConsole).ok()?;
                 let volume: IAudioEndpointVolume = mic.Activate(CLSCTX_ALL, None).ok()?;
                 job(&volume).ok()
             }
@@ -48,7 +49,7 @@ mod win {
     }
 
     pub fn get() -> Option<MicVolume> {
-        with(|v| {
+        with(eCapture, |v| {
             // SAFETY: plain reads from a valid interface.
             unsafe {
                 Ok(MicVolume {
@@ -60,8 +61,16 @@ mod win {
     }
 
     pub fn set(level: f32) -> bool {
+        set_side(eCapture, level)
+    }
+
+    pub fn set_speaker(level: f32) -> bool {
+        set_side(eRender, level)
+    }
+
+    fn set_side(side: EDataFlow, level: f32) -> bool {
         let level = level.clamp(0.0, 1.0);
-        with(move |v| {
+        with(side, move |v| {
             // SAFETY: plain writes to a valid interface. No event context.
             unsafe {
                 v.SetMute(false, std::ptr::null())?;
@@ -69,6 +78,19 @@ mod win {
             }
         })
         .is_some()
+    }
+}
+
+/// Set the volume of the speakers, from 0 to 1, and take them off mute.
+pub fn set_speaker(level: f32) -> bool {
+    #[cfg(windows)]
+    {
+        win::set_speaker(level)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = level;
+        false
     }
 }
 

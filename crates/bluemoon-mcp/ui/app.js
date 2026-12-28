@@ -690,8 +690,9 @@ function renderClocks(clocks) {
   if (pill && clocks && typeof clocks.observe === "number" && typeof clocks.infer === "number") {
     const ttfa = clocks.observe + clocks.infer;
     pill.hidden = false;
+    pill.title = "Time from your words to the first action";
     if (ttfa <= 0.1) {
-      pill.textContent = "0ms instant";
+      pill.textContent = "instant";
       pill.dataset.fast = "true";
     } else if (ttfa < 1000) {
       pill.textContent = `${ttfa.toFixed(0)}ms`;

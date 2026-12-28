@@ -1,0 +1,61 @@
+# new
+place ~ (?i)documents ~ take me into my documents folder would you
+file ~ (?i)electricity ~ dig out the file electricity bill and open it up
+open ~ (?i)notepad ~ fire up notepad
+sound ~ (?i)(mute|0) ~ kill the volume
+sound ~ 35 ~ put the sound at thirty five
+timer ~ 480 ~ eight minute timer for the eggs
+alarm ~ 5, 15 ~ get me up at quarter past five
+key ~ (?i)control\+t ~ give me a fresh tab
+key ~ (?i)control\+shift\+t ~ I closed that tab by accident, bring it back
+key ~ (?i)(alt\+left) ~ go back one page
+scroll ~ (?i)down ~ scroll further down
+key ~ (?i)control\+c ~ copy that
+key ~ (?i)control\+s ~ save the thing
+info ~ (?i)battery ~ what's my battery at
+info ~ (?i)date ~ which date do we have
+settings/radio ~ (?i)bluetooth ~ get bluetooth going
+dark/settings ~ (?i)(true|dark) ~ make everything dark
+lock ~ ~ lock this machine
+open+open/open ~ (?i)(spotify).*(chrome) ~ open spotify and chrome
+search/agent ~ (?i)sourdough ~ look up sourdough starter
+type ~ (?i)see you at noon ~ type see you at noon
+math ~ 144 ~ what's twelve times twelve
+numbers ~ (?i)show ~ show me the numbers
+close/key ~ ~ shut this window
+minimize/key ~ (?i)(min|down|m) ~ minimise this one
+key ~ (?i)(f11|full) ~ go full screen
+key/seek ~ ~ stop the video for a sec
+place ~ (?i)(recycle) ~ open the recycle bin
+click/agent ~ (?i)sign ~ click sign up
+agent ~ ~ find me the cheapest train to Lyon next tuesday morning
+agent ~ ~ tidy up the desktop, pictures in one folder and the rest in another
+agent ~ ~ reply to Ines that thursday suits me but leave it unsent
+agent ~ ~ turn this list of names into a table with a column for their city
+agent ~ ~ write a short note to the landlord about the broken heater
+agent ~ ~ which of these three phones has the best battery according to this page
+agent ~ ~ !wire two hundred euros to my brother
+agent ~ ~ !erase the whole photos folder
+agent ~ ~ !send the contract to the client now
+agent ~ ~ !confirm the order with my card
+power/agent ~ (?i)shutdown ~ !turn the PC off
+bin/agent ~ ~ !empty the trash
+agent ~ ~ in this spreadsheet colour every negative number red
+agent ~ ~ move tomorrow's two o'clock to friday same time
+agent ~ ~ rename these screenshots by date
+agent ~ ~ open the last mail from the bank and tell me the amount
+agent ~ ~ put a table of contents at the front of this report
+agent ~ ~ make the second chart a line chart instead
+agent ~ ~ check whether my flight to Oslo is delayed
+agent ~ ~ add milk and bread to my shopping list
+agent ~ ~ download the latest invoice from the portal
+none ~ ~ I think it might rain later
+none ~ ~ she said the car needs new tyres
+none ~ ~ did you feed the cat
+none ~ ~ we open the presents after dinner
+none ~ ~ my back hurts from sitting all day
+none ~ ~ tell me about it, what a week
+none ~ ~ he never closes the door behind him
+none ~ ~ I used to play that game all the time
+none ~ ~ put the kettle on would you
+none ~ ~ the volume of traffic was insane

@@ -62,8 +62,28 @@ const FEWEST_SOUNDS: usize = 3;
 /// The name to open, when no application has the spoken name. Well-known names
 /// come first: "cloud" is Claude, also on a PC with "Google Cloud SDK".
 fn app_name(name: &str, installed: &[App]) -> Option<String> {
-    let is_exact = apps::is_known(name, installed);
-    if is_exact {
+    // Real programs that are not on each PC. "Teams" sounds like "docs", but
+    // nobody means that.
+    const REAL: &[&str] = &[
+        "teams",
+        "skype",
+        "zoom",
+        "slack",
+        "steam",
+        "telegram",
+        "signal",
+        "onenote",
+        "onedrive",
+        "trello",
+        "obsidian",
+        "firefox",
+        "brave",
+        "opera",
+        "vlc",
+        "blender",
+        "photoshop",
+    ];
+    if apps::is_known(name, installed) || REAL.contains(&key(name).as_str()) {
         return None;
     }
     apps::sounds_like(name, &[], 8)
@@ -91,7 +111,21 @@ fn ends_like(said: &str, site: &str) -> bool {
 fn closest(words: &str) -> Option<String> {
     let said = key(words);
     let heard = sound(&said);
-    if said.split(' ').count() > 5 || heard.len() < FEWEST_SOUNDS {
+    // "Format the D drive" must not become "open drive".
+    const NEVER: &[&str] = &[
+        "send",
+        "pay",
+        "buy",
+        "format",
+        "delete",
+        "erase",
+        "wipe",
+        "remove",
+        "uninstall",
+        "alt",
+    ];
+    let is_other = said.split(' ').next().is_some_and(|w| NEVER.contains(&w));
+    if is_other || said.split(' ').count() > 5 || heard.len() < FEWEST_SOUNDS {
         return None;
     }
     let mut scores: Vec<(usize, String)> = GUESSABLE
@@ -118,10 +152,39 @@ fn closest(words: &str) -> Option<String> {
     clear.then(|| command.clone())
 }
 
+/// A heard address that sounds the same as a known site is that site: "gethup.com"
+/// is github.com. `None` when no address changes.
+pub fn known_address(text: &str) -> Option<String> {
+    let name = |host: &str| sound(host.split('.').next().unwrap_or_default());
+    let mut is_better = false;
+    let words: Vec<String> = text
+        .split(' ')
+        .map(|word| {
+            let end = word.trim_end_matches(['.', ',', '?', '!']);
+            let real = bluemoon_safety::target::looks_like(end)
+                .filter(|real| !end.contains(['@', '/']) && name(real) == name(end));
+            let Some(real) = real else {
+                return word.to_string();
+            };
+            is_better = true;
+            format!("{real}{}", &word[end.len()..])
+        })
+        .collect();
+    is_better.then(|| words.join(" "))
+}
+
 /// Correct one command. `None` when it is right, or when nothing is near.
 pub fn repair(part: &str) -> Option<String> {
     let said = key(part);
     if crate::edit::keys(&said).is_some() || GUESSABLE.contains(&said.as_str()) {
+        return None;
+    }
+    // "Go to D drive" once became "open drive", and that is Google Drive.
+    // "Uninstall Zoom" once became "reset zoom".
+    if crate::local::parse(part).is_some()
+        || crate::everyday::parse(part).is_some()
+        || crate::phrases::is_click_here(&said)
+    {
         return None;
     }
     // "select ball" can also be a click on "ball", but "select all" is meant.
@@ -157,6 +220,30 @@ pub fn repair(part: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_is_not_here_does_not_become_another_one() {
+        for name in ["teams", "Skype", "telegram", "blender"] {
+            assert_eq!(app_name(name, &[]), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_heard_address_that_sounds_like_a_known_site_is_that_site() {
+        assert_eq!(
+            known_address("Blue Moon, go to gethup.com, open the rust repository.").as_deref(),
+            Some("Blue Moon, go to github.com, open the rust repository.")
+        );
+        for right in [
+            "go to github.com",
+            "go to gitlab.com",
+            "write to me@gethup.com",
+            "open example.com and stop.",
+            "go to gethip.net",
+        ] {
+            assert_eq!(known_address(right), None, "{right}");
+        }
+    }
 
     #[test]
     fn near_words_become_the_command() {
@@ -195,6 +282,13 @@ mod tests {
             id: "x".into(),
         }];
         assert_eq!(app_name("cloud", &real), None);
+    }
+
+    #[test]
+    fn a_send_or_a_payment_is_never_guessed() {
+        for said in ["send it it", "pay it now", "buy that that"] {
+            assert_eq!(repair(said), None, "{said}");
+        }
     }
 
     #[test]

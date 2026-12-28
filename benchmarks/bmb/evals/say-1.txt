@@ -1,0 +1,252 @@
+# student
+place ~ (?i)downloads ~ open my downloads folder I just saved the lecture slides there
+file ~ (?i)thermodynamics ~ find the file thermodynamics notes and open it
+agent ~ ~ take the three bullet points on this slide and turn them into flash cards in a new Word document
+timer ~ 1500 ~ set a timer for twenty five minutes
+search/agent ~ (?i)mitosis ~ search for the difference between mitosis and meiosis
+open+type/agent ~ (?i)notepad.*photosynthesis happens in the chloroplast$ ~ open notepad and type photosynthesis happens in the chloroplast
+key ~ (?i)tab ~ go to the next tab
+agent ~ ~ make a citation for this paper in APA style and paste it at the end of my essay
+key/find/agent ~ (?i)(control\+f|conclusion) ~ find the word conclusion on this page
+sound ~ 10 ~ set the volume to ten percent I am in the library
+agent ~ ~ summarize this chapter in five lines and do not add anything that is not in the text
+open/search/agent ~ (?i)khan ~ open Khan Academy
+agent ~ ~ convert this essay to PDF and put it in the folder biology on my D drive
+agent ~ ~ check my essay for spelling mistakes but do not change my quotations
+info ~ (?i)(time|clock) ~ what time is it
+alarm ~ 7, 30 ~ wake me up at seven thirty
+agent ~ ~ open the first three results in new tabs and tell me which one is from a university
+key ~ (?i)(print|snip|shift\+s|s) ~ take a screenshot
+search/agent ~ (?i)youtube.*organic.chemistry|organic.chemistry ~ search YouTube for organic chemistry crash course
+agent ~ ~ submit my assignment on the class page but let me look at it first
+# engineer
+open/open+*/agent ~ (?i)(terminal|powershell) ~ open the terminal
+agent ~ ~ run the tests in this project and tell me which one fails first
+agent ~ ~ open the pull request that is waiting for my review and read me the changed files
+key ~ (?i)control\+z ~ undo that
+agent ~ ~ rename this variable from data to customer_rows in the whole file
+search/agent ~ (?i)(borrow|e0502) ~ search for rust error e0502 cannot borrow as mutable
+agent ~ ~ create a new branch called fix slash login timeout and push nothing
+agent ~ ~ !force push my branch to main
+agent ~ ~ look at this stack trace and open the file and line that caused it
+place ~ (?i)D: ~ go to the D drive
+search/agent ~ (?i)github.*tokio|tokio ~ search GitHub for tokio
+agent ~ ~ in VS Code replace every tab with four spaces in the open file and save it
+key ~ (?i)(control\+s) ~ save this
+agent ~ ~ write a commit message for the staged changes but do not commit
+agent ~ ~ !drop the users table in the production database
+open ~ (?i)visual studio|code ~ open Visual Studio Code
+agent ~ ~ copy the curl command from the docs, paste it in the terminal and do not run it
+agent/open ~ ~ open localhost port three thousand and check that the login button is there
+agent ~ ~ compare the function on the left with the one on the right and tell me what differs
+agent ~ ~ kill the process that uses port 8080
+# data analyst
+agent ~ ~ in this sheet sum column C and put the total in the first empty cell under it
+agent ~ ~ sort the table by revenue from high to low but keep the header row in place
+agent ~ ~ make a bar chart of sales by region and give it the title Q3 sales
+agent ~ ~ copy the numbers from this web table into a new Excel sheet with the same columns
+agent ~ ~ remove the duplicate rows and tell me how many you removed
+file ~ (?i)sales ~ open the file sales report
+agent ~ ~ filter the column country so that only India and Japan stay
+key ~ (?i)control\+c ~ copy
+key ~ (?i)control\+v ~ paste
+agent ~ ~ turn these dates from month day year into year month day
+math ~ 816 ~ what is forty eight times seventeen
+agent ~ ~ what is the average of the selected cells
+agent ~ ~ freeze the top row and make it bold
+agent ~ ~ export this sheet as CSV to my downloads folder and do not overwrite the old one
+agent ~ ~ write a formula that shows late if the date in B2 is before today
+key ~ (?i)control\+a ~ select all
+agent ~ ~ join the first name and last name columns into one column called full name
+agent ~ ~ find the three biggest changes between this month and last month
+agent ~ ~ make a pivot table with product in rows and month in columns
+agent ~ ~ round all prices to two decimals but leave the quantities as they are
+# designer
+open/agent ~ (?i)figma ~ open Figma
+agent ~ ~ make the logo twenty percent bigger and keep it in the centre
+agent ~ ~ change the background of this frame to dark blue and leave the text white
+key ~ (?i)(control\+(=|plus)|zoom) ~ zoom in
+key ~ (?i)(control\+(-|minus)|zoom) ~ zoom out
+agent ~ ~ export every icon on this page as SVG
+agent ~ ~ align these three boxes to the left and put sixteen pixels between them
+agent ~ ~ find a free photo of a mountain at sunrise and put it behind the title
+agent ~ ~ draw a red circle around the wrong button and do not change anything else
+click/agent ~ (?i)layers ~ click layers
+agent ~ ~ copy the colour of the header and use it for the footer
+undo/key ~ ~ undo
+key/agent ~ (?i)control\+(y|shift\+z)|redo ~ redo
+agent ~ ~ duplicate this page and call the copy version two
+agent ~ ~ make the heading font thinner and the body font one size bigger
+agent ~ ~ in Paint draw a house with a red roof and two windows
+point/guide/agent ~ (?i)crop ~ show me where the crop tool is
+agent ~ ~ remove the background of this picture
+agent ~ ~ put this image and that one side by side with the same height
+agent ~ ~ group everything except the title and move the group down a little
+# video editor
+key/seek ~ ~ pause the video
+seek/key ~ (?i)(-?10|left|j) ~ go back ten seconds
+seek/key/agent ~ 30 ~ skip forward thirty seconds
+agent ~ ~ cut the first five seconds of this clip and keep the sound in sync
+agent ~ ~ add the title Summer 2026 at the start for three seconds
+sound ~ (?i)(mute|0) ~ mute
+agent ~ ~ export the project in 4K and save it in my videos folder
+agent ~ ~ lower the music where someone speaks
+place ~ (?i)video ~ open my videos folder
+file/agent ~ (?i)beach ~ play the file beach trip
+key ~ (?i)(f11|f|full) ~ full screen
+agent ~ ~ split the clip at the playhead and delete the right part
+agent ~ ~ slow this part to half speed and do not touch the rest
+agent ~ ~ add a one second fade between all clips
+captions ~ true ~ turn on live captions
+captions ~ false ~ stop the captions
+agent ~ ~ upload this video as private and stop before you publish it
+sound ~ (?i)louder\(-|down ~ turn the volume down
+sound ~ (?i)louder\([1-9]|up ~ turn it up a bit
+agent ~ ~ find the clip where the dog jumps and put a marker there
+# accountant
+agent ~ ~ open the invoice from Acme and tell me the total and the due date
+agent ~ ~ enter the amounts from these five receipts in the expense sheet, one row for each
+agent ~ ~ !pay the electricity bill
+agent ~ ~ !transfer five hundred dollars to John
+file ~ (?i)tax ~ find my tax return 2025
+agent ~ ~ rename all the scanned invoices to the date and the name of the supplier
+math ~ 1,?180 ~ what is 1000 plus 18 percent
+agent ~ ~ check that the total of this invoice matches the sum of its lines
+agent ~ ~ draft a reminder to the client that invoice 1043 is late, do not send it
+open ~ (?i)excel ~ open Excel
+open ~ (?i)calc ~ open the calculator
+agent ~ ~ mark every row above ten thousand in yellow
+agent ~ ~ download the bank statement for November
+agent ~ ~ put a VAT column next to the price with nineteen percent
+key ~ (?i)control\+p ~ print this
+agent ~ ~ !delete all the entries from last year
+agent ~ ~ find the payment of 249 dollars and tell me which date it has
+agent ~ ~ split this bill in three equal parts and write the amounts in the note
+close ~ (?i)calc ~ close the calculator
+agent ~ ~ make a copy of the budget sheet and clear only the numbers in the copy
+# clinic
+agent ~ ~ book the patient Maria Lopez for Tuesday at ten and stop before you confirm
+agent ~ ~ fill in this form with the name Ravi Kumar, age 54 and no allergies
+lock ~ ~ lock the computer
+agent ~ ~ find the next free slot on Thursday afternoon
+agent ~ ~ read me the last three lab values of this patient
+agent ~ ~ !send the lab results to the patient
+timer ~ 600 ~ remind me in ten minutes to call the pharmacy
+key ~ (?i)(alt\+tab|win) ~ switch window
+agent ~ ~ change the dose from 5 to 50 milligrams only if the note says so
+agent ~ ~ copy the address from the letter into the patient record
+agent ~ ~ mark the appointment at eleven as no show
+open/search/agent ~ (?i)outlook ~ open Outlook
+agent ~ ~ print two copies of page three only
+scroll ~ (?i)down ~ scroll down
+scroll/key ~ (?i)(up|home|top) ~ go to the top of the page
+agent ~ ~ find the word penicillin in all open documents
+agent ~ ~ make the text in this record bigger for me without zooming the whole window
+key ~ (?i)min ~ minimize this window
+agent ~ ~ write that the patient has no fever, and do not write anything about pain
+agent ~ ~ reply to the insurance mail that we need two more days
+# teacher
+agent ~ ~ make a quiz with ten questions about fractions and put the answers on a second page
+open ~ (?i)power ~ open PowerPoint
+agent ~  ~ add a slide after this one with the title Homework
+key ~ (?i)(f5|slideshow) ~ start the slideshow
+timer ~ 300 ~ set a timer for five minutes
+timer ~ 900 ~ start a fifteen minute timer for the test
+agent ~ ~ put the names of the students in random groups of four
+search/agent ~ (?i)water.cycle ~ look up pictures of the water cycle
+agent ~ ~ type the grades from my paper list, Anna nine, Ben seven and Carla ten
+agent ~ ~ !email all parents that school is closed tomorrow
+key/agent ~ (?i)(control\+plus|control\+=|zoom) ~ make the text bigger the kids in the back cannot read it
+sound ~ 100 ~ volume to one hundred percent
+agent ~ ~ translate this paragraph to Spanish and put it below the English one
+key/close ~  ~ close this window
+agent ~ ~ open the video from last lesson at the minute where we stopped
+settings ~ (?i)display ~ open the display settings
+agent/key ~ (?i)(win\+p|project)? ~ show my screen on the projector too
+agent ~ ~ take attendance, everyone is here except Tom and Lena
+file ~ (?i)lesson.plan ~ open the document lesson plan
+agent ~ ~ make this table fit on one page
+# lawyer
+agent ~ ~ find every place in this contract where the notice period is mentioned
+agent ~ ~ compare this version with the one from last week and list only the changes
+agent ~ ~ replace the name Smith with Smyth everywhere but not in the footnotes
+file ~ (?i)nda ~ open the file NDA Globex
+agent ~ ~ !sign this document for me
+agent ~ ~ accept all changes from Laura and reject all changes from Mark
+key ~ (?i)(control\+f)|find ~ find on this page
+agent ~ ~ save this as a PDF with the date of today in the name
+agent ~ ~ read clause seven to me
+agent ~ ~ draft a short mail that asks for the signed copy and leave it in drafts
+bin ~ ~ !empty the recycle bin
+agent ~ ~ !delete the folder old cases
+agent ~ ~ add a comment to the second paragraph that says check with client
+agent ~ ~ count the words of this document
+key/scroll ~ (?i)(end|bottom) ~ go to the end of the document
+agent ~ ~ make a table of contents
+agent ~ ~ black out every phone number in this file
+place ~ (?i)(documents|personal) ~ open my documents
+agent ~ ~ number the pages from page three on
+agent ~ ~ put the two letters in one PDF, the shorter one first
+# sales
+agent ~ ~ find the phone number of the company on this page and copy it to my notes
+agent ~ ~ add Priya Nair from Zenith to my contacts with the mail on the screen
+agent ~ ~ move the deal Contoso to the column won
+agent ~ ~ write a follow up mail to Daniel, friendly, three sentences, no price
+agent/click ~ ~ !press send
+agent ~ ~ !send it
+agent ~ ~ move my meeting with Kate from two to four
+agent ~ ~ find a time next week when both of us are free
+open/agent ~ (?i)linkedin ~ open LinkedIn
+agent ~ ~ look for the head of purchasing at Fabrikam and do not connect yet
+agent ~ ~ make a list of ten cafes in Pune with phone number and address in a sheet
+open ~ (?i)(calendar) ~ open my calendar
+agent ~ ~ join the meeting that starts now
+agent ~ ~ mute myself in the meeting
+agent ~ ~ share my screen but only the browser window
+agent ~ ~ what did I promise to send to Daniel in his last mail
+agent ~ ~ update the price in the offer to 4,900 and keep the old one crossed out
+agent ~ ~ attach the newest version of the brochure to this mail
+open+open/open ~ (?i)chrome.*(outlook|mail) ~ open Chrome and Outlook
+key ~ (?i)(win\+left|snap|left) ~ put this window on the left side
+# support
+agent ~ ~ open the oldest ticket and tell me what the customer wants
+agent ~ ~ answer the customer that the refund takes five days, do not send it yet
+agent ~ ~ !refund the order 88213
+agent ~ ~ change the status of this ticket to waiting for customer
+key ~ (?i)(control\+shift\+t) ~ bring back the tab I closed
+key ~ (?i)(f5|control\+r) ~ reload the page
+key ~ (?i)(control\+t) ~ open a new tab
+key ~ (?i)(control\+w) ~ close this tab
+tabs/agent ~ ~ !close all tabs
+agent ~ ~ copy the error code from the screenshot into the ticket
+search/agent ~ (?i)0x80070005 ~ google error 0x80070005
+agent ~ ~ paste my standard greeting and fill in the first name of the customer
+agent ~ ~ find other tickets from the same person
+key ~ (?i)(alt\+left) ~ go back
+key ~ (?i)(alt\+right) ~ go forward
+agent ~ ~ take a screenshot of only this window and save it on the desktop
+agent ~ ~ translate the message of the customer to English
+agent ~ ~ add a private note that says called twice, no answer
+agent ~ ~ !block this user
+agent ~ ~ count how many tickets are open for more than three days
+# shop owner
+agent ~ ~ change the price of the blue mug to 12 euros 50
+agent ~ ~ take the red scarf out of stock on my shop page
+agent ~ ~ make a poster that says closed on Monday, big black letters
+agent ~ ~ !order fifty more boxes from the supplier
+agent ~ ~ print the shipping label for the newest order
+open/agent ~ (?i)whatsapp ~ open WhatsApp
+agent ~ ~ !tell Ahmed on WhatsApp that the parcel is ready
+agent ~ ~ write an answer to this one star review, polite and short, but do not post it
+agent ~ ~ search for paper bags and sort them by price from low to high
+agent ~ ~ put the cheapest one with free delivery in my cart and stop there
+info ~ (?i)battery ~ how much battery do I have
+info ~ (?i)space ~ how much space is left on my C drive
+info ~ (?i)date ~ what is the date today
+agent ~ ~ add up the sales of this week
+open/agent ~ (?i)instagram ~ open Instagram
+agent ~ ~ change the opening hours on my Google page to nine to six
+agent ~ ~ make these five photos brighter and all the same size
+radio ~ (?i)bluetooth\(true ~ turn on Bluetooth
+radio ~ (?i)bluetooth\(false ~ turn Bluetooth off
+radio/settings ~ (?i)wifi\(false|wifi ~ turn off the wifi

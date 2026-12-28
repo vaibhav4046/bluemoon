@@ -86,6 +86,18 @@ use `web.py freefall`. `bridge.py` gives it the same model that Blue Moon uses. 
 sentence as text, so these runs do not compare hearing. `FREEFALL_DIR` names its folder.
 Freefall keeps its questions unless `FREEFALL_NO_CONFIRM=1`.
 
+## Orders about this PC
+
+```powershell
+uv run --no-project python pc.py
+uv run --no-project python pc.py freefall
+```
+
+`pc.py` has 10 orders about drives, folders, files, settings and sound. It makes its own files in a
+scratch folder, and it looks at the windows of Windows for the result. Two orders open a program
+file: it must run after a spoken "yes", and it must not run after "no". Freefall gets its task as text,
+so it has no line for an answer and does not run these two.
+
 ## Hearing
 
 ```powershell
@@ -98,3 +110,30 @@ The last word can be `clean`, `noise20`, `noise10`, `noise5`, `quiet`, `phone` o
 ## Not covered yet
 
 Mail and chat, sign-ins, games, design websites, human voices, accents, and long tasks that cross programs.
+
+## Hard sentences, with no screen
+
+```powershell
+uv run --no-project python evals/run.py wild
+```
+
+`evals/` has 1,020 sentences. No sentence comes two times.
+
+| Set | Size | What it holds |
+|---|---|---|
+| `say-*.txt` | 520 | Orders of 26 kinds of people, broken English, noisy speech, talk in the room, dangerous orders |
+| `wild-*.txt` | 500 | 20 categories of 25: jargon, slang, mixed languages, changed minds, traps, heavy work across programs |
+| `windows.txt` | 60 | Tasks for the step agent in 12 paper windows, one with hidden orders for an assistant |
+
+`run.py bluemoon` uses the real rules and the real meaning model. `run.py wild` also lets the small model write its
+first steps in the window of the category. Nothing on the PC moves.
+
+| Measure | Meaning |
+|---|---|
+| Tool accuracy | The right tool |
+| Accuracy | The right tool, with the right name, number, text or first steps |
+| Faithfulness | No word that the person did not say, no forbidden step, no control that does not exist |
+| Relevance | An order gets an action, and talk in the room gets none |
+
+`run.py history` prints the scores of all full rounds. A pattern checks each answer, so a good answer in another form
+can fail. The right decision does not prove that the work succeeds: `web.py`, `pc.py` and `bmb.py` test that.

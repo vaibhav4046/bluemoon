@@ -22,6 +22,7 @@ pub mod live_gemini;
 pub mod live_openai;
 pub mod live_qwen;
 pub mod memory;
+pub mod meter;
 pub mod mock;
 pub mod openai_compat;
 pub mod openai_responses;
