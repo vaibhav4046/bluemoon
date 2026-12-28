@@ -12,8 +12,8 @@ Person number: ____  Date: ______  Windows version: ______  Microphone: ______
 | 2 | Dictate | Open Notepad. Start hands-free mode. Say "dictation mode", then two sentences | | |
 | 3 | Correct a mistake | Say "scratch that" | | |
 | 4 | Open a program | Say "Blue Moon, open Notepad" | | |
-| 5 | Press a control | Say "Show numbers", then "Click 1" | | |
-| 6 | Stop | Say "Blue Moon, stop" | | |
+| 5 | Press a control | Say "Blue Moon, control mode". Then say "Show numbers", then "Click 1" | | |
+| 6 | Stop a task (needs a model; if there is none, write "not tried") | Say "Blue Moon, go to the Wikipedia page of Oslo", and while it works say "Blue Moon, stop" | | |
 
 **After the tasks**
 

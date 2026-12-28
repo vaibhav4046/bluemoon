@@ -8,10 +8,9 @@
 <p align="center"><b>Speak to your Windows PC. Blue Moon types your words and does your tasks.</b></p>
 
 <p align="center">
+  <a href="https://github.com/vaibhav4046/bluemoon/actions/workflows/ci.yml"><img src="https://github.com/vaibhav4046/bluemoon/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4" alt="Windows 10 and 11, x64">
-  <img src="https://img.shields.io/badge/Rust-one%20exe-4D8DFF" alt="Rust, one executable">
-  <img src="https://img.shields.io/badge/speech-on%20device-6FA8FF" alt="Speech on the device">
 </p>
 
 <p align="center">
@@ -19,6 +18,33 @@
 </p>
 
 <p align="center"><a href="assets/bluemoon-demo.mp4">Watch the video (20 seconds)</a></p>
+
+## The problem
+
+Some people cannot use a mouse and a keyboard all day. Some have pain in their hands. Some want their hands free.
+Dictation types words, but it does not press the buttons. An AI agent can press buttons, but it can also press the wrong one.
+
+Blue Moon is a Windows program in Rust that does both by voice, with these rules:
+
+- Speech becomes text on your PC, when a speech model is installed.
+- A common command uses no AI model. It is a rule in the code.
+- Code, not the model, decides which actions need your "yes".
+
+**Status:** one author. No other person has tested it yet. See [Test it and tell us](#test-it-and-tell-us).
+
+[What works](#what-works) · [Try it](#install-in-one-line) · [Results](#measured-results) · [Safety](#safety-in-short) · [Limits](#limits) · [Learn how it works](LEARN.md)
+
+## What works
+
+| You can | How it was checked |
+|---|---|
+| Dictate into the field that has the focus | Automatic tests of the logic. Times measured by hand. |
+| Give common commands with no model ("scroll down", "open Notepad") | Automatic tests of the rules |
+| Press a control by its name or its number | Automatic tests, one with a real test window |
+| Give a longer task in one window (needs a model) | Automatic tests with a mock model. [Hand runs](#work-done-by-voice-only) on our own test pages. |
+| Get a question before a button that sends, pays or deletes | [Automatic tests](crates/bluemoon-cli/tests/security_suite.rs) |
+| Let another AI application use it through MCP | Automatic tests |
+| Talk in a live conversation (preview, sends your voice to the provider) | Not measured |
 
 ## Install in one line
 
@@ -30,15 +56,85 @@ irm https://raw.githubusercontent.com/vaibhav4046/bluemoon/master/install.ps1 | 
 
 The [installer](install.ps1) checks the SHA-256 value, gets the speech model, and adds "Blue Moon" to the Start menu. It needs no administrator rights. Then speak a command, for example **"open Notepad"**.
 
-## What it does
+To read the script before you run it, open [install.ps1](install.ps1).
 
-- **Dictation in all applications.** Speak, and the text goes into the field that has the focus.
-- **Hands-free or hold-to-talk.** Click one icon to select the mode.
-- **Live words.** The island shows your words while you speak.
-- **Commands by voice.** Say "Blue Moon," and then the task.
-- **Screen agent.** Blue Moon reads the real buttons and fields of a window. It fills them in and then examines each change. It uses a picture only when a window has no readable controls.
-- **Your models.** Use your Claude Code sign-in, a local model, or an API key.
-- **The island.** A small capsule with a moon shows what Blue Moon does.
+### Try the safety gate on any computer
+
+You do not need Windows, a microphone or a key. You need Git and the stable Rust toolchain.
+
+```bash
+git clone https://github.com/vaibhav4046/bluemoon.git && cd bluemoon && cargo test -p bluemoon-core -p bluemoon-safety
+```
+
+This runs the tests of the command language and of the rules that ask or refuse.
+
+## Test it and tell us
+
+If you use Blue Moon, [tell us what happened](https://github.com/vaibhav4046/bluemoon/issues/new?template=feedback.yml). The issue is public.
+To test it with another person, use the [15-minute test sheet](docs/TEST_SHEET.md).
+Real answers go into the [feedback log](docs/FEEDBACK_LOG.md). The log is empty today.
+
+## Measured results
+
+These come from [one CI run](https://github.com/vaibhav4046/bluemoon/actions/runs/52386717736) on a GitHub Windows runner: commit `e0124e3`, 28 December 2026. The commands are in [ci.yml](.github/workflows/ci.yml). GitHub deletes old logs after some time.
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace -- --test-threads=1` | 776 passed, 0 failed, 18 ignored (the ignored tests need a real PC, a signed-in model or sound files) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed with no warning |
+| `cargo audit` | Passed, 364 dependencies |
+
+The same run did `cargo run --release -p bluemoon-cli -- bench -n 3`:
+
+| Step in our code | Time |
+|---|---|
+| Read and parse 5 command lines | 0.031 ms |
+| Safety rules, 3 commands | 2.408 ms |
+| Capture the screen, one frame | 41.5 ms |
+| Read the controls of a window (13 controls) | 35.4 ms |
+
+**These times do not include speech or a model**, which take most of the time. Three repeats is a small number. A run with 30 repeats on a laptop is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), with its [raw data](benchmarks/raw/suite-ab.json).
+
+On Linux, the parts that do not need Windows or a sound library pass 251 tests, with 1 ignored:
+
+```bash
+cargo test -p bluemoon-core -p bluemoon-safety -p bluemoon-llm -p bluemoon-input -p bluemoon-cdp -p bluemoon-term -p bluemoon-broker -p bluemoon-worker
+```
+
+The other numbers in this page are **hand measurements**. No command in this repository repeats them, so do not treat them as proof. A [benchmark with real tasks](benchmarks/bmb/README.md) is in the repository, but no score from it is published here.
+
+## Safety in short
+
+- Code rules examine each command of an agent. A send, a payment or a deletion needs your "yes", or is refused.
+- Press Esc two times to stop all tasks.
+- Blue Moon does not read password fields.
+- Dictation is **not** examined. It types what it hears.
+
+Read [all safety rules](#safety), [what leaves your PC](#what-leaves-your-pc) and the [security policy](SECURITY.md).
+
+## Limits
+
+**Proof**
+
+- No person except the author has tested Blue Moon.
+- The speed and accuracy tables are from one laptop, with computer voices where voices were used.
+
+**Safety**
+
+- The model is not a security boundary. Text on a screen can try to give it orders.
+- The agent that reads pictures puts screen text inside marked blocks. The usual agent for a task in one window does not yet: it has one rule in its instructions, and the code gate.
+- The gate knows a button by its name. A button with a wrong or missing name can pass.
+- `safety.confirm_risky = false` switches the questions off.
+- The installer compares the file with the SHA-256 value of the same GitHub release. This finds a damaged download. It does not protect you from a changed release.
+- The program has no code signature, so Windows can show a warning.
+
+**Platform**
+
+- Windows 10 or 11, x64, only.
+- Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.
+- Voice commands are in English, with a few in Spanish. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
+- The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
+- The island on a second monitor is not tested.
 
 ## Screenshots
 
@@ -176,7 +272,7 @@ Blue Moon listens for commands. When you did not give a command for 45 seconds, 
 
 ## Safety from played sound
 
-A video or a call cannot give commands. While this PC plays sound, only "pause", "play", "mute", "volume up", "volume down", the track commands and the caption commands work hands-free. If the video also speaks, say "Blue Moon, pause". Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
+A video or a call cannot give commands. While this PC plays sound, only "pause", "play", "mute", "volume up", "volume down", the track commands and the caption commands work hands-free. If the video also speaks, say "Blue Moon, pause". To stop a task, say "Blue Moon, stop". Hold the right Ctrl key to give a command then. If you always use headphones, set `guard_played_audio = false` under `[voice]`.
 
 ## The same result with different models
 
@@ -188,7 +284,7 @@ Blue Moon does most of the work, so a small model is enough for commands:
 4. If the model needs more than 0.9 s, the first model in `fallback_models` also starts. The first good answer wins.
 5. A wording that worked is saved on your PC. The next time it needs no model.
 
-We gave 22 new sentences to 8 models on 22 December 2026:
+This is a hand measurement. We gave 22 new sentences to 8 models on 22 December 2026:
 
 | Model | Correct | Median time |
 |---|---|---|
@@ -230,7 +326,7 @@ microphone = "headset"
 
 Speech is not always clear. Blue Moon knows its commands, so it takes the command that sounds most like the words: "crawl down" becomes "scroll down", and "open cloud" becomes "open Claude". It never guesses a command that closes, deletes, sends or confirms.
 
-We gave 40 commands with two Indian-English computer voices to both models, on 22 December 2026:
+This is a hand measurement. We gave 40 commands with two Indian-English computer voices to both models, on 22 December 2026:
 
 | | Clear sound | Poor microphone and noise | Time |
 |---|---|---|---|
@@ -300,6 +396,9 @@ Facts from "Remember that ..." go to your model together with a long task.
 
 ## Speed
 
+These are hand measurements. No command in this repository repeats them.
+
+
 These values come from one laptop with Windows 11. Your values will be different.
 
 | Step | Measured value |
@@ -337,6 +436,9 @@ Claude Code runs with no tools. It returns text only, and the Blue Moon safety g
 
 ## Work done by voice only
 
+This is a hand measurement. The script and the test pages of these runs are not in this repository.
+
+
 On 23 December 2026, a computer voice gave these tasks to version 0.18.0, three times each. A script read the real result in the window. There was no mouse and no keyboard. All 24 runs were correct.
 
 | Task | Runs correct | Typical time with the voice |
@@ -357,6 +459,7 @@ The times include the start of the program and the spoken sentence. The pages ar
 | What | Where it goes |
 |---|---|
 | Your voice | Nowhere, when a speech model is on your PC. The installer gets one. |
+| A live conversation, when you start one | Your voice goes to the live provider. |
 | A common command | Nowhere. It uses no model. |
 | Other wording | The sentence goes to your model. |
 | A long task | The text of the window in front, the task, your facts and your notes for that application go to your model. Some tasks also send a picture. |
@@ -383,35 +486,6 @@ claude mcp add --scope user bluemoon -- "$env:LOCALAPPDATA\Programs\BlueMoon\blu
 ```
 
 For other applications, use the page **Connect your AI**.
-
-## Blue Moon, Skydive, and Freefall
-
-| | OpenAI Skydive | Freefall | Blue Moon |
-|---|---|---|---|
-| Source code | Closed | Open, MIT | Open, MIT |
-| Main platform | macOS and Windows | macOS. Windows and Linux are previews. | Windows |
-| Models | OpenAI | Many | Many |
-| Price | A ChatGPT plan | Free, you pay for models | Free, you pay for models |
-| Acts while you speak | Yes | Yes | Yes |
-| Commands with no model | Not stated | Yes | Yes |
-| Speech on your computer | Not stated | An option | The standard |
-| Always-on video and voice model | Yes | Preview | Preview |
-| Other AI agents can use it (MCP) | Not stated | Yes | Yes |
-| Learns your words and habits | Not stated | Notes for each application | Words, habits, facts and notes |
-
-The Skydive data comes from [OpenAI, December 2026](https://openai.com/index/meet-skydive/). The Freefall data comes from [the Freefall repository](https://github.com/walidboulanouar/freefall). We did not measure the speed of Skydive or Freefall against Blue Moon.
-
-## Limits
-
-- The hold-to-talk key is the right Ctrl key. You can change it with `push_to_talk` in `bluemoon.toml`.
-- Voice commands are in English, with a few in Spanish. The default speech model also writes other European languages. For Hindi, install `sherpa:whisper-base`.
-- The island on a second monitor is not tested.
-- The program has no code signature, so Windows can show a warning.
-- Windows does not let Blue Moon control administrator windows, the lock screen or permission prompts.
-
-## Why Rust
-
-All the code is Rust. Anthropic released the Rattle language in December 2026. Rattle currently supports only x86-64 Linux, so it cannot make a Windows application.
 
 ## Development
 
